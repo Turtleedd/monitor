@@ -208,6 +208,7 @@
   <div class="box"><div class="boxh"><h2>Performance</h2></div>
    <p class="lead">Limits how many tasks load a page at the same moment, which keeps the app light on slower computers. Automatic loads (opening the app, auto-refresh and retries) wait their turn, high-priority tasks first. A page that keeps loading past the timeout is stopped and retried like any other failure.</p>
    <label class="field">Browsers open at once <select id="optMaxRun"><option value="0">No limit</option><option value="1">1</option><option value="2">2</option><option value="4">4</option><option value="6">6</option><option value="8">8</option><option value="12">12</option><option value="16">16</option><option value="24">24</option><option value="32">32</option><option value="48">48</option></select></label>
+   <label class="toggle"><input type="checkbox" id="optShare"> Share checks between tasks on the same product (one task checks, the others take its reading; their pages and carts stay their own)</label>
    <label class="toggle"><input type="checkbox" id="optFreePaused"> Close a paused task's browser to free memory (sign-ins are kept)</label>
    <p class="sub">These are the app's own limits, for your computer's memory and CPU. You can save any number of tasks: ones over the limit wait as "Saved" with no browser and start by themselves when one frees up, high priority first. Retailer rules are separate: a site that limits sessions per shopper (shown under Retailers) still enforces that whatever you set here.</p>
    <label class="field">Pages loading at once <select id="optConc"><option value="0">No limit</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="6">6</option><option value="8">8</option></select></label>
@@ -366,8 +367,8 @@
  </form>
 </div>
 <div id="toast" role="status"><span id="toastText"></span><button id="toastBtn">Undo</button></div>
-<script src="lib.js?v=5"></script>
-<script src="retailers.js?v=5"></script>
-<script src="ui.js?v=5"></script>
+<script src="lib.js?v=6"></script>
+<script src="retailers.js?v=6"></script>
+<script src="ui.js?v=6"></script>
 </body>
 </html>

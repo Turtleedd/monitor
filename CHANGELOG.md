@@ -2,6 +2,13 @@
 
 ## Desktop app
 
+### 3.1.1 renderer: stability (live without a new download)
+- **Shared checks.** When several tasks watch the same product page, one checks it (highest priority, then first in the list) and the others take its reading and run their own alerts, instead of each reloading the page. Their pages, carts and sign-ins aren't touched. Tasks that watch page text or page changes, or are held, on another page or paused, check for themselves. If the leader pauses or fails, the next task takes over. Settings → Performance has a switch, and Analytics counts the page loads saved.
+- **Offline.** When the computer goes offline, refreshes and retries wait instead of failing and using up retry attempts. When it's back, tasks with errors load again, and both events are notified.
+- **Profile reset detection.** Cookies are counted each minute. A profile that had several and suddenly has none, with nothing in the app clearing it, is reported.
+- **Browser configuration changes.** What each task presents (user agent, platform, languages, time zone, screen) is recorded with the task and checked every 30 minutes. A change, usually from an app update or a display change, is reported because sites may ask you to sign in again. It is only recorded, never set.
+- Task details show session health (cookies, recorded configuration) and the shared-check role.
+
 ### 3.1.0 shell: isolation and sessions (download the new app)
 **Fixed.**
 - Task pages got every permission they asked for (Electron's default), including camera, microphone, location, notifications and USB/serial/HID devices. Now only full screen, clipboard write and pointer lock are allowed; everything else is refused and counted per task.

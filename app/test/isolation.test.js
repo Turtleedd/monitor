@@ -82,7 +82,7 @@ test('per-task network counters and connection details', async () => {
   await win.locator('#dashMon tr.row', { hasText: 'B' }).locator('td').nth(1).click();
   await win.click('#histTech summary');
   await until(async () => /requests · \d+ failed[\s\S]*HTTP 404/i.test(await win.locator('#histTechBody').innerText()), 8000, 'shown in details');
-  await win.click('#h-env');
+  if (await win.locator('#h-env').count()) await win.click('#h-env'); // read on load since the stability round; otherwise on request
   // Playwright starts the app with Chromium's automation switch, so navigator.webdriver is on in tests only; the report
   // must say so (a real launch has it off) and find nothing else.
   await until(async () => /automation flag ON/i.test(await win.locator('#histEnv').innerText()), 8000, 'environment read');

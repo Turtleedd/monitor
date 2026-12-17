@@ -1,0 +1,130 @@
+// Stability: shared checks for tasks on the same product, offline handling, profile reset detection and browser
+// configuration change tracking. Runs in the real app against the local test shop.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { _electron } = require('playwright-core');
+const shop = require('./shop');
+
+let app, win, S, dataDir;
+const flags = [];
+if (process.platform === 'linux') flags.push('--password-store=basic');
+if (process.getuid && process.getuid() === 0) flags.push('--no-sandbox');
+const until = async (fn, ms = 20000, what = 'condition') => {
+  const end = Date.now() + ms;
+  for (;;) { const v = await fn().catch(() => null); if (v) return v; if (Date.now() > end) throw new Error('timed out waiting for ' + what); await new Promise(r => setTimeout(r, 300)); }
+};
+const saved = () => { for (let i = 0; ; i++) { try { return JSON.parse(fs.readFileSync(path.join(dataDir, 'tasks.json'), 'utf8')); } catch (e) { if (i > 50) throw e; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); } } };
+const task = name => saved().tasks.find(t => t.name === name);
+const row = name => win.locator('#dashMon tr.row').filter({ has: win.locator('td:nth-child(2) > b', { hasText: new RegExp('^' + name + '$') }) });
+const status = async name => (await row(name).innerText()).replace(/\s+/g, ' ');
+const inPage = (name, js) => win.evaluate(([id, js]) => document.querySelector(`#pane-${id} webview`).executeJavaScript(js), [task(name).id, js]);
+const notes = () => win.evaluate(() => JSON.parse(localStorage.getItem('msmNotes') || '[]'));
+const hits = async () => (await (await fetch(S.url + '/hits')).json());
+
+test.before(async () => {
+  S = await shop.start();
+  dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'msm-stab-'));
+  app = await _electron.launch({ executablePath: require('electron'), args: [path.join(__dirname, '..', 'main.js'), ...flags, '--proxy-bypass-list=127.0.0.1'], env: { ...process.env, MSM_LOCAL_UI: '1', MSM_USER_DATA: dataDir } });
+  win = await app.firstWindow();
+  win.on('dialog', d => d.accept());
+  await win.waitForSelector('#sTotal'); await win.waitForFunction(() => window.msmDebug && window.msmDiag);
+  await win.evaluate(() => { const c = document.getElementById('optOpen'); c.checked = false; c.dispatchEvent(new Event('change')); });
+  await win.click('#nav [data-page=tasks]');
+});
+test.after(async () => { await app?.close().catch(() => {}); S?.close(); fs.rmSync(dataDir, { recursive: true, force: true }); });
+
+async function add(name, url, every = '0', prio) {
+  await win.click('#newTask');
+  await win.fill('#n-url', url); await win.fill('#n-name', name);
+  await win.selectOption('#n-every', every);
+  if (prio) await win.selectOption('#n-prio', prio);
+  await win.click('#newForm button[value=ok]');
+  await until(async () => task(name), 5000, name + ' saved');
+}
+
+test('tasks on the same product share one check: one task loads the page, the others take its reading and alert', async () => {
+  await add('Lead', S.url + '/product/hoodie', '15', 'high'); await add('F1', S.url + '/product/hoodie', '15'); await add('F2', S.url + '/product/hoodie', '15');
+  await until(async () => ['Lead', 'F1', 'F2'].every(n => task(n).last?.price === 59), 15000, 'first readings');
+  const lead = name => win.evaluate(n => window.msmDebug().open.find(o => o.name === n)?.lead, name);
+  await until(async () => (await lead('F1')) === 'Lead' && (await lead('F2')) === 'Lead' && (await lead('Lead')) === '', 5000, 'followers');
+  const h0 = (await hits())['/product/hoodie'] || 0;
+  await fetch(S.url + '/set?plainPrice=$49.00');
+  await until(async () => task('F1').last?.price === 49 && task('F2').last?.price === 49, 45000, 'followers got the new price');
+  const used = ((await hits())['/product/hoodie'] || 0) - h0;
+  assert.ok(used <= 3, `only the leader loads the page (${used} loads)`);
+  await until(async () => (await win.evaluate(() => window.msmDebug().counters.shared)) >= 2, 30000, 'followers skipped their own loads');
+  const used2 = ((await hits())['/product/hoodie'] || 0) - h0;
+  assert.ok(used2 <= 5, `followers still don't load the page (${used2} loads in about a minute, the leader's only)`);
+  const n = await notes();
+  for (const name of ['Lead', 'F1', 'F2']) assert.ok(n.some(x => x.task === name && /drop|49/i.test(x.text)), name + ' alerted');
+  // details explain it
+  await row('F1').locator('td').nth(1).click(); await win.click('#histTech summary');
+  assert.match(await win.locator('#histTechBody').innerText(), /Checked by Lead \(same product\)/);
+  await win.click('#histDlg button[value=ok]');
+  // pausing the leader hands the checks to the next task
+  await row('Lead').locator('[data-r=pause]').click();
+  await until(async () => (await lead('F2')) === 'F1', 5000, 'F1 leads now');
+  await fetch(S.url + '/set?plainPrice=$45.00');
+  await until(async () => task('F2').last?.price === 45, 45000, 'F2 reading from F1');
+  // switched off: every task checks for itself
+  await win.evaluate(() => { const c = document.getElementById('optShare'); c.checked = false; c.dispatchEvent(new Event('change')); });
+  await until(async () => (await lead('F2')) === '', 5000, 'independent again');
+  await win.evaluate(() => { const c = document.getElementById('optShare'); c.checked = true; c.dispatchEvent(new Event('change')); });
+  for (const n of ['Lead', 'F1', 'F2']) await win.check(`[data-sel="${task(n).id}"]`);
+  await win.click('[data-bulk=delete]');
+  await until(async () => !task('F1'), 5000, 'cleaned up');
+});
+
+test('offline: failures wait without using retries, and load again when the connection is back', async () => {
+  await add('Down', 'http://127.0.0.1:1/');
+  await until(async () => /retry 1\//i.test(await status('Down')), 15000, 'normal retry while online');
+  await win.evaluate(() => window.dispatchEvent(new Event('offline')));
+  assert.equal(await win.evaluate(() => window.msmDebug().counters.offline), true);
+  await row('Down').locator('[data-r=re]').click(); // fails again while offline
+  await new Promise(r => setTimeout(r, 2500));
+  assert.doesNotMatch(await status('Down'), /retry \d+\//i, 'no retry booked while offline');
+  assert.ok((await notes()).some(n => /went offline/.test(n.text)));
+  await win.evaluate(() => window.dispatchEvent(new Event('online')));
+  await until(async () => /retry 1\//i.test(await status('Down')), 15000, 'loads again when back online');
+  assert.ok((await notes()).some(n => /Back online/.test(n.text)));
+  await win.check(`[data-sel="${task('Down').id}"]`); await win.click('[data-bulk=delete]');
+});
+
+test('a profile that loses its cookies without being cleared is reported; clearing it yourself is not', async () => {
+  await add('Acct', S.url + '/product/cap');
+  await until(async () => (await inPage('Acct', 'document.readyState')) === 'complete', 10000, 'loaded');
+  await inPage('Acct', `['a', 'b', 'c'].forEach(k => document.cookie = k + '=1; max-age=3600; path=/')`);
+  await win.evaluate(() => window.msmHealth());
+  await until(async () => task('Acct').ckMax === 3, 5000, 'cookies counted');
+  const id = task('Acct').id;
+  await app.evaluate(({ session }, id) => session.fromPartition('persist:task-' + id).clearStorageData({ storages: ['cookies'] }), id); // something outside the app wipes it
+  await win.evaluate(() => window.msmHealth());
+  await until(async () => (await notes()).some(n => n.task === 'Acct' && /Profile reset: its 3 cookies are gone/.test(n.text)), 5000, 'reset reported');
+  // clearing it yourself (Profiles → Clear) is expected and not reported
+  await inPage('Acct', `['a', 'b', 'c'].forEach(k => document.cookie = k + '=1; max-age=3600; path=/')`);
+  await win.evaluate(() => window.msmHealth());
+  await until(async () => task('Acct').ckMax === 3, 5000, 'counted again');
+  await win.click('#nav [data-page=profiles]');
+  await win.locator('#profRows tr', { hasText: 'Acct' }).locator('[data-r=wipe]').click();
+  await new Promise(r => setTimeout(r, 1500));
+  await win.evaluate(() => window.msmHealth());
+  assert.equal((await notes()).filter(n => n.task === 'Acct' && /Profile reset/.test(n.text)).length, 1, 'no second report');
+  await win.click('#nav [data-page=tasks]');
+});
+
+test('a change in what the browser presents is recorded and reported; the app never sets it', async () => {
+  const id = task('Acct').id;
+  await win.evaluate(id => window.msmCheckEnv(id), id);
+  const ref = task('Acct').envRef; assert.ok(ref && /\| /.test(ref.k), 'recorded');
+  // simulate a browser update (test only: a different user agent for this profile)
+  const ua = await app.evaluate(({ session, webContents }, id) => { const s = session.fromPartition('persist:task-' + id); const old = s.getUserAgent(); const nu = old.replace(/Chrome\/\d+/, 'Chrome/999'); s.setUserAgent(nu); webContents.getAllWebContents().filter(w => w.session === s).forEach(w => w.setUserAgent(nu)); return old; }, id);
+  await win.evaluate(id => document.querySelector(`#pane-${id} webview`).reload(), id);
+  await until(async () => /Chrome\/999/.test(await inPage('Acct', 'navigator.userAgent')), 10000, 'new UA in page');
+  await win.evaluate(id => window.msmCheckEnv(id), id);
+  await until(async () => (await notes()).some(n => n.task === 'Acct' && /Browser configuration changed \(user agent:/.test(n.text)), 5000, 'change reported');
+  assert.match(task('Acct').envRef.k, /Chrome\/999/, 'new configuration recorded');
+  await app.evaluate(({ session, webContents }, [id, ua]) => { const s = session.fromPartition('persist:task-' + id); s.setUserAgent(ua); webContents.getAllWebContents().filter(w => w.session === s).forEach(w => w.setUserAgent(ua)); }, [id, ua]);
+});

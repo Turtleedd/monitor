@@ -117,6 +117,12 @@ The PIN lock only protects the app window on this computer account. It is not en
 - **Drop alerts:** `pollFeed` checks one account per tick in the `xfeed` webview. `readPosts` parses `article` elements. `onPost` decides what happens with a new post. `taskForLink` creates or opens a task, capped per site. `openSend` / `sendPlan` handle sending a link to several tasks. `STRICT_SITES` lists sites capped at `STRICT_CAP` = 2 tasks, enforced in `add()`, `taskForLink()` and `sendPlan()`. Pages detected as blocked set `rt[id].blockUntil` (5-minute no-refresh cool-down) and pause Assisted.
 - Page-side helper functions are injected with `webview.executeJavaScript('(' + fn.toString() + ')(args)')`, so they must be self-contained, with no outside variables.
 
+### Stability (3.1.1, renderer)
+
+- Shared checks: `productKey(url)` (host + path). `leaderOf(t)` picks the healthy shareable task with the highest priority, then the shortest interval, then list order. `arm()` skips a follower's reload (`SHARED` counter). `readProd` hands its reading to `followers(t)` through `applyReading(t, p, page, spec, from)`. Text and page-change alerts are never shared.
+- `OFFLINE` (window offline/online): `arm` skips reloads; `scheduleRetry` defers without counting; `online` reloads tasks with errors through `gate`.
+- `sessionHealth()` (every 60s, `window.msmHealth`): `t.ckMax` and a reset report; `r.wiped` marks your own clear. `checkEnv(t)` (after load, at most every 30 min, `window.msmCheckEnv`) keeps `t.envRef`.
+
 ### Isolation and sessions (shell 3.1)
 
 - `main.js` `guard(s)` runs for every session whose `storagePath` ends in `Partitions/task-<id>`. It sets permission handlers (allow only fullscreen, clipboard-sanitized-write and pointerLock; device permissions are refused) and non-blocking `webRequest` listeners that fill `NET[id]` (IPC `net-stats`).

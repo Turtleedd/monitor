@@ -27,9 +27,9 @@ try { S = JSON.parse((API.load && await API.load()) || 'null'); } catch (e) { S 
 if (!S || !Array.isArray(S.tasks)) { try { const b = JSON.parse(localStorage.getItem(KEY)); if (b && Array.isArray(b.tasks)) { S = b; console.warn('tasks.json unreadable; restored from backup'); } } catch (e) {} }
 if (!S || !Array.isArray(S.tasks)) S = { tasks: [], opts: {} };
 S.tasks.forEach(t => { t.group = t.group || 'Main'; });
-S.opts = Object.assign({ feed: { on: false, accounts: ['PokemonFindr', 'PokeTCGAlerts'], every: 60, words: 'queue, waiting room, live, drop, restock, in stock', sites: '', perSite: 1, auto: true }, retry: { base: 30, max: 600, limit: 8 }, lockAfter: 0, concurrency: 0, maxRun: 16, freePaused: true, timeout: 60, templates: [], view: { sort: 'prio', group: false }, rset: {}, nk: {}, shop: null, debug: false, sound: false, notify: false, open: true, every: 0, zoom: 1, gridCols: 0, gridScale: 'fit', peekScale: 'fit' }, S.opts);
+S.opts = Object.assign({ feed: { on: false, accounts: ['PokemonFindr', 'PokeTCGAlerts'], every: 60, words: 'queue, waiting room, live, drop, restock, in stock', sites: '', perSite: 1, auto: true }, retry: { base: 30, max: 600, limit: 8 }, lockAfter: 0, concurrency: 0, maxRun: 16, freePaused: true, share: true, timeout: 60, templates: [], view: { sort: 'prio', group: false }, rset: {}, nk: {}, shop: null, debug: false, sound: false, notify: false, open: true, every: 0, zoom: 1, gridCols: 0, gridScale: 'fit', peekScale: 'fit' }, S.opts);
 const rt = {}; // runtime state per task id (not saved)
-const save = () => { const j = JSON.stringify({ tasks: S.tasks.map(({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio, start, stop, retailer, variant, autoName, okAt, hint, mute }) => ({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio, start, stop, retailer, variant, autoName, okAt, hint, mute })), opts: S.opts }); try { if (API.save) API.save(j); localStorage.setItem(KEY, j); } catch (e) {} };
+const save = () => { const j = JSON.stringify({ tasks: S.tasks.map(({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio, start, stop, retailer, variant, autoName, okAt, hint, mute, ckMax, envRef }) => ({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio, start, stop, retailer, variant, autoName, okAt, hint, mute, ckMax, envRef })), opts: S.opts }); try { if (API.save) API.save(j); localStorage.setItem(KEY, j); } catch (e) {} };
 const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return ''; } };
 if (!S.opts.shop) S.opts.shop = { country: typeof S.opts.region === 'string' ? S.opts.region : '', zip: '', cur: '' }; // 3.0: one place for country, postcode, currency
 const NK = { stock: 'Restock and availability', price: 'Price changes', need: 'Needs you (robot checks, sign-in, holds)', fail: 'Task failures', network: 'Network problems', crash: 'Browser crashes', integration: 'Retailer integration problems' };
@@ -101,6 +101,7 @@ function label(t) {
   if (s.state === 'waiting') return ['warn', 'Starts ' + whenTxt(startOf(t))];
   if (Q.some(x => x.t === t)) return ['load', 'Waiting for a free loading slot'];
   if (s.err) return ['bad', 'Error: ' + s.err];
+  if (s.stage === 'product' && r?.wv) { const ld = leaderOf(t); if (ld) return ['ok', `On product page · checked by ${ld.name}`]; }
   if (s.stage && STAGES[s.stage]) return STAGES[s.stage];
   if (s.signin) return ['warn', 'Sign-in page'];
   if (s.state === 'loading') return ['load', 'Loading'];
@@ -298,6 +299,8 @@ function arm(t) {
     if (['product', 'cart', 'checkout', 'filling', 'confirmed'].includes(s.stage) && !(s.stage === 'product' && monOn(t))) return;
     // Respect a recent block cool-down.
     if (r?.blockUntil && Date.now() < r.blockUntil) return;
+    if (OFFLINE) return; // nothing to gain while the computer is offline
+    const lead = leaderOf(t); if (lead) { SHARED++; tr(t, 'shared check', lead.name); return; } // another task checks this product
     gate(t, () => { w.reload(); });
   }, Math.max(15000, interval));
 }
@@ -375,7 +378,7 @@ function pump() {
 }
 let DUPS = 0; // automatic loads skipped because one was already running (Analytics)
 function done(t) { if (inflight.delete(t.id)) pump(); }
-window.msmDebug = () => ({ queued: Q.map(x => x.t.name), loading: [...inflight.keys()].map(id => S.tasks.find(t => t.id === id)?.name || id), open: S.tasks.filter(t => rt[t.id]?.wv).map(t => ({ name: t.name, stage: rt[t.id].st.stage || '', need: rt[t.id].st.need || '', hold: !!rt[t.id].hold })), counters: { ...ST0, dups: DUPS } }); // for tests and troubleshooting
+window.msmDebug = () => ({ queued: Q.map(x => x.t.name), loading: [...inflight.keys()].map(id => S.tasks.find(t => t.id === id)?.name || id), open: S.tasks.filter(t => rt[t.id]?.wv).map(t => ({ name: t.name, stage: rt[t.id].st.stage || '', need: rt[t.id].st.need || '', hold: !!rt[t.id].hold, lead: leaderOf(t)?.name || '' })), counters: { ...ST0, dups: DUPS, shared: SHARED, offline: OFFLINE } }); // for tests and troubleshooting
 // Page-load timeout: a load still spinning after the limit is stopped and counted as a failure (then retried with backoff).
 function checkTimeouts() {
   const lim = (+S.opts.timeout || 0) * 1000, now = Date.now();
@@ -409,11 +412,23 @@ function refresh(t) {
   r.wv ? r.wv.reload() : load(t, true);
 }
 
+// ---------- computer offline / back online ----------
+// While the computer has no network, refreshes and retries wait instead of failing and using up retry attempts.
+// When it's back, tasks that failed in the meantime load again (through the loading slots).
+let OFFLINE = !navigator.onLine;
+window.addEventListener('offline', () => { OFFLINE = true; log(null, 'This computer went offline: refreshes and retries wait until it is back', true); note(null, 'This computer went offline. Tasks wait and keep their place; nothing retries until the connection is back.', 'network'); draw(); });
+window.addEventListener('online', () => {
+  OFFLINE = false; const back = S.tasks.filter(t => rt[t.id]?.wv && !t.paused && !rt[t.id].hold && (rt[t.id].st.err || rt[t.id].retryAt));
+  log(null, `Back online: ${back.length} task${back.length === 1 ? '' : 's'} with errors load again`); note(null, 'Back online.', 'network');
+  for (const t of back) { const r = rt[t.id]; clearTimeout(r.retryT); r.retryAt = 0; gate(t, () => { try { r.wv.reload(); } catch (e) { return load(t, true); } }); }
+  draw();
+});
 // ---------- retries with exponential backoff ----------
 const retryLimit = () => +S.opts.retry?.limit || 0; // 0 = keep trying
 function scheduleRetry(t, why, minSec) {
   const r = rt[t.id]; if (!r || t.paused || r.hold) return;
   clearTimeout(r.retryT);
+  if (OFFLINE) { r.retryAt = 0; r.retryWhy = why; log(t, why.toLowerCase() + '; waiting for the connection to come back'); setSt(t, {}); return; } // retried when back online, without counting
   r.fails = (r.fails || 0) + 1; r.retryWhy = why; stat(t, 'fails');
   if (r.fails === 1) { shot(t, why); if (failCat(why) === 'Network' && note(t, 'Network problem: ' + why + '. Retrying with backoff.', 'network')) alarm(t, 'network'); }
   tr(t, 'retry', { n: r.fails, why });
@@ -449,6 +464,7 @@ async function afterLoad(t) {
   await siteNeeds(t);
   if (r.hold && !r.hold.cleared) return;
   await readProd(t);
+  if (!r.envAt || Date.now() - r.envAt > 1800000) { r.envAt = Date.now(); checkEnv(t); }
 }
 
 // ---------- product monitor: price, stock and sizes on every load ----------
@@ -467,13 +483,37 @@ async function readProd(t, again) {
     if (!again) setTimeout(() => readProd(t, true), 3000);
     if (!found) { if (again && t.last?.url === page) { t.last = null; save(); draw(); } return; } // nothing readable any more: don't show a stale reading
   }
+  await applyReading(t, p, page, spec);
+  for (const f of followers(t)) await applyReading(f, p, page, spec, t); // the same product's other tasks get this reading instead of loading the page themselves
+  save(); draw();
+}
+// ---------- shared checks: several tasks on the same product ----------
+// When tasks watch the same product page, one of them (highest priority, then first in the list) checks it and the others
+// take its reading and run their own alerts. Their pages, carts and sign-ins stay their own and aren't touched. A task that
+// watches page text or page changes, is on another page, is held, or whose leader isn't checking, checks for itself.
+const productKey = u => { try { const x = new URL(u); return (x.hostname.replace(/^www\./, '') + x.pathname.replace(/\/+$/, '')).toLowerCase(); } catch (e) { return ''; } };
+const shareable = t => { const r = rt[t.id], m = t.mon || {}; return S.opts.share !== false && r?.wv && !t.paused && !r.hold && !r.st.captcha && r.st.stage === 'product' && monOn(t) && !m.text && !m.page && !(t.mode === 'assist' && r.kw && r.kw !== 'found'); };
+const healthy = t => { const r = rt[t.id]; return shareable(t) && +t.every > 0 && !r.retryAt && !r.st.err && !r.blockUntil; };
+function leaderOf(t) {
+  if (!shareable(t)) return null;
+  const k = productKey(rt[t.id].st.live || t.url); if (!k) return null;
+  const same = S.tasks.filter(x => healthy(x) && productKey(rt[x.id].st.live || x.url) === k);
+  same.sort((a, b) => byPrio(a, b) || (Math.max(+a.every, minEveryOf(a)) - Math.max(+b.every, minEveryOf(b))) || S.tasks.indexOf(a) - S.tasks.indexOf(b));
+  return same[0] && same[0] !== t ? same[0] : null;
+}
+const followers = t => S.tasks.filter(x => x !== t && leaderOf(x) === t);
+let SHARED = 0; // page loads saved by shared checks (Analytics)
+
+async function applyReading(t, p, page, spec, from) {
+  const r = rt[t.id]; if (!r) return;
+  if (from) { p = JSON.parse(JSON.stringify(p)); r.shared = { from: from.name, at: Date.now() }; } else r.shared = null;
   const prev = t.last && t.last.url === page ? t.last : null;
   r.prod = p;
   const m = t.mon || {};
   const finding = t.mode === 'assist' && r.kw && r.kw !== 'found'; // the keyword finder is still moving between pages
   if (monOn(t) && !t.paused && !finding) {
     const hits = M.productAlerts(prev, p, m); // several rules can fire on one check: they go out as one notification
-    if (m.text || m.page) {
+    if (!from && (m.text || m.page)) {
       let tx = ''; try { tx = await r.wv.executeJavaScript(`(document.body ? document.body.innerText : '').slice(0, 30000)`); } catch (e) {}
       if (m.text && tx.toLowerCase().includes(m.text.toLowerCase()) && !(prev && prev.textHit)) hits.push({ kind: 'text', msg: `Found "${m.text}"` });
       p.textHit = !!(m.text && tx.toLowerCase().includes(m.text.toLowerCase()));
@@ -489,7 +529,7 @@ async function readProd(t, again) {
   if (prev && prev.avail && p.avail && p.avail !== prev.avail) log(t, p.avail === 'in' ? 'now in stock' : 'now sold out', p.avail !== 'in');
   if (t.autoName && p.name && p.name !== t.name) { t.name = p.name.slice(0, 60); r.el.querySelector('.nm').textContent = t.name; r.el.querySelector('.pstat span').textContent = 'Profile: ' + t.name; }
   t.last = { url: page, name: p.name, price: p.price, currency: p.currency, avail: p.avail, sizes: p.sizes, sku: p.sku || undefined, via: spec.id, at: Date.now(), textHit: p.textHit, sig: p.sig ?? was.sig };
-  save(); draw();
+  if (from) { t.okAt = Date.now(); stat(t, 'checks'); }
 }
 // ---------- retailer integrations (retailers.js) ----------
 // Per-retailer settings the user can change: S.opts.rset[id] = { minEvery, off }. "off" means: use the generic reader.
@@ -822,13 +862,13 @@ function drawStats() {
   $('statTop').innerHTML = card('Avg response', timed ? (sum('ms') / timed / 1000).toFixed(2) + 's' : '—', 'page load to ready')
     + card('Successful checks', sum('checks') - sum('fails') < 0 ? 0 : sum('checks') - sum('fails'), `${sum('fails')} failed`)
     + card('Uptime', alive ? Math.round(up / alive * 100) + '%' : '—', 'time tasks were loading normally')
-    + card('Network errors', nets, `${DUPS} duplicate loads skipped`)
+    + card('Network errors', nets, `${DUPS} duplicate loads skipped · ${SHARED} page loads saved by shared checks`)
     + card('Memory', MX ? MX.totalMem + ' MB' : '—', MX ? `${MX.procs} processes · CPU ${MX.totalCpu}%` : (ui != null ? `UI ${ui} MB (app 3.0 shows all)` : ''))
     + card('Notifications', ST0.notes, `${ST0.delivered} delivered · ${ST0.crashes} crashes, ${ST0.recovered} recovered`);
   $('statRows').innerHTML = T.map(t => { const r = rt[t.id] || {}, s = r.stats || {}; return `<tr><td><b>${esc(t.name)}</b></td><td>${s.checks || 0}</td><td>${s.fails || 0}</td><td>${s.timed ? (s.ms / s.timed / 1000).toFixed(2) + 's' : '—'}</td><td>${s.alive ? Math.round((s.up || 0) / s.alive * 100) + '%' : '—'}</td><td>${r.mem != null ? r.mem + ' MB' : '—'}</td><td>${r.cpu != null ? r.cpu + '%' : '—'}</td><td>${s.crashes || 0}</td></tr>`; }).join('') || '<tr><td colspan="8" class="empty">No tasks.</td></tr>';
   $('rhRows').innerHTML = [...MSR.RETAILERS, MSR.GENERIC].map(x => { const h = RH[x.id]; return `<tr><td><b>${esc(x.name)}</b></td><td class="sub">${x.id === 'generic' ? 'Generic reader' : 'Dedicated'}</td><td>${h ? h.n : 0}</td><td>${h ? `<span class="pill ${h.last === 'ok' ? 'ok' : h.last === 'fallback' ? 'warn' : 'bad'}">${h.last === 'ok' ? 'Working' : h.last === 'fallback' ? 'Layout changed' : 'No product found'}</span> <span class="sub">${h.ok} ok · ${h.fallback} fallback · ${h.none} none</span>` : '<span class="sub">not used yet</span>'}</td><td>${h?.n ? (h.ms / h.n).toFixed(0) + ' ms' : '—'}</td></tr>`; }).join('');
 }
-$('statReset').onclick = () => { for (const t of S.tasks) if (rt[t.id]) rt[t.id].stats = null; Object.assign(ST0, { since: Date.now(), notes: 0, delivered: 0, crashes: 0, recovered: 0 }); DUPS = 0; for (const k in RH) delete RH[k]; draw(); };
+$('statReset').onclick = () => { for (const t of S.tasks) if (rt[t.id]) rt[t.id].stats = null; Object.assign(ST0, { since: Date.now(), notes: 0, delivered: 0, crashes: 0, recovered: 0 }); DUPS = 0; SHARED = 0; for (const k in RH) delete RH[k]; draw(); };
 
 // ---------- settings: retailers, notifications, shopping preferences, diagnostics ----------
 function drawRetailers() {
@@ -1843,6 +1883,8 @@ function drawHist() {
     <dt>Browser</dt><dd>${r.mem != null ? r.mem + ' MB, CPU ' + r.cpu + '%' : 'measured by app 3.0'} · ${st.crashes || 0} crash${st.crashes === 1 ? '' : 'es'}</dd>
     <dt>Load time</dt><dd>${st.timed ? `${(st.ms / st.timed / 1000).toFixed(2)}s average, ${(st.last / 1000).toFixed(2)}s last` : '—'}</dd>
     <dt>Retries</dt><dd>${r.fails || 0} in a row${r.retryAt > now ? ', next ' + when(r.retryAt) : ''}</dd>
+    <dt>Session</dt><dd>${r.ck != null ? `${r.ck} cookie${r.ck === 1 ? '' : 's'} (most seen ${t.ckMax || 0}), counted ${time(r.ckAt)}` : 'counted once a minute while open'}${t.envRef ? ` · browser configuration recorded ${time(t.envRef.at)}` : ''}${r.envChanged ? ` · <span class="pill warn">changed</span> ${esc(r.envChanged.what)}` : ''}</dd>
+    <dt>Shared check</dt><dd>${leaderOf(t) ? 'Checked by ' + esc(leaderOf(t).name) + ' (same product)' : followers(t).length ? 'Checks for ' + esc(followers(t).map(x => x.name).join(', ')) : r.shared ? 'Last reading from ' + esc(r.shared.from) + ' ' + time(r.shared.at) : 'checks for itself'}</dd>
     <dt>Connection</dt><dd>${esc(netTxt(t.id))}</dd>
     <dt>Last page request</dt><dd>${NETS[t.id]?.main ? `HTTP ${NETS[t.id].main.code}${NETS[t.id].main.ms != null ? ', ' + NETS[t.id].main.ms + ' ms' : ''}${NETS[t.id].main.ip ? ', server ' + esc(NETS[t.id].main.ip) : ''}${NETS[t.id].main.cached ? ', from cache' : ''} · ${time(NETS[t.id].main.at)}` : '—'}${NETS[t.id]?.lastError ? ` · last error ${esc(NETS[t.id].lastError.error.replace(/^net::/, ''))} on ${esc(NETS[t.id].lastError.host)} ${time(NETS[t.id].lastError.at)}` : ''}</dd>
     <dt>Device permissions</dt><dd>${API.netStats ? 'refused: ' + esc(deniedTxt(t.id)) : 'app 3.1 refuses them'}</dd>
@@ -1894,6 +1936,7 @@ $('logFilter').onchange = $('logTask').onchange = $('logCat').onchange = draw;
 $('errClear').onclick = () => { if (!confirm('Clear the saved error history?')) return; ERRS = []; localStorage.setItem('msmErrors', '[]'); draw(); };
 document.addEventListener('click', e => { const c = e.target.closest('#catSum [data-cat]'); if (!c) return; $('logFilter').value = 'bad'; $('logCat').value = c.dataset.cat; draw(); });
 $('optMaxRun').value = String(S.opts.maxRun); $('optMaxRun').onchange = () => { S.opts.maxRun = +$('optMaxRun').value; save(); log(null, `Browsers open at once: ${S.opts.maxRun || 'no limit'}`); enforce(); draw(); };
+$('optShare').checked = S.opts.share !== false; $('optShare').onchange = () => { S.opts.share = $('optShare').checked; save(); log(null, 'Shared checks ' + (S.opts.share ? 'on' : 'off')); draw(); };
 $('optFreePaused').checked = !!S.opts.freePaused; $('optFreePaused').onchange = () => { S.opts.freePaused = $('optFreePaused').checked; save(); if (S.opts.freePaused) S.tasks.filter(t => t.paused && rt[t.id]?.wv && !rt[t.id].hold).forEach(t => { closeBrowser(t); setSt(t, { state: '' }); }); admit(); draw(); };
 for (const [id, k] of [['optConc', 'concurrency'], ['optTimeout', 'timeout']]) { $(id).value = String(S.opts[k]); $(id).onchange = () => { S.opts[k] = +$(id).value; save(); pump(); }; }
 $('notesClear').onclick = () => { NOTES = []; localStorage.setItem('msmNotes', '[]'); draw(); };
@@ -2047,7 +2090,7 @@ document.addEventListener('click', e => {
   if (a === 'open') openTask(t.id);
   if (a === 're') refresh(t);
   if (a === 'del') remove(t);
-  if (a === 'wipe' && confirm(`Clear ${t.name}'s profile? It will be signed out of every site and its cookies deleted.`)) API.clearProfile(t.id).then(() => { log(t, 'profile cleared'); load(t, true); draw(); });
+  if (a === 'wipe' && confirm(`Clear ${t.name}'s profile? It will be signed out of every site and its cookies deleted.`)) { rt[t.id].wiped = true; API.clearProfile(t.id).then(() => { log(t, 'profile cleared'); load(t, true); draw(); }); }
 });
 document.addEventListener('keydown', e => {
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('tr[data-id]')) { e.preventDefault(); e.target.click(); }
@@ -2193,6 +2236,42 @@ if (capToGrid) capToGrid.onclick = () => {
   draw(); place();
 };
 for (const [id, k] of [['optEvery', 'every'], ['optZoom', 'zoom']]) { $(id).value = String(S.opts[k]); $(id).onchange = () => { S.opts[k] = +$(id).value; save(); }; }
+// ---------- session health: profile resets and browser configuration changes ----------
+// Each minute the app counts each open task's cookies. A profile that had several and suddenly has none, without you
+// (or a delete, a cookie import or a restore) clearing it, was reset: you're told, since every site signed it out.
+async function sessionHealth() {
+  if (!API.profileInfo) return;
+  for (const t of S.tasks) {
+    const r = rt[t.id]; if (!r?.wv) continue;
+    const i = await API.profileInfo(t.id).catch(() => null); if (!i || !rt[t.id]) continue;
+    r.ck = i.cookies; r.ckAt = Date.now();
+    if (r.wiped) { r.wiped = false; t.ckMax = i.cookies; save(); continue; }
+    if ((t.ckMax || 0) >= 3 && i.cookies === 0) {
+      log(t, `its profile lost all ${t.ckMax} cookies and nothing in the app cleared them: it is signed out of every site`, true);
+      if (note(t, `Profile reset: its ${t.ckMax} cookies are gone and nothing in the app cleared them, so it's signed out everywhere. Sign in again; if it keeps happening, export diagnostics.`, 'fail')) alarm(t, 'fail');
+      t.ckMax = 0; save(); continue;
+    }
+    if (i.cookies > (t.ckMax || 0)) { t.ckMax = i.cookies; save(); }
+  }
+}
+// The browser configuration a task presented last time (user agent, platform, languages, time zone, screen) is kept with
+// the task. When it changes, usually after an app or Chrome update or a display change, you're told, because sites
+// may then ask you to sign in or verify again. The app only records it; it never sets these.
+const envKey = e => [e.ua, e.platform, e.langs, e.tz, e.screen].join(' | ');
+async function checkEnv(t) {
+  const e = await envOf(t); if (!e) return;
+  const k = envKey(e), r = rt[t.id];
+  if (t.envRef && t.envRef.k !== k) {
+    const old = t.envRef.k.split(' | '), now = k.split(' | '), names = ['user agent', 'platform', 'languages', 'time zone', 'screen'];
+    const what = names.filter((n, i) => old[i] !== now[i]).map(n => `${n}: ${old[names.indexOf(n)]} → ${now[names.indexOf(n)]}`).join('; ');
+    r.envChanged = { at: Date.now(), what };
+    log(t, 'browser configuration changed since it was last recorded (' + what + ')');
+    note(t, `Browser configuration changed (${what}). Usually an app update or a display change; the site may ask you to sign in or verify again.`, 'fail');
+  }
+  if (!t.envRef || t.envRef.k !== k) { t.envRef = { k, at: Date.now() }; save(); }
+  if (envIssues(e).length) log(t, 'browser report inconsistent: ' + envIssues(e).join(' '), true);
+}
+
 // ---------- isolation, browser environment and connection diagnostics (read-only) ----------
 // These report what each task's browser actually presents and how its profile is kept apart. Nothing here changes or
 // varies an identifier: every task is the same browser on the same computer, and the checks flag anything that isn't.
@@ -2276,7 +2355,7 @@ async function runIso() {
   log(null, `Isolation check: ${res.filter(x => x.k === 'ok').length} OK, ${res.filter(x => x.k !== 'ok').length} to look at`);
 }
 $('isoRun').onclick = runIso;
-window.msmIso = isolationCheck; // for tests
+window.msmIso = isolationCheck; window.msmHealth = sessionHealth; window.msmCheckEnv = id => { const t = S.tasks.find(x => x.id === id); return t && checkEnv(t); }; // for tests
 
 // ---------- measurements (shell 3.0: memory and CPU per task browser) ----------
 let MX = null; const UIMEM = [];
@@ -2294,6 +2373,7 @@ setInterval(() => {
   checkTimeouts(); checkSchedules(); admit();
   for (const t of S.tasks) { const r = rt[t.id]; if (!r?.stats || t.paused) continue; r.stats.alive = (r.stats.alive || 0) + 1; if (r.wv && !r.hold && !r.st.err && !r.retryAt && r.st.state !== 'waiting') r.stats.up = (r.stats.up || 0) + 1; } // uptime, in seconds
   if (tick % 5 === 0) { recheckHolds(); pollMetrics(); pollNet(); }
+  if (tick % 60 === 30) sessionHealth();
   if (tick % 15 === 0 && API.proxyGet && PX) API.proxyGet().then(p => { PX = p; drawProxy(); }).catch(() => {});
   if (document.hasFocus() && document.activeElement?.tagName === 'WEBVIEW') lastAct = Date.now(); // typing or clicking inside a task
   if (S.opts.pin && +S.opts.lockAfter && !locked && Date.now() - lastAct > S.opts.lockAfter * 60000) lockApp();

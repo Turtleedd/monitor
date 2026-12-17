@@ -112,8 +112,7 @@ test('notifications: unread badge, mark read, mute a task, kinds filter', async 
   await win.click('#nav [data-page=activity]');
   await until(async () => +(await win.locator('#unreadBadge').innerText()) > 0, 3000, 'unread badge');
   await win.selectOption('#noteKind', 'crash');
-  assert.match(await win.locator('#notes').innerText(), /Browser crashed/);
-  assert.doesNotMatch(await win.locator('#notes').innerText(), /Sign in needed/);
+  await until(async () => { const x = await win.locator('#notes').innerText(); return /Browser crashed/.test(x) && !/Sign in needed/.test(x); }, 5000, 'filtered to crashes'); // the list redraws on its next frame
   await win.selectOption('#noteKind', '');
   await win.click('#notesRead');
   await until(async () => (await win.locator('#unreadBadge').innerText()) === '', 3000, 'badge cleared');
