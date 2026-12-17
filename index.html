@@ -93,16 +93,25 @@ body.noside #side{display:none}
 #allMin{position:absolute;inset:50% auto auto 50%;transform:translate(-50%,-50%);display:grid;gap:10px;text-align:center;color:var(--mute)}
 #allMin[hidden]{display:none}
 #allMin button{border-color:var(--line);color:var(--ink)}
+body.board main{display:none}
+body.board #side,body.board.noside #side{display:flex;flex:1;width:auto;border:0;padding:16px max(16px,env(safe-area-inset-left))}
+body.board #list{grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:10px}
+body.board .srow,body.board #alertBtn{max-width:560px}
+body.board #sideClose,body.board #sideBtn,body.board .seg{display:none}
+body.board .sh h2{font-size:15px;color:var(--ink)}
+body.board .item{padding:12px 14px;gap:4px}
+.item{cursor:pointer}
+.item:hover{border-color:#3a3d45}
+.item.open{border-color:#4a4f5a;background:var(--raise)}
 #undo{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--raise);border:1px solid var(--line);color:var(--ink);border-radius:10px;padding:6px 6px 6px 14px;display:none;align-items:center;gap:10px;box-shadow:0 8px 30px #000a;z-index:9}
 #undo.on{display:flex}
 #undo button{background:var(--ink);color:var(--bg);font-weight:600}
 @media(max-width:800px){
- #tabs{display:flex}.seg,#count{display:none}#allForm{flex-basis:100%;order:9}
+ #tabs{display:none!important}.seg,#count,#sideBtn{display:none}#allForm{flex-basis:100%;order:9}
  main,main.cols,main.focus{display:block;padding:0;overflow:visible}
  .pane{display:none;height:100%;border-radius:0;border:0}.pane.on{display:flex}
- .bar [data-a=max],.bar [data-a=min]{display:none}
- .pane.min.on{display:flex!important}
- #side{position:fixed;inset:0 0 0 auto;width:min(320px,88vw);z-index:8;box-shadow:-10px 0 30px #000c}
+ .bar [data-a=max]{display:none}
+ body:not(.board) #side{display:none}
 }
 </style>
 </head>
@@ -116,15 +125,15 @@ body.noside #side{display:none}
   <button id="l-focus" data-l="focus">Focus</button>
  </div>
  <form id="allForm" title="Load one site in every pane"><input id="allUrl" class="url" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="Open a site in every pane" aria-label="Open a site in every pane"><button>Open in all</button></form>
- <button id="sideBtn" aria-pressed="true" title="Show or hide the status sidebar">Sidebar <span id="needCount"></span></button>
- <button id="add" title="Add a pane">+ New</button>
+ <button id="sideBtn" aria-pressed="true" title="Show or hide the task list">Tasks <span id="needCount"></span></button>
+ <button id="add" title="Add a task">+ New task</button>
 </header>
 <nav id="tabs" role="tablist" aria-label="Panes"></nav>
 <div id="wrap">
 <main id="main" class="grid"></main>
 <aside id="side" aria-label="Pane status">
- <div class="sh"><h2>Panes</h2><button id="sideClose" title="Hide sidebar" aria-label="Hide sidebar">×</button></div>
- <div class="srow"><button id="sideAdd">+ New pane</button><button id="reloadAll" title="Reload every pane">Reload all</button></div>
+ <div class="sh"><h2>Tasks</h2><button id="sideClose" title="Hide sidebar" aria-label="Hide sidebar">×</button></div>
+ <div class="srow"><button id="sideAdd">+ New task</button><button id="reloadAll" title="Reload every pane">Reload all</button></div>
  <button id="alertBtn" aria-pressed="false" style="border-color:var(--line)">Turn on alerts</button>
  <ul id="list"></ul>
  <p id="sideNote"></p>
@@ -132,6 +141,6 @@ body.noside #side{display:none}
 </div>
 <div id="allMin" hidden><span>All panes are minimized. They're still running.</span><button>Show all panes</button></div>
 <div id="undo" role="status"><span id="undoText"></span><button id="undoBtn">Undo</button></div>
-<script src="app.js?v=6"></script>
+<script src="app.js?v=7"></script>
 </body>
 </html>

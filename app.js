@@ -11,11 +11,12 @@ const HELPER=location.protocol==='chrome-extension:'||document.documentElement.d
 {const h=$('helper');h.textContent='';h.setAttribute('aria-label',HELPER?'Unblocker on':'Unblocker off');h.className=HELPER?'on':'';h.title=HELPER?'The Chrome helper is active, so sites that normally block embedding can load here.':'Sites like Google or Minecraft block embedding. Install the Chrome helper to load them here.';if(!HELPER&&location.hostname.endsWith('github.io'))h.href='https://github.com/Turtleedd/monitor#install-the-unblocker'}
 let S;
 try{S=JSON.parse(localStorage.getItem(KEY))}catch(e){}
-const fresh=n=>({id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),name:'Pane '+n,url:'',every:0,zoom:1});
+const fresh=n=>({id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),name:'Task '+n,url:'',every:0,zoom:1});
 if(!S||!Array.isArray(S.p)||!S.p.length){S={layout:'grid',active:0,p:[1,2,3,4,5].map(fresh)};S.p[0].url=PICKS[0][1];S.p[1].url=PICKS[1][1]}
 S.p=S.p.slice(0,MAX);
+if((S.v|0)<7){S.p.forEach(p=>p.min=true);S.v=7}
 S.p.forEach((p,i)=>{p.st={};p.id=p.id||fresh(i+1).id+i;p.hist=p.url?[p.url]:[];p.at=p.hist.length-1});
-const save=()=>{try{localStorage.setItem(KEY,JSON.stringify({layout:S.layout,active:S.active,side:S.side,p:S.p.map(({id,name,url,every,zoom,min})=>({id,name,url,every,zoom,min}))}))}catch(e){}};
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify({v:S.v,layout:S.layout,active:S.active,side:S.side,p:S.p.map(({id,name,url,every,zoom,min})=>({id,name,url,every,zoom,min}))}))}catch(e){}};
 const norm=v=>{v=v.trim();if(!v)return'';if(!/^https?:\/\//i.test(v)){v=/\s/.test(v)||!/\./.test(v)?'https://www.bing.com/search?q='+encodeURIComponent(v):'https://'+v}
  const y=v.match(/youtube\.com\/watch\?v=([\w-]+)|youtu\.be\/([\w-]+)/);if(y)return'https://www.youtube.com/embed/'+(y[1]||y[2]);return v};
 const blocked=u=>{try{const x=new URL(u),h=x.hostname.replace(/^www\./,''),hp=h+x.pathname;if(/youtube\.com\/embed/.test(hp))return false;return BLOCKS.some(b=>b.includes('/')?hp.startsWith(b):h===b||h.endsWith('.'+b))}catch(e){return false}};
@@ -49,7 +50,7 @@ function build(p){
  url.onfocus=()=>url.select();
  ev.onchange=()=>{p.every=+ev.value;save();arm(p)};
  zm.onchange=()=>{p.zoom=+zm.value;save();render(p)};
- nm.onchange=()=>{p.name=nm.value.trim()||'Pane '+(idx(p)+1);nm.value=p.name;save();drawTabs()};
+ nm.onchange=()=>{p.name=nm.value.trim()||'Task '+(idx(p)+1);nm.value=p.name;save();drawTabs()};
  el.addEventListener('click',e=>{
   const t=e.target.closest('[data-a],[data-pick]');if(!t)return;
   if(t.dataset.pick)return go(p,PICKS[+t.dataset.pick][1]);
@@ -76,7 +77,7 @@ function render(p,force){
  if(!p.url){setSt(p,{state:'empty'});st.innerHTML=`<div class="empty"><b>Nothing here yet</b><span>Type an address above, or try one of these</span><div class="picks">${PICKS.map((k,j)=>`<button data-pick="${j}">${k[0]}</button>`).join('')}</div></div>`;stamp(p);return}
  if(!HELPER&&blocked(p.url)&&!p.force){st.innerHTML=`<div class="note"><b>This site won't show inside a pane</b><span>${esc(new URL(p.url).hostname)} blocks being embedded in other pages, so it would load blank here.</span><a href="${esc(p.url)}" target="_blank" rel="noopener">Open it in its own tab</a><button data-a="try">Try embedding anyway</button></div>`;setSt(p,{state:'blocked'});stamp(p);return}
  let f=st.querySelector('iframe');
- if(!f){st.innerHTML='';f=document.createElement('iframe');f.allow='fullscreen; clipboard-write; autoplay';f.onload=()=>{if(f.src!=='about:blank')setSt(p,{state:'loaded',at:Date.now()})};st.appendChild(f)}
+ if(!f){st.innerHTML='';f=document.createElement('iframe');f.allow='fullscreen; clipboard-write; autoplay';f.onload=()=>{if(f.src==='about:blank')return;setSt(p,{state:'loaded',at:Date.now(),err:''});if(HELPER){const t=Date.now();p.loadT=t;setTimeout(()=>{if(p.loadT===t&&!p.st.live&&p.st.state==='loaded')setSt(p,{err:"page didn't load"})},9000)}};st.appendChild(f)}
  f.title=p.name;
  const z=+p.zoom||1;f.style.transform=`scale(${z})`;f.style.width=f.style.height=(100/z)+'%';
  if(force||f.dataset.u!==p.url){f.dataset.u=p.url;setSt(p,{state:'loading',title:'',live:'',captcha:'',signin:false});f.src='about:blank';requestAnimationFrame(()=>f.src=p.url)}
@@ -88,7 +89,9 @@ function fit(){
  const V=S.p.filter(p=>!p.min),n=V.length,l=S.layout;main.className=l+(main.querySelector('.big')?' max':'');
  main.style.gridTemplateColumns=main.style.gridTemplateRows='';
  S.p.forEach(p=>{els[p.id].style.gridColumn='';els[p.id].classList.toggle('lead',p===V[0])});
- $('allMin').hidden=n>0||innerWidth<=800;
+ const mob=innerWidth<=800,act=S.p[S.active];
+ document.body.classList.toggle('board',n===0||(mob&&(!act||act.min)));
+ $('allMin').hidden=true;
  if(l==='cols'||innerWidth<=800)return;
  const W=main.clientWidth||innerWidth,H=main.clientHeight||innerHeight,cells=l==='focus'&&n>1?n+3:n;
  let c=Math.max(1,Math.min(cells,Math.round(Math.sqrt(cells*W/H/1.1))));if(l==='focus'&&n>1)c=Math.max(c,3);
@@ -99,19 +102,19 @@ function fit(){
 }
 function enlarge(p){Object.values(els).forEach(e=>{e.classList.remove('big');e.querySelector('[data-a=max]').title='Enlarge this pane'});if(p){els[p.id].classList.add('big');els[p.id].querySelector('[data-a=max]').title='Back to all panes'}fit()}
 function layout(l){S.layout=l;document.querySelectorAll('.seg button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.l===l));save();fit()}
-function tab(i){S.active=Math.max(0,Math.min(i,S.p.length-1));S.p.forEach((p,j)=>els[p.id].classList.toggle('on',j===S.active));tabs.querySelectorAll('[role=tab]').forEach((b,j)=>{b.setAttribute('aria-selected',j===S.active);if(j===S.active&&innerWidth<=800)b.scrollIntoView({block:'nearest',inline:'nearest'})});save()}
+function tab(i){S.active=Math.max(0,Math.min(i,S.p.length-1));S.p.forEach((p,j)=>els[p.id].classList.toggle('on',j===S.active));tabs.querySelectorAll('[role=tab]').forEach((b,j)=>{b.setAttribute('aria-selected',j===S.active);if(j===S.active&&innerWidth<=800)b.scrollIntoView({block:'nearest',inline:'nearest'})});save();if(typeof fit==='function'&&els[S.p[S.active]?.id])fit()}
 function drawTabs(){
  tabs.innerHTML=S.p.map(p=>`<button role="tab" id="tab-${p.id}"><span class="dot" style="background:${COLORS[p.c]}"></span>${esc(p.name)}</button>`).join('')+`<button id="tabAdd" title="Add a pane">+ Add</button>`;
  tabs.querySelectorAll('[role=tab]').forEach((b,i)=>b.onclick=()=>tab(i));
  $('tabAdd').onclick=add;
  const full=S.p.length>=MAX;$('add').disabled=$('tabAdd').disabled=$('sideAdd').disabled=full;
- $('add').title=full?`You can have up to ${MAX} panes`:'Add a pane';
- $('count').textContent=S.p.length+(S.p.length===1?' pane':' panes');
+ $('add').title=full?`You can have up to ${MAX} tasks`:'Add a task';
+ $('count').textContent=S.p.length+(S.p.length===1?' task':' tasks');
  tab(S.active);drawSide();
 }
 function add(){
  if(S.p.length>=MAX)return;
- const used=new Set(S.p.map(p=>p.name));let k=S.p.length+1;while(used.has('Pane '+k))k++;
+ const used=new Set(S.p.map(p=>p.name));let k=S.p.length+1;while(used.has('Task '+k))k++;
  const p=fresh(k);p.st={};p.hist=[];p.at=-1;S.p.push(p);main.appendChild(build(p));render(p);
  save();enlarge(null);drawTabs();tab(S.p.length-1);els[p.id].querySelector('.url').focus();
 }
@@ -138,7 +141,7 @@ $('add').onclick=add;
 $('allForm').onsubmit=e=>{e.preventDefault();const v=$('allUrl').value;if(!norm(v))return;S.p.forEach(p=>go(p,v));$('allUrl').blur()};
 
 // ---- minimize, status and sidebar ----
-function minimize(p,on){p.min=on;els[p.id].classList.toggle('min',on);if(on&&els[p.id].classList.contains('big'))enlarge(null);save();fit();drawSide()}
+function minimize(p,on){p.min=on;if(!on)S.active=idx(p);if(!on)tab(idx(p));els[p.id].classList.toggle('min',on);if(on&&els[p.id].classList.contains('big'))enlarge(null);save();fit();drawSide()}
 function ago(t){if(!t)return'';const s=Math.round((Date.now()-t)/1000);return s<60?'just now':s<3600?Math.floor(s/60)+' min ago':Math.floor(s/3600)+' h ago'}
 var alertsOn=false,actx;
 function setSt(p,o){
@@ -149,7 +152,7 @@ function setSt(p,o){
  drawSide();
 }
 function alarm(p){
- side(true);
+ if(p.min)minimize(p,false);side(true);
  const n=S.p.filter(q=>q.st.captcha).length;document.title=n?`(${n}) Needs you - Multi-site monitor`:'Multi-site monitor';
  if(!alertsOn)return;
  try{actx=actx||new AudioContext();const o=actx.createOscillator(),g=actx.createGain();o.frequency.value=880;g.gain.value=.08;o.connect(g).connect(actx.destination);o.start();o.stop(actx.currentTime+.25)}catch(e){}
@@ -158,10 +161,11 @@ function alarm(p){
 function label(p){
  const s=p.st;
  if(s.captcha)return['bad','Needs you: '+s.captcha];
+ if(s.err)return['bad','Error: '+s.err];
  if(s.signin)return['warn','Asking you to sign in'];
  if(s.state==='blocked')return['warn','Blocked from embedding'];
  if(s.state==='loading')return['','Loading...'];
- if(s.state==='loaded')return['ok','Running'+(p.min?' (minimized)':'')];
+ if(s.state==='loaded')return['ok',p.min?'Running':'Open'];
  return['','Empty'];
 }
 function drawSide(){
@@ -170,21 +174,23 @@ function drawSide(){
  $('needCount').textContent=need?need+' need you':'';
  document.title=need?`(${need}) Needs you - Multi-site monitor`:'Multi-site monitor';
  L.innerHTML=S.p.map(p=>{const [k,t]=label(p),s=p.st,u=s.live||p.url;let h='';try{h=u?new URL(u).hostname.replace(/^www\./,''):''}catch(e){}
-  return `<li class="item ${s.captcha?'alert':''}" data-id="${esc(p.id)}">
+  return `<li class="item ${s.captcha||s.err?'alert':''} ${p.min?'':'open'}" data-id="${esc(p.id)}" tabindex="0" title="${p.min?'Click to open':'Click to minimize'}">
    <div class="it"><span class="dot" style="background:${COLORS[p.c]}"></span><b>${esc(p.name)}</b><span class="st ${k}">${esc(t)}</span><button data-s="close" title="Close this pane" aria-label="Close ${esc(p.name)}">×</button></div>
    ${s.title?`<div class="ttl">${esc(s.title)}</div>`:''}
    <div class="meta">${esc(h)}${s.at?' · loaded '+ago(s.at):''}${p.every?' · refresh every '+(p.every<60?p.every+'s':p.every/60+'m'):''}</div>
-   <div class="acts"><button data-s="${p.min?'show':'min'}">${p.min?'Show':'Minimize'}</button><button data-s="focus">${s.captcha?'Solve it':'Enlarge'}</button><button data-s="re">Reload</button></div>
+   <div class="acts"><button data-s="${p.min?'show':'min'}">${p.min?'Open':'Minimize'}</button>${s.captcha?'<button data-s="focus">Solve it</button>':''}<button data-s="re">Reload</button></div>
   </li>`}).join('');
 }
+$('list').addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.classList.contains('item')){e.preventDefault();e.target.click()}});
 $('list').addEventListener('click',e=>{
- const b=e.target.closest('[data-s]');if(!b)return;const p=S.p.find(q=>q.id===b.closest('.item').dataset.id);if(!p)return;
- const a=b.dataset.s;
+ const it=e.target.closest('.item');if(!it)return;const p=S.p.find(q=>q.id===it.dataset.id);if(!p)return;
+ const b=e.target.closest('[data-s]');
+ const a=b?b.dataset.s:(p.min?'show':'min');
  if(a==='min')minimize(p,true);
  if(a==='show')minimize(p,false);
  if(a==='re')render(p,true);
  if(a==='close')close(p);
- if(a==='focus'){if(p.min)minimize(p,false);if(innerWidth<=800){tab(idx(p));side(false)}else enlarge(p)}
+ if(a==='focus'){if(p.min)minimize(p,false);if(innerWidth>800)enlarge(p)}
 });
 function side(on){S.side=on;document.body.classList.toggle('noside',!on);$('sideBtn').setAttribute('aria-pressed',on);save();fit()}
 $('sideBtn').onclick=()=>side(!(S.side!==false&&!document.body.classList.contains('noside')));
@@ -194,7 +200,7 @@ $('alertBtn').onclick=async()=>{
  if(alertsOn){try{actx=actx||new AudioContext();await actx.resume()}catch(e){}try{if(window.Notification&&Notification.permission==='default')await Notification.requestPermission()}catch(e){}}
  $('alertBtn').setAttribute('aria-pressed',alertsOn);$('alertBtn').textContent=alertsOn?'Alerts on':'Turn on alerts';
 };
-$('sideNote').textContent=HELPER?'The unblocker reports page titles, sign-in pages and robot checks for each pane.':'Install the unblocker to see page titles here and get an alert when a pane shows a CAPTCHA or "are you a robot" check.';
+$('sideNote').textContent=HELPER?'Tasks keep running while minimized. Click a task to open it.':'Install the unblocker to see page titles here and get an alert when a pane shows a CAPTCHA or "are you a robot" check.';
 // reports from the unblocker running inside each pane
 function owner(src){
  const has=(w,d)=>{if(w===src)return true;if(d>3)return false;try{for(let i=0;i<w.frames.length;i++)if(has(w.frames[i],d+1))return true}catch(e){}return false};
@@ -210,7 +216,7 @@ addEventListener('message',e=>{
   if(f)f.dataset.u=d.url;p.url=d.url;save();
   els[p.id].querySelector('[data-a=back]').disabled=p.at<=0;els[p.id].querySelector('[data-a=fwd]').disabled=p.at>=p.hist.length-1;
  }
- if(d.top){o.title=String(d.title||'').slice(0,200);o.live=String(d.url||'');o.signin=!!d.signin;if(o.live){const u=els[p.id].querySelector('.url');if(document.activeElement!==u)u.value=o.live;els[p.id].querySelectorAll('[data-a=out],[data-a=out2]').forEach(a=>a.href=o.live)}}
+ if(d.top){o.err='';o.title=String(d.title||'').slice(0,200);o.live=String(d.url||'');o.signin=!!d.signin;if(o.live){const u=els[p.id].querySelector('.url');if(document.activeElement!==u)u.value=o.live;els[p.id].querySelectorAll('[data-a=out],[data-a=out2]').forEach(a=>a.href=o.live)}}
  if(d.captcha){p.capSeen=Date.now();o.captcha=String(d.captcha).slice(0,40)}
  setSt(p,o);
 });
