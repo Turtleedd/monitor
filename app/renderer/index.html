@@ -16,6 +16,7 @@
  <button data-page="tasks"><svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>Tasks</button>
  <button data-page="grid"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/></svg>Grid</button>
  <button data-page="profiles"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>Profiles</button>
+ <button data-page="alerts"><svg viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>Drop alerts</button>
  <button data-page="captcha"><svg viewBox="0 0 24 24"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"/><path d="M9 12l2 2 4-4"/></svg>Needs you<span id="capBadge" class="badge"></span></button>
  <button data-page="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 0 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 0 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 0 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 0 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>Settings</button>
 </nav>
@@ -111,6 +112,24 @@
   <div class="box"><table class="tbl full"><thead><tr><th></th><th>Profile</th><th>Used by</th><th>Saved data</th><th></th></tr></thead><tbody id="profRows"></tbody></table></div>
  </section>
 
+ <section id="page-alerts" class="page">
+  <div class="box"><div class="boxh"><h2>Watch X accounts for drop links</h2></div>
+   <p class="lead">The app checks these accounts one at a time in its own X window. When a new post has a link and one of your drop words, you get an alert and a task opens on that link, ready for you to join the waiting room. Sign in to X once in the window below if it asks.</p>
+   <label class="toggle"><input type="checkbox" id="feedOn"> Watch for drop alerts</label>
+   <div class="wgrid">
+    <label>Accounts<input id="feedAccts" spellcheck="false"></label>
+    <label>Check each account<select id="feedEvery"><option value="15">Every 15s (fastest)</option><option value="30">Every 30s</option><option value="60">Every 1m</option><option value="120">Every 2m</option><option value="300">Every 5m</option></select></label>
+    <label>Tasks per site<select id="feedPer"><option value="1">1 (recommended)</option><option value="2">2</option></select></label>
+    <label style="grid-column:span 2">Drop words (any one)<input id="feedWords" spellcheck="false"></label>
+    <label>Only these sites (optional)<input id="feedSites" placeholder="pokemoncenter.com" spellcheck="false"></label>
+   </div>
+   <label class="toggle"><input type="checkbox" id="feedAuto"> Open a task on the link automatically</label>
+   <p class="sub">Pokémon Center and similar stores block people who open many sessions at once, so this opens at most 1 or 2 tasks per site and never opens another while one is in the queue.</p>
+   <p class="sub" id="feedStatus"></p>
+  </div>
+  <div class="cols"><div class="box"><div class="boxh"><h2>Recent posts</h2></div><ol id="feedList" class="feedlist"></ol></div>
+  <div class="box"><div class="boxh"><h2>X window</h2></div><div id="feedHost"></div></div></div>
+ </section>
  <section id="page-captcha" class="page">
   <div class="box"><div class="boxh"><h2>Waiting for you</h2></div><div id="capList"></div></div>
   <div class="box"><div class="boxh"><h2>Alerts</h2></div>

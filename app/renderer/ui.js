@@ -16,7 +16,7 @@ let S;
 try { S = JSON.parse((API.load && await API.load()) || localStorage.getItem(KEY)); } catch (e) {}
 if (!S || !Array.isArray(S.tasks)) S = { tasks: [], opts: {} };
 S.tasks.forEach(t => { t.group = t.group || 'Main'; });
-S.opts = Object.assign({ sound: false, notify: false, open: true, every: 0, zoom: 1, gridCols: 0, gridScale: 'fit', peekScale: 'fit' }, S.opts);
+S.opts = Object.assign({ feed: { on: false, accounts: ['PokemonFindr', 'PokeTCGAlerts'], every: 60, words: 'queue, waiting room, live, drop, restock, in stock', sites: '', perSite: 1, auto: true }, sound: false, notify: false, open: true, every: 0, zoom: 1, gridCols: 0, gridScale: 'fit', peekScale: 'fit' }, S.opts);
 const rt = {}; // runtime state per task id (not saved)
 const save = () => { const j = JSON.stringify({ tasks: S.tasks.map(({ id, name, url, every, zoom, c, group, wallet, mode, as, paused }) => ({ id, name, url, every, zoom, c, group, wallet, mode, as, paused })), opts: S.opts }); try { API.save ? API.save(j) : localStorage.setItem(KEY, j); } catch (e) {} };
 const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return ''; } };
@@ -718,6 +718,124 @@ function stopAssist(t) {
   setSt(t, {});
 }
 
+// ---------- drop alerts from X accounts ----------
+// Opens each account's X page in its own signed-in profile, one at a time, and reads the newest posts.
+// A new post with a link and a drop/queue word sets up a task on that link. You join the queue yourself.
+const F = S.opts.feed;
+let feedWv = null, feedItems = [], feedSeen = new Set(JSON.parse(localStorage.getItem('feedSeen') || '[]')), feedIdx = 0, feedTimer = null, feedPrimed = new Set();
+const feedUrl = a => /^https?:\/\//.test(a) ? a : 'https://x.com/' + a.replace(/^@/, '');
+function feedView() {
+  if (feedWv) return feedWv;
+  feedWv = document.createElement('webview');
+  feedWv.setAttribute('partition', 'persist:task-xfeed'); // its own profile: sign in to X here once
+  feedWv.setAttribute('webpreferences', 'backgroundThrottling=no');
+  feedWv.className = 'feedwv'; feedWv.src = feedUrl(F.accounts[0] || 'home');
+  document.body.appendChild(feedWv); placeFeed();
+  return feedWv;
+}
+function placeFeed() {
+  if (!feedWv) return;
+  const h = $('feedHost'), on = page === 'alerts' && h && !S.openId;
+  if (!on) { feedWv.style.cssText = 'position:fixed;left:-30000px;top:0;width:1100px;height:900px'; return; }
+  const r = h.getBoundingClientRect(), c = $('content').getBoundingClientRect(), top = c.top + $('top').offsetHeight;
+  feedWv.style.cssText = `position:fixed;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;z-index:3;border-radius:10px;clip-path:inset(${Math.max(0, top - r.top)}px 0 ${Math.max(0, r.bottom - c.bottom)}px 0)`;
+}
+function readPosts() {
+  const out = [];
+  for (const art of document.querySelectorAll('article')) {
+    const st = [...art.querySelectorAll('a[href*="/status/"]')].map(a => a.href.match(/\/status\/(\d+)/)).find(Boolean);
+    if (!st) continue;
+    const textEl = art.querySelector('[data-testid="tweetText"]') || art;
+    const links = [...art.querySelectorAll('a[href]')].map(a => ({ href: a.href, label: (a.innerText || '').trim() }))
+      .filter(l => /^https?:/.test(l.href) && !/^https?:\/\/(www\.)?(x|twitter)\.com\//.test(l.href) && !/^https?:\/\/(pbs|video|abs)\.twimg\.com/.test(l.href));
+    out.push({ id: st[1], text: (textEl.innerText || '').trim().slice(0, 500), time: art.querySelector('time')?.getAttribute('datetime') || '', links, pinned: /pinned/i.test(art.innerText.slice(0, 60)) });
+  }
+  return out;
+}
+async function pollFeed() {
+  clearTimeout(feedTimer);
+  if (!F.on || !F.accounts.length) return;
+  const acct = F.accounts[feedIdx % F.accounts.length]; feedIdx++;
+  const w = feedView();
+  try {
+    await new Promise(res => { const done = () => { w.removeEventListener('did-stop-loading', done); clearTimeout(to); res(); }; const to = setTimeout(done, 20000); w.addEventListener('did-stop-loading', done); w.loadURL(feedUrl(acct)).catch(() => {}); });
+    await new Promise(r => setTimeout(r, 3500)); // posts draw in after the page loads
+    const posts = (await w.executeJavaScript(`(${readPosts.toString()})()`)) || [];
+    $('feedStatus').textContent = posts.length ? `Checked @${acct.replace(/^https?:\/\/[^/]+\//, '')} at ${time(Date.now())}: ${posts.length} posts read.` : `Checked @${acct} at ${time(Date.now())}, but no posts were readable. If X asks you to sign in, do it in the window below.`;
+    const first = !feedPrimed.has(acct); feedPrimed.add(acct);
+    for (const p of posts.reverse()) {
+      if (feedSeen.has(p.id)) continue;
+      feedSeen.add(p.id);
+      if (first || p.pinned) continue; // posts already there when watching starts are not alerts
+      onPost(acct, p);
+    }
+    localStorage.setItem('feedSeen', JSON.stringify([...feedSeen].slice(-500)));
+  } catch (e) { $('feedStatus').textContent = 'Could not read the feed just now; trying again.'; }
+  feedTimer = setTimeout(pollFeed, Math.max(20, +F.every || 60) * 1000 / Math.max(1, F.accounts.length));
+}
+function onPost(acct, p) {
+  const words = F.words.split(',').map(w => w.trim().toLowerCase()).filter(Boolean), sites = F.sites.split(',').map(w => w.trim().toLowerCase().replace(/^www\./, '')).filter(Boolean);
+  const txt = (p.text + ' ' + p.links.map(l => l.label).join(' ')).toLowerCase();
+  const word = !words.length || words.some(w => txt.includes(w));
+  // X wraps links as t.co; the visible label usually shows the real site.
+  const link = p.links.find(l => !sites.length || sites.some(s => (l.label + ' ' + l.href).toLowerCase().includes(s)));
+  const item = { id: p.id, at: Date.now(), posted: p.time, acct, text: p.text, links: p.links, link: link?.href || '', label: link?.label || '', hit: !!(word && link) };
+  feedItems.unshift(item); feedItems.length = Math.min(feedItems.length, 50);
+  if (item.hit) {
+    log(null, `Drop alert from @${acct}: ${p.text.slice(0, 80)}`, true);
+    if (S.opts.sound) { try { actx = actx || new AudioContext(); const o = actx.createOscillator(), g = actx.createGain(); o.frequency.value = 660; g.gain.value = .1; o.connect(g).connect(actx.destination); o.start(); o.stop(actx.currentTime + .4); } catch (e) {} }
+    if (S.opts.notify) { try { new Notification('Drop alert from @' + acct, { body: p.text.slice(0, 140) }); } catch (e) {} }
+    if (F.auto) item.task = taskForLink(item);
+  }
+  drawFeed();
+}
+// One task per site by default (max 2): stores like Pokémon Center block people who open many sessions.
+function taskForLink(item) {
+  const siteOfLink = x => (x.label.match(/[a-z0-9-]+(\.[a-z0-9-]+)+/i)?.[0] || host(x.link) || '').replace(/^www\./, '').toLowerCase();
+  const site = siteOfLink(item), cap = Math.max(1, Math.min(2, +F.perSite || 1));
+  const same = S.tasks.filter(t => site && host(rt[t.id]?.st.live || t.url).endsWith(site));
+  let t;
+  if (same.length >= cap) { t = same.find(x => rt[x.id]?.st.stage !== 'queue') || null; if (!t) { log(null, `Already in the queue on ${site}; not opening another`); return ''; } t.url = item.link; save(); load(t, true); log(t, 'opened the alert link'); }
+  else { if (S.tasks.length >= MAX) { log(null, `Drop alert: no room for a new task (${MAX} max)`, true); return ''; } t = add((site || 'Drop') + ' alert', item.link, 0, 'Alerts'); log(t, 'set up from a drop alert'); }
+  if (t) { setSt(t, { need: 'Drop alert: ready for the queue' }); rt[t.id].el.classList.add('alert'); if (S.opts.open) openTask(t.id); return t.name; }
+  return '';
+}
+const clean = l => /^https?:\/\/t\.co\//.test(l.href) && /[a-z0-9-]+\.[a-z]/i.test(l.label) ? (/^https?:/.test(l.label) ? l.label : 'https://' + l.label).replace(/…$/, '') : l.href;
+function drawFeed() {
+  if (!$('feedList')) return;
+  $('feedOn').checked = F.on; $('feedAccts').value = F.accounts.join(', '); $('feedEvery').value = String(F.every); $('feedWords').value = F.words; $('feedSites').value = F.sites; $('feedPer').value = String(F.perSite); $('feedAuto').checked = F.auto;
+  const opts = `<option value="">New task</option>` + S.tasks.map(t => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('');
+  $('feedList').innerHTML = feedItems.length ? feedItems.map((i, n) => `<li class="${i.hit ? 'hit' : ''}" data-fi="${n}">
+    <div class="fhead"><b>@${esc(i.acct.replace(/^https?:\/\/[^/]+\//, ''))}</b><time title="When the app saw it">${time(i.at)}</time>${i.posted ? `<span class="sub">posted ${time(Date.parse(i.posted))}</span>` : ''}${i.task ? `<span class="pill ok">Task: ${esc(i.task)}</span>` : ''}</div>
+    <div class="ftext">${esc(i.text)}</div>
+    ${(i.links || []).map((l, k) => `<div class="flink"><input readonly value="${esc(clean(l))}" aria-label="Link" onclick="this.select()"><button data-fcopy="${k}">Copy</button><select data-fsel="${k}" aria-label="Send to which task">${opts}</select><button class="primary" data-fsend="${k}">Send to task</button></div>`).join('') || '<div class="sub">No link in this post.</div>'}
+  </li>`).join('') : '<li class="empty">New posts from the accounts show up here once watching is on.</li>';
+}
+function sendToTask(item, url, taskId) {
+  let t = S.tasks.find(x => x.id === taskId);
+  if (t) { t.url = url; save(); load(t, true); log(t, 'opened a link from the alerts feed'); }
+  else { if (S.tasks.length >= MAX) { alert(`You have ${MAX} tasks. Close one first, or pick an existing task.`); return; } t = add((host(url) || 'Drop') + ' alert', url, 0, 'Alerts'); }
+  item.task = t.name; openTask(t.id); drawFeed();
+}
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-fcopy],[data-fsend]'); if (!b) return;
+  const li = b.closest('[data-fi]'), item = feedItems[+li.dataset.fi]; if (!item) return;
+  const k = +(b.dataset.fcopy ?? b.dataset.fsend), url = clean(item.links[k]);
+  if (b.dataset.fcopy != null) { try { await navigator.clipboard.writeText(url); } catch (err) { const inp = li.querySelectorAll('.flink input')[k]; inp.select(); document.execCommand('copy'); } b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy'; }, 1500); }
+  else sendToTask(item, url, li.querySelector(`[data-fsel="${k}"]`).value);
+});
+function saveFeed() {
+  F.on = $('feedOn').checked; F.accounts = $('feedAccts').value.split(/[,\s]+/).map(a => a.trim()).filter(Boolean); F.every = +$('feedEvery').value || 60;
+  F.words = $('feedWords').value; F.sites = $('feedSites').value; F.perSite = +$('feedPer').value || 1; F.auto = $('feedAuto').checked;
+  save(); feedView(); clearTimeout(feedTimer); if (F.on) pollFeed(); drawFeed();
+  $('feedStatus').textContent = F.on ? 'Watching. The first check only notes the existing posts; alerts start with the next new post.' : 'Not watching.';
+}
+['feedOn', 'feedEvery', 'feedPer', 'feedAuto'].forEach(id => $(id).onchange = saveFeed);
+['feedAccts', 'feedWords', 'feedSites'].forEach(id => $(id).onchange = saveFeed);
+
+$('content').addEventListener('scroll', placeFeed);
+if (F.on) setTimeout(() => { feedView(); pollFeed(); }, 4000);
+
 // ---------- grid view ----------
 function place() {
   const on = document.body.classList.contains('gridview'), ps = panes.style;
@@ -731,7 +849,7 @@ function place() {
   panes.classList.toggle('tight', cols >= 3 || (!cols && size <= 300));
   requestAnimationFrame(zoomAll);
 }
-addEventListener('resize', () => { place(); placePeek(); zoomAll(); });
+addEventListener('resize', () => { place(); placePeek(); zoomAll(); placeFeed(); });
 $('content').addEventListener('scroll', () => { place(); placePeek(); });
 $('gridSize').onchange = place;
 $('gridCols').value = String(S.opts.gridCols || 0); $('gridScale').value = String(S.opts.gridScale);
@@ -785,10 +903,11 @@ function go(p) {
   page = p; S.peekId = null; openTask(null);
   document.querySelectorAll('#nav [data-page]').forEach(b => b.classList.toggle('on', b.dataset.page === p));
   document.querySelectorAll('.page').forEach(s => s.classList.toggle('on', s.id === 'page-' + p));
-  $('pageTitle').textContent = p === 'captcha' ? 'Needs you' : p[0].toUpperCase() + p.slice(1);
+  $('pageTitle').textContent = p === 'captcha' ? 'Needs you' : p === 'alerts' ? 'Drop alerts' : p[0].toUpperCase() + p.slice(1);
   document.body.classList.toggle('gridview', p === 'grid'); place();
   draw();
   if (p === 'profiles') setTimeout(profInfo, 50);
+  if (p === 'alerts') { feedView(); drawFeed(); } placeFeed();
 }
 document.querySelectorAll('#nav [data-page]').forEach(b => b.onclick = () => go(b.dataset.page));
 document.addEventListener('click', e => {

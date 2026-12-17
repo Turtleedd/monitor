@@ -155,3 +155,15 @@ h2.sect{margin:18px 0 0;font-size:16px}
 #asDlg{width:min(720px,92vw)}
 .secthead{display:flex;align-items:center;gap:8px;margin-top:18px}.secthead h2.sect{margin:0;margin-right:auto}
 .qtyf{display:flex;align-items:center;gap:6px;color:var(--mute);font-size:13px}.qtyf input{width:64px}
+
+#feedHost{height:520px;border:1px solid var(--line);border-radius:10px;background:var(--bg)}
+.feedlist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px;max-height:520px;overflow:auto}
+.feedlist li{padding:8px 10px;border-radius:8px;background:var(--raise);font-size:13px;line-height:1.4}
+.feedlist li.hit{box-shadow:inset 3px 0 0 var(--coral)}
+.feedlist time{color:var(--mute);margin-right:6px}
+.feedlist a{color:var(--teal)}
+.feedlist li{display:flex;flex-direction:column;gap:6px}
+.fhead{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.ftext{white-space:pre-wrap;color:var(--ink)}
+.flink{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.flink input{flex:1;min-width:180px;font-size:12px}
