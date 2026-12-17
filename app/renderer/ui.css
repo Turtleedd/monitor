@@ -126,3 +126,18 @@ h3{font-size:13px;margin:6px 0 0;color:var(--mute);font-weight:600}
 .pbar .fill{background:var(--acc);border-color:var(--acc);color:#04221c;font-weight:600}
 .pbar .wsel{max-width:150px}
 body.gridview .pbar .wsel{display:none}
+
+/* small live preview inside the task list */
+.peekrow>td{padding:0 0 12px!important;background:none!important}
+.peekbar{display:flex;align-items:center;gap:8px;padding:8px 2px;flex-wrap:wrap}
+.peekbar .sub{margin-right:auto}
+.peekhost{border:1px solid var(--line);border-radius:10px;background:var(--bg)}
+.pane.peek{position:fixed;visibility:visible;z-index:3;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.pane.peek .pbar form,.pane.peek .pbar select,.pane.peek .pbar .min,.pane.peek .pbar .fill{display:none}
+.pbar .xp{display:none}
+.pane.peek .pbar .xp,body.gridview .pbar .xp{display:inline-flex}
+body.gridview .pbar [data-a=back],body.gridview .pbar [data-a=fwd],body.gridview .pbar [data-a=out]{display:none}
+#panes.tight .pbar .t{display:none}
+#panes.tight .pbar .lbl{padding:0 8px}
+.tbl.full .wsel{max-width:150px}
+.tbl .acts{white-space:nowrap}

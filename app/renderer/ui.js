@@ -16,7 +16,7 @@ let S;
 try { S = JSON.parse((API.load && await API.load()) || localStorage.getItem(KEY)); } catch (e) {}
 if (!S || !Array.isArray(S.tasks)) S = { tasks: [], opts: {} };
 S.tasks.forEach(t => { t.group = t.group || 'Main'; });
-S.opts = Object.assign({ sound: false, notify: false, open: true, every: 0, zoom: 1 }, S.opts);
+S.opts = Object.assign({ sound: false, notify: false, open: true, every: 0, zoom: 1, gridCols: 0, gridScale: 'fit', peekScale: 'fit' }, S.opts);
 const rt = {}; // runtime state per task id (not saved)
 const save = () => { const j = JSON.stringify({ tasks: S.tasks.map(({ id, name, url, every, zoom, c, group, wallet }) => ({ id, name, url, every, zoom, c, group, wallet })), opts: S.opts }); try { API.save ? API.save(j) : localStorage.setItem(KEY, j); } catch (e) {} };
 const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return ''; } };
@@ -66,15 +66,16 @@ function build(t) {
   el.className = 'pane'; el.id = 'pane-' + t.id;
   el.innerHTML = `<div class="pbar">
     <span class="dot" style="background:${COLORS[t.c]}"></span><span class="nm">${esc(t.name)}</span>
-    <button class="ib" data-a="back" title="Back">${ic('back')}</button><button class="ib" data-a="fwd" title="Forward">${ic('fwd')}</button><button class="ib lbl" data-a="re" title="Refresh this task">${ic('re')} Refresh</button>
+    <button class="ib" data-a="back" title="Back">${ic('back')}</button><button class="ib" data-a="fwd" title="Forward">${ic('fwd')}</button><button class="ib lbl" data-a="re" title="Refresh this task">${ic('re')}<span class="t"> Refresh</span></button>
     <form><input class="url" id="url-${t.id}" spellcheck="false" placeholder="Type a web address or search" aria-label="Address"></form>
     <select class="every" id="every-${t.id}" aria-label="Auto-refresh"><option value="0">Refresh off</option><option value="30">Every 30s</option><option value="60">Every 1m</option><option value="300">Every 5m</option><option value="900">Every 15m</option></select>
-    <select class="zoom" id="zoom-${t.id}" aria-label="Zoom"><option value="1">100%</option><option value="0.9">90%</option><option value="0.75">75%</option><option value="0.6">60%</option><option value="0.5">50%</option></select>
+    <select class="zoom" id="zoom-${t.id}" aria-label="Zoom"><option value="1.5">150%</option><option value="1.25">125%</option><option value="1">100%</option><option value="0.9">90%</option><option value="0.75">75%</option><option value="0.6">60%</option><option value="0.5">50%</option></select>
     <button class="ib" data-a="out" title="Open in your normal browser">${ic('out')}</button>
     <select class="wsel" id="wsel-${t.id}" aria-label="Checkout profile" title="Checkout profile used by Autofill"></select>
     <button class="fill" data-a="fill" title="Fill this page's checkout form from the task's checkout profile">Autofill</button>
+    <button class="ib lbl xp" data-a="expand" title="Open this task full size">Expand</button>
     <button class="min" data-a="min" title="Minimize, keeps running">Minimize</button>
-    <button class="ib lbl" data-a="close" title="Close and delete this task">${ic('x')} Close</button>
+    <button class="ib lbl" data-a="close" title="Close and delete this task">${ic('x')}<span class="t"> Close</span></button>
   </div>
   <div class="pstat"><span>Profile: ${esc(t.name)}</span><span class="pst"></span></div>
   <div class="stage"></div>`;
@@ -83,7 +84,7 @@ function build(t) {
   el.querySelector('form').onsubmit = e => { e.preventDefault(); const u = norm(url.value); if (u) { t.url = u; save(); load(t, true); } url.blur(); };
   url.onfocus = () => url.select();
   ev.onchange = () => { t.every = +ev.value; save(); arm(t); draw(); };
-  zm.onchange = () => { t.zoom = +zm.value; save(); try { rt[t.id].wv?.setZoomFactor(t.zoom); } catch (e) {} };
+  zm.onchange = () => { t.zoom = +zm.value; save(); applyZoom(t); };
   el.querySelector('.pbar').addEventListener('click', e => {
     const a = e.target.closest('[data-a]')?.dataset.a; if (!a) return;
     const w = rt[t.id].wv;
@@ -93,7 +94,8 @@ function build(t) {
       if (a === 're') w ? w.reload() : load(t, true);
     } catch (err) {}
     if (a === 'out' && (rt[t.id].st.live || t.url)) window.open(rt[t.id].st.live || t.url);
-    if (a === 'min') openTask(null);
+    if (a === 'min') { S.peekId = null; openTask(null); }
+    if (a === 'expand') openTask(t.id);
     if (a === 'close') remove(t);
     if (a === 'fill') autofill(t);
   });
@@ -127,7 +129,7 @@ function load(t, force) {
     w.addEventListener('did-navigate', e => { r.code = e.httpResponseCode; nav(e.url); });
     w.addEventListener('did-navigate-in-page', e => { if (e.isMainFrame) nav(e.url); });
     w.addEventListener('page-title-updated', e => setSt(t, { title: String(e.title || '').slice(0, 200) }));
-    w.addEventListener('dom-ready', () => { try { w.setZoomFactor(+t.zoom || 1); } catch (e) {} });
+    w.addEventListener('dom-ready', () => applyZoom(t));
     w.addEventListener('ipc-message', e => {
       if (e.channel !== 'status') return;
       const d = e.args[0] || {}, o = { signin: !!d.signin };
@@ -143,11 +145,38 @@ function load(t, force) {
 }
 const timers = {};
 function arm(t) { clearInterval(timers[t.id]); if (+t.every) timers[t.id] = setInterval(() => { const w = rt[t.id]?.wv; if (w) try { w.reload(); } catch (e) {} }, t.every * 1000); }
+// How big the page is drawn. Full view uses the task's own zoom (100% by default).
+// The small preview and grid tiles default to "Fit": the page keeps its normal desktop layout and is shrunk to fit the box.
+const scaleFor = (t, el) => {
+  const mode = el.classList.contains('open') ? 'full' : el.classList.contains('peek') ? 'peek' : document.body.classList.contains('gridview') ? 'grid' : 'full';
+  const v = mode === 'peek' ? S.opts.peekScale : mode === 'grid' ? S.opts.gridScale : (+t.zoom || 1);
+  if (v !== 'fit') return +v || 1;
+  const w = el.getBoundingClientRect().width || 1280;
+  return Math.max(0.25, Math.min(1, Math.round(w / 1280 * 100) / 100));
+};
+function applyZoom(t) { const r = rt[t.id]; if (!r?.wv) return; const z = scaleFor(t, r.el); if (r.z === z) return; try { r.wv.setZoomFactor(z); r.z = z; } catch (e) {} }
+const zoomAll = () => S.tasks.forEach(t => { if (rt[t.id]) { rt[t.id].z = null; applyZoom(t); } });
+
+// ---------- small preview inside the task list ----------
+function peek(id) { S.peekId = S.peekId === id ? null : id; draw(); }
+function placePeek() {
+  const host = S.peekId && !S.openId ? document.querySelector(`.page.on .peekhost[data-id="${S.peekId}"]`) : null;
+  for (const t of S.tasks) {
+    const el = rt[t.id]?.el; if (!el) continue;
+    const on = !!host && t.id === S.peekId;
+    if (!on) { if (el.classList.contains('peek')) { el.classList.remove('peek'); el.style.cssText = ''; rt[t.id].z = null; applyZoom(t); } continue; }
+    const r = host.getBoundingClientRect(), c = $('content').getBoundingClientRect(), top = c.top + $('top').offsetHeight;
+    el.classList.add('peek');
+    Object.assign(el.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px',
+      clipPath: `inset(${Math.max(0, top - r.top)}px 0 ${Math.max(0, r.bottom - c.bottom)}px 0 round 10px)` });
+    applyZoom(t);
+  }
+}
 function openTask(id) {
   S.openId = id;
   document.body.classList.toggle('gridview', page === 'grid' && !id); place();
   for (const t of S.tasks) rt[t.id].el.classList.toggle('open', t.id === id);
-  draw();
+  draw(); zoomAll();
 }
 
 // ---------- add / remove ----------
@@ -192,8 +221,12 @@ function paint() {
       ${full ? `<td><select class="wsel" data-r="wallet" aria-label="Checkout profile for ${esc(t.name)}">${walletOpts(t.wallet)}</select></td>` : ''}
       <td><span class="pill ${k}">${esc(l)}</span></td>
       ${full ? `<td class="sub">${ago(s.at)}</td><td class="sub">${every(t.every)}</td>` : ''}
-      <td><span class="acts">${s.captcha ? '<button data-r="open">Solve</button>' : `<button data-r="open">${S.openId === t.id ? 'Minimize' : 'Open'}</button>`}<button data-r="re">Refresh</button><button class="x" data-r="del" title="Close and delete this task">Close</button></span></td>
-    </tr>`;
+      <td><span class="acts">${s.captcha ? '<button data-r="open">Solve</button>' : `<button data-r="peek">${S.peekId === t.id ? 'Hide preview' : 'Preview'}</button><button data-r="open">Expand</button>`}<button data-r="re">Refresh</button><button class="x" data-r="del" title="Close and delete this task">Close</button></span></td>
+    </tr>${S.peekId === t.id ? `<tr class="peekrow"><td colspan="8"><div class="peekbar"><span class="sub">Live preview of ${esc(t.name)}, still running. Page scale</span>
+      <select data-peek="scale" aria-label="Preview page scale">${[['fit', 'Fit page'], ['1', '100%'], ['0.75', '75%'], ['0.5', '50%'], ['0.33', '33%']].map(([v, l]) => `<option value="${v}" ${String(S.opts.peekScale) === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      <select data-peek="size" aria-label="Preview size">${[['320', 'Small'], ['460', 'Medium'], ['640', 'Large']].map(([v, l]) => `<option value="${v}" ${String(S.opts.peekH || 460) === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      <button data-r="open">Expand full size</button><button data-r="peek">Hide preview</button></div>
+      <div class="peekhost" data-id="${esc(t.id)}" style="height:${+S.opts.peekH || 460}px"></div></td></tr>` : ''}`;
   };
   const none = `<tr><td colspan="8" class="empty">No tasks yet. Add one with + New task.</td></tr>`;
   $('dashTasks').innerHTML = T.length ? T.map(t => row(t, false)).join('') : none;
@@ -210,6 +243,7 @@ function paint() {
   $('newTask').disabled = T.length >= MAX;
   for (const t of T) { const sel = rt[t.id]?.el.querySelector('.wsel'); if (sel && document.activeElement !== sel) sel.innerHTML = walletOpts(t.wallet); }
   drawWallets();
+  placePeek();
 }
 async function profInfo() {
   for (const t of S.tasks) {
@@ -337,14 +371,23 @@ function fillPage(d) {
 // ---------- grid view ----------
 function place() {
   const on = document.body.classList.contains('gridview'), ps = panes.style;
-  if (!on) { ps.cssText = ''; return; }
-  const r = $('gridHost').getBoundingClientRect(), size = +$('gridSize').value;
-  Object.assign(ps, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: Math.max(200, innerHeight - r.top - 12) + 'px', gridTemplateColumns: `repeat(auto-fill,minmax(${size}px,1fr))` });
-  ps.setProperty('--tile-h', Math.round(size * .78) + 'px');
+  if (!on) { ps.cssText = ''; panes.classList.remove('tight'); return; }
+  const r = $('gridHost').getBoundingClientRect(), size = +$('gridSize').value, cols = +S.opts.gridCols || 0;
+  const H = Math.max(200, innerHeight - r.top - 12);
+  Object.assign(ps, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: H + 'px', gridTemplateColumns: cols ? `repeat(${cols},minmax(0,1fr))` : `repeat(auto-fill,minmax(${size}px,1fr))` });
+  // Fixed columns: tiles keep a screen-like shape (page area about 16:10) so the whole page is visible.
+  const tileW = cols ? (r.width - 10 * (cols - 1) - 14) / cols : size;
+  ps.setProperty('--tile-h', Math.round(Math.min(cols === 1 ? H : 1e4, tileW * 0.62 + 80)) + 'px');
+  panes.classList.toggle('tight', cols >= 3 || (!cols && size <= 300));
+  requestAnimationFrame(zoomAll);
 }
-addEventListener('resize', place);
-$('content').addEventListener('scroll', place);
+addEventListener('resize', () => { place(); placePeek(); zoomAll(); });
+$('content').addEventListener('scroll', () => { place(); placePeek(); });
 $('gridSize').onchange = place;
+$('gridCols').value = String(S.opts.gridCols || 0); $('gridScale').value = String(S.opts.gridScale);
+$('gridCols').onchange = () => { S.opts.gridCols = +$('gridCols').value; $('gridSize').disabled = !!S.opts.gridCols; save(); place(); };
+$('gridScale').onchange = () => { const v = $('gridScale').value; S.opts.gridScale = v === 'fit' ? 'fit' : +v; save(); zoomAll(); };
+$('gridSize').disabled = !!S.opts.gridCols;
 $('gridGroup').onchange = () => { draw(); };
 
 // ---------- cookie import (cookies you exported yourself) ----------
@@ -389,7 +432,7 @@ $('cookieForm').onsubmit = async e => {
 // ---------- events ----------
 let page = 'dashboard';
 function go(p) {
-  page = p; openTask(null);
+  page = p; S.peekId = null; openTask(null);
   document.querySelectorAll('#nav [data-page]').forEach(b => b.classList.toggle('on', b.dataset.page === p));
   document.querySelectorAll('.page').forEach(s => s.classList.toggle('on', s.id === 'page-' + p));
   $('pageTitle').textContent = p[0].toUpperCase() + p.slice(1);
@@ -403,11 +446,13 @@ document.addEventListener('click', e => {
   const gb = e.target.closest('[data-g]');
   if (gb) { if (gb.dataset.g === 'cookies') openCookies(gb.dataset.group); else { go('grid'); $('gridGroup').value = gb.dataset.group; draw(); } return; }
   const cap = e.target.closest('#capList [data-id]'); if (cap) return openTask(cap.dataset.id);
-  const tr = e.target.closest('tr[data-id]'); if (!tr) return;
+  if (e.target.closest('.peekrow') && !e.target.closest('[data-r]')) return;
+  const tr = e.target.closest('tr[data-id]') || e.target.closest('.peekrow')?.previousElementSibling; if (!tr?.dataset.id) return;
   const t = S.tasks.find(x => x.id === tr.dataset.id); if (!t) return;
-  const a = e.target.closest('[data-r]')?.dataset.r || 'open';
+  const a = e.target.closest('[data-r]')?.dataset.r || (tr.closest('#profRows') ? 'open' : 'peek');
   if (a === 'wallet') return;
-  if (a === 'open') openTask(S.openId === t.id ? null : t.id);
+  if (a === 'peek') return peek(t.id);
+  if (a === 'open') openTask(t.id);
   if (a === 're') rt[t.id].wv ? rt[t.id].wv.reload() : load(t, true);
   if (a === 'del') remove(t);
   if (a === 'wipe' && confirm(`Clear ${t.name}'s profile? It will be signed out of every site and its cookies deleted.`)) API.clearProfile(t.id).then(() => { log(t, 'profile cleared'); load(t, true); draw(); });
@@ -415,6 +460,11 @@ document.addEventListener('click', e => {
 document.addEventListener('keydown', e => {
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('tr[data-id]')) { e.preventDefault(); e.target.click(); }
   if (e.key === 'Escape' && S.openId) openTask(null);
+});
+document.addEventListener('change', e => {
+  const p = e.target.closest('[data-peek]'); if (!p) return;
+  if (p.dataset.peek === 'scale') S.opts.peekScale = p.value === 'fit' ? 'fit' : +p.value; else S.opts.peekH = +p.value;
+  save(); draw(); zoomAll();
 });
 $('newTask').onclick = () => { go('tasks'); $('addName').focus(); };
 $('addForm').onsubmit = e => {
