@@ -7,11 +7,13 @@
   "private": true,
   "scripts": {
     "start": "electron .",
-    "build:win": "electron-packager . \"Multi-site Monitor\" --platform=win32 --arch=x64 --out=dist --overwrite --ignore=^/node_modules --ignore=^/dist",
-    "build:mac": "electron-packager . \"Multi-site Monitor\" --platform=darwin --arch=arm64,x64 --out=dist --overwrite --ignore=^/node_modules --ignore=^/dist"
+    "build:win": "electron-packager . \"Multi-site Monitor\" --platform=win32 --arch=x64 --out=dist --overwrite --ignore=^/node_modules --ignore=^/dist --ignore=^/test",
+    "build:mac": "electron-packager . \"Multi-site Monitor\" --platform=darwin --arch=arm64,x64 --out=dist --overwrite --ignore=^/node_modules --ignore=^/dist --ignore=^/test",
+    "test": "node --test --test-concurrency=1 \"test/*.test.js\""
   },
   "devDependencies": {
     "@electron/packager": "20.3.1",
-    "electron": "45.8.1"
+    "electron": "45.8.1",
+    "playwright-core": "1.63.0"
   }
 }

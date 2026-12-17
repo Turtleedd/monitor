@@ -11,6 +11,9 @@ const fs = require('fs');
 // the app is used instead.
 const REMOTE = 'https://turtleedd.github.io/monitor/app/renderer/index.html';
 const REMOTE_BASE = REMOTE.replace(/[^/]*$/, '');
+// Test hooks (used by `npm test`): a separate data folder, and the bundled UI instead of the live one.
+if (process.env.MSM_USER_DATA) app.setPath('userData', process.env.MSM_USER_DATA);
+const LOCAL_UI = process.env.MSM_LOCAL_UI === '1';
 const storeFile = () => path.join(app.getPath('userData'), 'tasks.json');
 
 // Present as regular Chrome so sites (Google sign-in included) treat tasks like a normal browser.
@@ -38,12 +41,16 @@ function createWindow() {
     }
   });
   const local = () => win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  if (LOCAL_UI) { local(); return wireWindow(win); }
   let fellBack = false;
   win.webContents.on('did-fail-load', (e, code, desc, url, isMain) => {
     if (isMain && !fellBack && url.startsWith(REMOTE_BASE)) { fellBack = true; local(); }
   });
   const timer = setTimeout(() => { if (!fellBack && win.webContents.getURL() === '') { fellBack = true; local(); } }, 8000);
   win.loadURL(REMOTE + '?t=' + Date.now(), { extraHeaders: 'pragma: no-cache\n' }).catch(() => {}).finally(() => clearTimeout(timer));
+  wireWindow(win);
+}
+function wireWindow(win) {
   // Links in the monitor's own UI (like "open in browser") go to the system browser.
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file:') && !url.startsWith(REMOTE_BASE)) { e.preventDefault(); shell.openExternal(url); } });

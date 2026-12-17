@@ -29,13 +29,14 @@ h1{font-size:20px;margin:0 auto 0 0;line-height:1.1}
 #clock{color:var(--mute);font-variant-numeric:tabular-nums}
 .page{display:none;padding:20px 24px;gap:16px;flex-direction:column}
 .page.on{display:flex}
-.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+.stats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:14px}
 .stat{border-radius:14px;padding:16px 18px;display:grid;gap:4px;color:#fff}
 .stat span{font-size:13px;opacity:.85}.stat b{font-size:32px;line-height:1.1;font-variant-numeric:tabular-nums}
 .stat.run{background:linear-gradient(135deg,#17a58c,#1e7d6d)}
 .stat.need{background:linear-gradient(135deg,#ff6b5b,#d9483a)}
 .stat.err{background:linear-gradient(135deg,#e7a22e,#b97a14)}
 .stat.prof{background:linear-gradient(135deg,#3d8bea,#2a62b5)}
+.stat.stock{background:linear-gradient(135deg,#8b5cf6,#6d3fd1)}
 .cols{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:16px}
 .box{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px;display:flex;flex-direction:column;gap:10px;overflow-x:auto}
 .boxh{display:flex;align-items:center;justify-content:space-between}
@@ -179,3 +180,25 @@ h2.sect{margin:18px 0 0;font-size:16px}
 .sendlist legend{padding:0 4px;font-weight:600}
 .sendrow{display:flex;gap:8px;align-items:center;padding:3px 0}
 .sendlist legend label{display:inline-flex;gap:6px;align-items:center}
+
+/* product monitor, notifications, edit + history dialogs, lock screen */
+.loglist{list-style:none;margin:0;padding:0;display:grid;gap:6px;max-height:300px;overflow:auto}
+.loglist li{display:flex;gap:10px;font-size:13px;padding:6px 8px;border-radius:8px;background:var(--raise)}
+.loglist li[data-note]{cursor:pointer}.loglist li[data-note]:hover{background:#232938}
+.loglist time{color:var(--mute);font-variant-numeric:tabular-nums;flex:none}
+.loglist .bad,.sub.bad{color:#ff8a7d}
+.sub .warn,.warn{color:var(--amber)}
+.tblwrap{overflow-x:auto}
+.tbl.mon td:nth-child(2){max-width:240px}
+#editDlg,#histDlg{width:min(720px,92vw)}
+#editDlg h3{margin:4px 0 0;font-size:14px}
+.montog .toggle{font-size:13px;color:var(--ink);display:flex;min-height:30px}
+#histList{max-height:50vh}
+.chip.in{border-color:#1f6e60;color:var(--teal)}.chip.out{opacity:.55;text-decoration:line-through}
+#lock{position:fixed;inset:0;z-index:10000;background:var(--bg);display:grid;place-items:center}
+#lock[hidden]{display:none!important}
+#lock form{display:flex;flex-direction:column;gap:12px;width:min(320px,86vw);text-align:center}
+#lock .brand{justify-content:center;padding:0}
+#lock h2{margin:0}
+#lock input{text-align:center;font-size:18px;letter-spacing:.2em}
+@media(max-width:1200px) and (min-width:1001px){.stats{grid-template-columns:repeat(3,minmax(0,1fr))}}

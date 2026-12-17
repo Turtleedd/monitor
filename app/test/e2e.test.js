@@ -1,0 +1,143 @@
+// End-to-end tests: start the real Electron app (bundled UI, throwaway data folder) against the fake shop in shop.js.
+// Run: npm test   (on a Linux machine without a screen: xvfb-run -a npm test)
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { _electron } = require('playwright-core');
+const shop = require('./shop');
+
+const APP = path.join(__dirname, '..', 'main.js'); // the main file, not the folder: the repo root has its own app.js
+let app, win, S, dataDir;
+
+const flags = [];
+if (process.platform === 'linux') flags.push('--password-store=basic'); // lets safeStorage work without a desktop keyring
+if (process.getuid && process.getuid() === 0) flags.push('--no-sandbox');
+
+test.before(async () => {
+  S = await shop.start();
+  dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'msm-test-'));
+  app = await _electron.launch({
+    executablePath: require('electron'),
+    args: [APP, ...flags, '--proxy-bypass-list=127.0.0.1'],
+    env: { ...process.env, MSM_LOCAL_UI: '1', MSM_USER_DATA: dataDir }
+  });
+  win = await app.firstWindow();
+  if (process.env.MSM_TEST_DEBUG) { win.on('console', m => console.log('[ui]', m.text())); win.on('pageerror', e => console.log('[ui error]', e.message)); }
+  await win.waitForSelector('#dashMon');
+});
+test.after(async () => {
+  await app?.close().catch(() => {});
+  S?.server.close();
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+const row = name => win.locator('#dashMon tr', { hasText: name });
+async function addTask(name, url, every = '0') {
+  await win.click('#nav [data-page=tasks]');
+  await win.fill('#addName', name);
+  await win.fill('#addUrl', url);
+  await win.selectOption('#addEvery', every);
+  await win.click('#addForm button.primary');
+  await win.click('#nav [data-page=dashboard]');
+}
+const until = async (fn, ms = 20000, what = 'condition') => {
+  const end = Date.now() + ms;
+  for (;;) { const v = await fn().catch(() => null); if (v) return v; if (Date.now() > end) throw new Error('timed out waiting for ' + what); await new Promise(r => setTimeout(r, 300)); }
+};
+const text = loc => loc.innerText();
+
+test('reads price, stock and sizes from JSON-LD', async () => {
+  await addTask('Runner', S.url + '/product/runner');
+  await until(async () => /In stock/.test(await text(row('Runner'))) && /\$129\.99/.test(await text(row('Runner'))), 20000, 'runner reading');
+  assert.match(await text(row('Runner')), /2\/3 sizes/);
+});
+
+test('reads price and sizes from the visible page, and sold-out pages', async () => {
+  await addTask('Hoodie', S.url + '/product/hoodie');
+  await addTask('Cap', S.url + '/product/cap');
+  await until(async () => /\$59\.00/.test(await text(row('Hoodie'))) && /Sold out/.test(await text(row('Cap'))), 20000, 'hoodie and cap');
+  assert.match(await text(row('Hoodie')), /In stock \(2\/3 sizes\)/);
+  assert.match(await text(row('Cap')), /\$25\.50/);
+});
+
+test('edit a task: alerts for price drop, target price and a size', async () => {
+  await row('Runner').locator('[data-r=edit]').click();
+  await win.check('#m-drop');
+  await win.fill('#m-below', '100');
+  await win.fill('#m-size', '10');
+  await win.fill('#e-name', 'Runner 3');
+  await win.click('#editForm button[value=ok]');
+  await until(async () => /drop/.test(await text(row('Runner 3'))), 5000, 'alerts column');
+  assert.equal(await win.inputValue('#pane-' + (await row('Runner 3').getAttribute('data-id')) + ' .every'), '60', 'checks turned on for alerts');
+  await fetch(S.url + '/set?price=94.50&in10=true');
+  await row('Runner 3').locator('[data-r=re]').click();
+  await until(async () => /Price dropped/.test(await text(win.locator('#notes'))), 20000, 'price-drop notification');
+  const notes = await text(win.locator('#notes'));
+  assert.match(notes, /\$129\.99 → \$94\.50/);
+  assert.match(notes, /at or under your \$100\.00 target/);
+  assert.match(notes, /Size 10 is available/);
+});
+
+test('history dialog shows the reading and the log', async () => {
+  await win.keyboard.press('Escape'); // close the task the alert may have opened
+  await win.click('#nav [data-page=dashboard]');
+  await row('Runner 3').locator('td').nth(1).click();
+  await win.waitForSelector('#histDlg[open]');
+  const h = await text(win.locator('#histDlg'));
+  assert.match(h, /Trail Runner 3/);
+  assert.match(h, /price \$129\.99 → \$94\.50/);
+  await win.click('#histDlg button[value=ok]');
+});
+
+test('pause and resume', async () => {
+  await row('Hoodie').locator('[data-r=pause]').click();
+  await until(async () => /Paused/.test(await text(row('Hoodie'))), 5000, 'paused');
+  await row('Hoodie').locator('[data-r=resume]').click();
+  await until(async () => !/Paused/.test(await text(row('Hoodie'))), 5000, 'resumed');
+});
+
+test('rate limits (429) back off and recover', async () => {
+  await win.click('#nav [data-page=settings]');
+  await win.selectOption('#optRBase', '15');
+  await addTask('Busy', S.url + '/product/busy');
+  // A rate limit waits out the 5-minute block cool-down before the first retry.
+  await until(async () => /Rate limited by the site: retry 1\/8 in 5m/.test(await text(row('Busy'))), 15000, 'first retry');
+  await win.keyboard.press('Escape');
+  await win.click('#nav [data-page=dashboard]');
+  await fetch(S.url + '/set?rateFails=0');
+  await row('Busy').locator('[data-r=re]').click(); // a refresh you ask for goes ahead and clears the retry count
+  await until(async () => /\$10\.00/.test(await text(row('Busy'))), 15000, 'recovered');
+});
+
+test('network errors retry with backoff', async () => {
+  await addTask('Offline', 'http://127.0.0.1:9/');
+  await until(async () => /retry 1\/8 in/.test(await text(row('Offline'))), 15000, 'retry label');
+  await until(async () => /retry 2\/8 in (2\d|3\d)s/.test(await text(row('Offline'))), 40000, 'second retry waits about twice as long');
+});
+
+test('PIN lock hides the app and checkout profiles until unlocked', async () => {
+  await win.click('#nav [data-page=settings]');
+  await win.fill('#pinNew', '2468');
+  await win.click('#pinSet');
+  await until(async () => /PIN saved/.test(await text(win.locator('#pinMsg'))), 10000, 'pin saved');
+  const saved = JSON.parse(fs.readFileSync(path.join(dataDir, 'tasks.json'), 'utf8'));
+  assert.ok(saved.opts.pin.hash && !JSON.stringify(saved).includes('2468'), 'only the hash is stored');
+  await win.click('#lockNow');
+  assert.equal(await win.isVisible('#lock'), true);
+  await win.fill('#lockPin', '0000'); await win.click('#lockForm button');
+  await until(async () => /Wrong PIN/.test(await text(win.locator('#lockMsg'))), 10000, 'wrong pin');
+  await win.fill('#lockPin', '2468'); await win.click('#lockForm button');
+  await until(async () => !(await win.isVisible('#lock')), 10000, 'unlocked');
+});
+
+test('auto-refresh still reloads product pages that have alerts on', async () => {
+  // Runner 3 is on a product page with alerts on; set checks to every 15s and count page loads.
+  await win.click('#nav [data-page=dashboard]');
+  await row('Runner 3').locator('[data-r=edit]').click();
+  await win.selectOption('#e-every', '15');
+  await win.click('#editForm button[value=ok]');
+  const before = (await (await fetch(S.url + '/hits')).json())['/product/runner'];
+  await until(async () => (await (await fetch(S.url + '/hits')).json())['/product/runner'] > before, 45000, 'a refresh');
+});

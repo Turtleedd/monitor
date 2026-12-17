@@ -29,12 +29,16 @@
    <div class="stat need"><span>Needs you</span><b id="sNeed">0</b></div>
    <div class="stat err"><span>Errors</span><b id="sErr">0</b></div>
    <div class="stat prof"><span>Separate profiles</span><b id="sProf">0</b></div>
+   <div class="stat stock"><span>In stock</span><b id="sStock">0</b></div>
   </div>
   <p class="lead" id="strictNote" style="margin:8px 0 0"></p>
+  <div class="box" style="margin:14px 0"><div class="boxh"><h2>Product monitor</h2><span class="sub">Stock and price are read from each task's page every time it loads. Click a row for its details and history.</span></div>
+   <div class="tblwrap"><table class="tbl full mon"><thead><tr><th></th><th>Task</th><th>Stock</th><th>Price</th><th>Alerts</th><th>Last check</th><th>Status</th><th></th></tr></thead><tbody id="dashMon"></tbody></table></div></div>
   <div class="cols">
    <div><div class="box"><div class="boxh"><h2>Manual tasks</h2><button data-go="tasks">View all</button></div><table class="tbl"><tbody id="dashTasks"></tbody></table></div>
    <div class="box" style="margin-top:14px"><div class="boxh"><h2>Assisted tasks</h2><button data-go="tasks">View all</button></div><table class="tbl"><tbody id="dashAssist"></tbody></table></div></div>
-   <div class="box"><div class="boxh"><h2>Activity</h2></div><ol id="log"></ol></div>
+   <div><div class="box"><div class="boxh"><h2>Notifications</h2><button id="notesClear">Clear</button></div><ol id="notes" class="loglist"></ol></div>
+   <div class="box" style="margin-top:14px"><div class="boxh"><h2>Activity</h2></div><ol id="log"></ol></div></div>
   </div>
  </section>
 
@@ -155,6 +159,19 @@
    <label class="field">Auto-refresh for new tasks <select id="optEvery"><option value="0">No refresh</option><option value="30">Every 30s</option><option value="60">Every 1m</option><option value="300">Every 5m</option><option value="900">Every 15m</option></select></label>
    <label class="field">Zoom for new tasks <select id="optZoom"><option value="1">100%</option><option value="0.9">90%</option><option value="0.75">75%</option><option value="0.6">60%</option></select></label>
   </div>
+  <div class="box"><div class="boxh"><h2>Retries</h2></div>
+   <p class="lead">When a page fails to load or the site says to slow down (a rate limit, HTTP 429), the task waits and tries again, doubling the wait each time up to the longest wait. Pages that block you (access denied, robot checks) are not retried; they alert you instead.</p>
+   <label class="field">First retry after <select id="optRBase"><option value="15">15 seconds</option><option value="30">30 seconds</option><option value="60">1 minute</option><option value="120">2 minutes</option></select></label>
+   <label class="field">Longest wait <select id="optRMax"><option value="120">2 minutes</option><option value="300">5 minutes</option><option value="600">10 minutes</option><option value="1800">30 minutes</option><option value="3600">1 hour</option></select></label>
+   <label class="field">Stop retrying after <select id="optRLimit"><option value="3">3 tries</option><option value="5">5 tries</option><option value="8">8 tries</option><option value="12">12 tries</option><option value="0">Never stop</option></select></label>
+  </div>
+  <div class="box"><div class="boxh"><h2>Security</h2></div>
+   <p class="lead">Checkout profiles and saved logins are encrypted with your computer's keychain, and the card security code (CVV) is never saved. A PIN adds a lock screen. While the app is locked, profiles and logins are not loaded at all, so nobody can view, change or fill them. Tasks keep running behind the lock.</p>
+   <p class="sub" id="pinState"></p>
+   <form id="pinForm" class="addrow"><input id="pinOld" type="password" placeholder="Current PIN" autocomplete="off" hidden aria-label="Current PIN"><input id="pinNew" type="password" placeholder="New PIN, 4 or more characters" autocomplete="new-password" aria-label="New PIN"><button class="primary" id="pinSet">Set PIN</button><button type="button" id="pinOff" hidden>Remove PIN</button><button type="button" id="lockNow" hidden>Lock now</button></form>
+   <label class="field">Lock automatically after <select id="optLock"><option value="0">Never</option><option value="5">5 minutes away</option><option value="15">15 minutes away</option><option value="30">30 minutes away</option><option value="60">1 hour away</option></select></label>
+   <p class="sub" id="pinMsg"></p>
+  </div>
   <div class="box"><div class="boxh"><h2>About</h2></div><p class="lead">Tasks keep running in the background while minimized. Links and pop-ups stay inside their task. Up to 16 tasks.</p></div>
  </section>
 </div>
@@ -200,7 +217,51 @@
   <div class="addrow" style="justify-content:flex-end"><button value="cancel" formnovalidate>Cancel</button><button class="primary" id="cookieGo" value="go">Import</button></div>
  </form>
 </dialog>
+<dialog id="editDlg">
+ <form method="dialog" id="editForm">
+  <h2 id="editTitle">Edit task</h2>
+  <div class="wgrid">
+   <label>Name<input id="e-name" required autocomplete="off"></label>
+   <label>Group<input id="e-group" list="groupList" autocomplete="off"></label>
+   <label style="grid-column:1/-1">Web address<input id="e-url" spellcheck="false" autocomplete="off"></label>
+   <label>Check every<select id="e-every"><option value="0">Off</option><option value="15">15 seconds</option><option value="30">30 seconds</option><option value="60">1 minute</option><option value="300">5 minutes</option><option value="900">15 minutes</option></select></label>
+   <label>Type<select id="e-mode"><option value="manual">Manual</option><option value="assist">Assisted</option></select></label>
+  </div>
+  <h3>Alert me when</h3>
+  <div class="wgrid montog">
+   <label class="toggle"><input type="checkbox" id="m-stock"> It's in stock (or back in stock)</label>
+   <label class="toggle"><input type="checkbox" id="m-drop"> The price drops</label>
+   <label class="toggle"><input type="checkbox" id="m-change"> The price changes at all</label>
+   <label class="toggle"><input type="checkbox" id="m-page"> The page content changes</label>
+   <label>The price is at or under<input id="m-below" type="number" min="0" step="0.01" placeholder="for example 49.99"></label>
+   <label>These sizes are available<input id="m-size" placeholder="for example 10, 10.5" spellcheck="false"></label>
+   <label style="grid-column:1/-1">This text appears on the page<input id="m-text" placeholder="for example Add to cart" spellcheck="false"></label>
+  </div>
+  <p class="sub" id="e-now"></p>
+  <p class="sub" id="editMsg"></p>
+  <div class="addrow" style="justify-content:flex-end"><button type="button" id="e-hist">History</button><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">Save</button></div>
+ </form>
+</dialog>
+<dialog id="histDlg">
+ <form method="dialog">
+  <h2 id="histTitle">Task history</h2>
+  <div id="histNow"></div>
+  <ol id="histList" class="loglist"></ol>
+  <div class="addrow" style="justify-content:flex-end"><button type="button" id="h-edit">Edit task</button><button class="primary" value="ok">Close</button></div>
+ </form>
+</dialog>
+<div id="lock" hidden>
+ <form id="lockForm">
+  <div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="5" width="11" height="9" rx="2.5"/><rect x="18" y="5" width="11" height="9" rx="2.5" class="b"/><rect x="3" y="18" width="11" height="9" rx="2.5" class="b"/><rect x="18" y="18" width="11" height="9" rx="2.5" class="c"/></svg><span>Monitor</span></div>
+  <h2>Locked</h2>
+  <p class="sub">Your tasks keep running. Enter your PIN to open the app.</p>
+  <input id="lockPin" type="password" autocomplete="off" aria-label="PIN">
+  <button class="primary">Unlock</button>
+  <p class="sub" id="lockMsg"></p>
+ </form>
+</div>
 <div id="toast" role="status"><span id="toastText"></span><button id="toastBtn">Undo</button></div>
-<script src="ui.js"></script>
+<script src="lib.js?v=3"></script>
+<script src="ui.js?v=3"></script>
 </body>
 </html>

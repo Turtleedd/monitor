@@ -1,0 +1,32 @@
+// A tiny fake shop used by the end-to-end tests. Nothing here talks to a real store.
+// GET /set?key=value changes what the pages show; GET /hits returns how often each page was loaded.
+const http = require('http');
+
+function start(port = 0) {
+  const state = { price: '129.99', in9: true, in10: false, in11: true, plainPrice: '$59.00', rateFails: 2 };
+  const hits = {};
+  const page = (s, body, code = 200) => { s.writeHead(code, { 'content-type': 'text/html; charset=utf-8' }); s.end(body); };
+  const avail = on => 'https://schema.org/' + (on ? 'InStock' : 'OutOfStock');
+  const server = http.createServer((q, s) => {
+    const u = new URL(q.url, 'http://x'), p = u.pathname;
+    hits[p] = (hits[p] || 0) + 1;
+    if (p === '/set') { for (const [k, v] of u.searchParams) state[k] = v === 'true' ? true : v === 'false' ? false : v; return page(s, 'ok'); }
+    if (p === '/hits') { s.writeHead(200, { 'content-type': 'application/json' }); return s.end(JSON.stringify(hits)); }
+    if (p === '/product/runner') {
+      const v = (size, on) => ({ '@type': 'Product', size, offers: { '@type': 'Offer', price: state.price, priceCurrency: 'USD', availability: avail(on) } });
+      const ld = { '@context': 'https://schema.org', '@type': 'ProductGroup', name: 'Trail Runner 3', hasVariant: [v('9', state.in9), v('10', state.in10), v('11', state.in11)] };
+      return page(s, `<title>Trail Runner 3 | Test Shop</title><script type="application/ld+json">${JSON.stringify(ld)}</script><h1>Trail Runner 3</h1><button>Add to cart</button>`);
+    }
+    if (p === '/product/hoodie') return page(s, `<title>Hoodie | Test Shop</title><h1>Fleece Hoodie</h1><span class="price">${state.plainPrice}</span><select name="size"><option value="">Select size</option><option value="s">S</option><option value="m" disabled>M - Sold out</option><option value="l">L</option></select><button>Add to cart</button>`);
+    if (p === '/product/cap') return page(s, `<title>Cap | Test Shop</title><h1>Logo Cap</h1><div class="product-price">$25.50</div><p>Sold out</p>`);
+    if (p === '/product/busy') {
+      if (state.rateFails > 0) { state.rateFails--; return page(s, '<title>Too Many Requests</title>Slow down', 429); }
+      return page(s, '<title>Busy item</title><h1>Busy item</h1><span class="price">$10.00</span><button>Add to cart</button>');
+    }
+    if (p === '/denied') return page(s, '<title>Access Denied</title>Access denied', 403);
+    page(s, '<title>Not found</title>nf', 404);
+  });
+  return new Promise(res => server.listen(port, '127.0.0.1', () => res({ server, state, hits, url: `http://127.0.0.1:${server.address().port}` })));
+}
+module.exports = { start };
+if (require.main === module) start(+process.argv[2] || 8790).then(x => console.log('Test shop on ' + x.url));
