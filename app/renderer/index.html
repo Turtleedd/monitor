@@ -16,7 +16,7 @@
  <button data-page="tasks"><svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>Tasks</button>
  <button data-page="grid"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/></svg>Grid</button>
  <button data-page="profiles"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>Profiles</button>
- <button data-page="captcha"><svg viewBox="0 0 24 24"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"/><path d="M9 12l2 2 4-4"/></svg>Captcha<span id="capBadge" class="badge"></span></button>
+ <button data-page="captcha"><svg viewBox="0 0 24 24"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"/><path d="M9 12l2 2 4-4"/></svg>Needs you<span id="capBadge" class="badge"></span></button>
  <button data-page="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 0 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 0 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 0 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 0 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>Settings</button>
 </nav>
 <div id="content">
@@ -30,7 +30,8 @@
    <div class="stat prof"><span>Separate profiles</span><b id="sProf">0</b></div>
   </div>
   <div class="cols">
-   <div class="box"><div class="boxh"><h2>Tasks</h2><button data-go="tasks">View all</button></div><table class="tbl"><tbody id="dashTasks"></tbody></table></div>
+   <div><div class="box"><div class="boxh"><h2>Manual tasks</h2><button data-go="tasks">View all</button></div><table class="tbl"><tbody id="dashTasks"></tbody></table></div>
+   <div class="box" style="margin-top:14px"><div class="boxh"><h2>Assisted tasks</h2><button data-go="tasks">View all</button></div><table class="tbl"><tbody id="dashAssist"></tbody></table></div></div>
    <div class="box"><div class="boxh"><h2>Activity</h2></div><ol id="log"></ol></div>
   </div>
  </section>
@@ -42,6 +43,7 @@
    <datalist id="groupList"></datalist>
    <input id="addUrl" placeholder="Web address, like amazon.com" aria-label="Web address" autocomplete="off" spellcheck="false">
    <select id="addEvery" aria-label="Auto-refresh"><option value="0">No refresh</option><option value="30">Every 30s</option><option value="60">Every 1m</option><option value="300">Every 5m</option><option value="900">Every 15m</option></select>
+   <select id="addMode" aria-label="Task type"><option value="manual">Manual</option><option value="assist">Assisted</option></select>
    <button class="primary">Add task</button>
   </form>
   <div id="groups"></div>
@@ -127,6 +129,25 @@
 </div>
 
 <div id="panes"></div>
+<dialog id="asDlg">
+ <form method="dialog" id="asForm">
+  <h2 id="asTitle">Assisted settings</h2>
+  <p class="sub">Assisted tasks do the waiting and typing. They stop and alert you for robot checks, and you add to cart and place every order yourself.</p>
+  <div class="wgrid">
+   <label>Start at (optional)<input type="datetime-local" id="asStart" step="1"></label>
+   <label>Watch the page for<select id="asWatch"><option value="">Nothing</option><option value="stock">Back in stock</option><option value="change">Any page change</option><option value="text">Text appears…</option></select></label>
+   <label>Refresh while watching<select id="asEvery"><option value="0">Off</option><option value="15">Every 15s</option><option value="30">Every 30s</option><option value="60">Every 1m</option><option value="300">Every 5m</option></select></label>
+   <label>Text to look for<input id="asText" placeholder="for example: Size 10" hidden></label>
+   <label>Country for region pop-ups<input id="asRegion" placeholder="United States"></label>
+   <label>Checkout profile<select id="asWallet"></select></label>
+  </div>
+  <label class="toggle"><input type="checkbox" id="asCookies"> Close cookie banners automatically</label>
+  <label class="toggle"><input type="checkbox" id="asPay"> Fill checkout forms when they appear</label>
+  <label class="toggle"><input type="checkbox" id="asLogin"> Fill my saved login on sign-in pages</label>
+  <p class="sub">Queues: when the task lands in an online queue or waiting room, refreshing pauses so it keeps its place, and you get an alert the moment it's through.</p>
+  <div class="addrow" style="justify-content:flex-end"><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">Save</button></div>
+ </form>
+</dialog>
 <dialog id="cookieDlg">
  <form method="dialog" id="cookieForm">
   <h2 id="cookieTitle">Import cookies</h2>

@@ -18,7 +18,7 @@ if (!S || !Array.isArray(S.tasks)) S = { tasks: [], opts: {} };
 S.tasks.forEach(t => { t.group = t.group || 'Main'; });
 S.opts = Object.assign({ sound: false, notify: false, open: true, every: 0, zoom: 1, gridCols: 0, gridScale: 'fit', peekScale: 'fit' }, S.opts);
 const rt = {}; // runtime state per task id (not saved)
-const save = () => { const j = JSON.stringify({ tasks: S.tasks.map(({ id, name, url, every, zoom, c, group, wallet }) => ({ id, name, url, every, zoom, c, group, wallet })), opts: S.opts }); try { API.save ? API.save(j) : localStorage.setItem(KEY, j); } catch (e) {} };
+const save = () => { const j = JSON.stringify({ tasks: S.tasks.map(({ id, name, url, every, zoom, c, group, wallet, mode, as }) => ({ id, name, url, every, zoom, c, group, wallet, mode, as })), opts: S.opts }); try { API.save ? API.save(j) : localStorage.setItem(KEY, j); } catch (e) {} };
 const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return ''; } };
 const norm = v => { v = v.trim(); if (!v) return ''; if (!/^https?:\/\//i.test(v)) v = /\s/.test(v) || !/\./.test(v) ? 'https://www.bing.com/search?q=' + encodeURIComponent(v) : 'https://' + v; return v; };
 const time = t => t ? new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' }) : '';
@@ -34,6 +34,8 @@ function label(t) {
   const s = rt[t.id]?.st || {};
   if (!t.url) return ['', 'Empty'];
   if (s.captcha) return ['bad', 'Needs you: ' + s.captcha];
+  if (s.need) return ['bad', s.need];
+  if (s.state === 'waiting') return ['warn', 'Starts ' + whenTxt(t.as?.start)];
   if (s.err) return ['bad', 'Error: ' + s.err];
   if (s.stage && STAGES[s.stage]) return STAGES[s.stage];
   if (s.signin) return ['warn', 'Sign-in page'];
@@ -57,7 +59,7 @@ let actx;
 function alarm(t) {
   if (S.opts.open && page !== 'grid') openTask(t.id);
   if (S.opts.sound) { try { actx = actx || new AudioContext(); const o = actx.createOscillator(), g = actx.createGain(); o.frequency.value = 880; g.gain.value = .08; o.connect(g).connect(actx.destination); o.start(); o.stop(actx.currentTime + .25); } catch (e) {} }
-  if (S.opts.notify) { try { new Notification(t.name + ' needs you', { body: (rt[t.id].st.captcha || 'A robot check') + ' is waiting to be solved.' }); } catch (e) {} }
+  if (S.opts.notify) { try { new Notification(t.name + ' needs you', { body: rt[t.id].st.need || ((rt[t.id].st.captcha || 'A robot check') + ' is waiting to be solved.') }); } catch (e) {} }
 }
 
 // ---------- task panels (one webview per task, each in its own profile) ----------
@@ -112,6 +114,7 @@ function load(t, force) {
   const r = rt[t.id], st = r.el.querySelector('.stage');
   r.el.querySelector('.url').value = t.url;
   if (!t.url) { st.innerHTML = '<div class="blank">Type an address above to start this task.</div>'; r.wv = null; setSt(t, { state: '' }); return; }
+  if (!r.wv && waitStart(t)) return;
   if (!r.wv) {
     st.innerHTML = '';
     const w = document.createElement('webview');
@@ -131,7 +134,7 @@ function load(t, force) {
     w.addEventListener('did-navigate', e => { r.code = e.httpResponseCode; nav(e.url); });
     w.addEventListener('did-navigate-in-page', e => { if (e.isMainFrame) nav(e.url); });
     w.addEventListener('page-title-updated', e => setSt(t, { title: String(e.title || '').slice(0, 200) }));
-    w.addEventListener('dom-ready', () => applyZoom(t));
+    w.addEventListener('dom-ready', () => { applyZoom(t); if (t.mode === 'assist') helpers(t); });
     w.addEventListener('ipc-message', e => {
       if (e.channel !== 'status') return;
       const d = e.args[0] || {}, o = { signin: !!d.signin };
@@ -146,7 +149,7 @@ function load(t, force) {
   if (force) { setSt(t, { state: 'loading', captcha: '', err: '' }); try { r.wv.loadURL(t.url); } catch (e) { r.wv.src = t.url; } }
 }
 const timers = {};
-function arm(t) { clearInterval(timers[t.id]); if (+t.every) timers[t.id] = setInterval(() => { const w = rt[t.id]?.wv; if (w) try { w.reload(); } catch (e) {} }, t.every * 1000); }
+function arm(t) { clearInterval(timers[t.id]); if (+t.every) timers[t.id] = setInterval(() => { const w = rt[t.id]?.wv, s = rt[t.id]?.st || {}; if (t.mode === 'assist' && (s.stage === 'queue' || s.need || s.captcha)) return; if (w) try { w.reload(); } catch (e) {} }, t.every * 1000); }
 // How big the page is drawn. Full view uses the task's own zoom (100% by default).
 // The small preview and grid tiles default to "Fit": the page keeps its normal desktop layout and is shrunk to fit the box.
 const scaleFor = (t, el) => {
@@ -176,16 +179,18 @@ function placePeek() {
 }
 function openTask(id) {
   S.openId = id;
+  if (id && rt[id]?.st.need) { rt[id].st.need = ''; rt[id].el.classList.remove('alert'); }
   document.body.classList.toggle('gridview', page === 'grid' && !id); place();
   for (const t of S.tasks) rt[t.id].el.classList.toggle('open', t.id === id);
   draw(); zoomAll();
 }
 
 // ---------- add / remove ----------
-function add(name, url, ev, group) {
+function add(name, url, ev, group, mode) {
   if (S.tasks.length >= MAX) return;
   const used = S.tasks.map(t => t.c);
   const t = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: name || 'Task ' + (S.tasks.length + 1), url: norm(url || ''), every: +(ev ?? S.opts.every) || 0, zoom: +S.opts.zoom || 1, c: Math.max(0, COLORS.findIndex((_, k) => !used.includes(k))), group: (group || '').trim() || 'Main' };
+  if (mode === 'assist') { t.mode = 'assist'; t.as = { cookies: true, fillPay: true, fillLogin: true, watch: '', text: '', region: S.opts.region || '', start: '' }; }
   S.tasks.push(t); save(); build(t); log(t, 'task added');
   return t;
 }
@@ -210,20 +215,20 @@ let pending = false;
 function draw() { if (!pending) { pending = true; requestAnimationFrame(() => { pending = false; paint(); }); } }
 function paint() {
   const T = S.tasks, st = t => rt[t.id]?.st || {};
-  const need = T.filter(t => st(t).captcha), errs = T.filter(t => st(t).err), run = T.filter(t => st(t).state === 'loaded' && !st(t).err);
+  const need = T.filter(t => st(t).captcha || st(t).need), errs = T.filter(t => st(t).err), run = T.filter(t => st(t).state === 'loaded' && !st(t).err);
   $('sRun').textContent = run.length; $('sNeed').textContent = need.length; $('sErr').textContent = errs.length; $('sProf').textContent = T.length;
   $('capBadge').textContent = need.length || '';
   document.title = need.length ? `(${need.length}) Needs you - Multi-site Monitor` : 'Multi-site Monitor';
   const row = (t, full) => {
     const [k, l] = label(t), s = st(t);
-    return `<tr class="row ${s.captcha || s.err ? 'alert' : ''}" data-id="${esc(t.id)}" tabindex="0" title="Click to open">
+    return `<tr class="row ${s.captcha || s.err || s.need ? 'alert' : ''}" data-id="${esc(t.id)}" tabindex="0" title="Click to open">
       <td><span class="dot" style="background:${COLORS[t.c]}"></span></td>
-      <td><b>${esc(t.name)}</b>${s.title ? `<div class="sub">${esc(s.title)}</div>` : ''}</td>
+      <td><b>${esc(t.name)}</b>${t.mode === 'assist' ? ` <span class="tag">${esc(full ? assistSummary(t) : 'Assisted')}</span>` : ''}${s.title ? `<div class="sub">${esc(s.title)}</div>` : ''}</td>
       <td>${esc(host(s.live || t.url) || '—')}</td>
       ${full ? `<td><select class="wsel" data-r="wallet" aria-label="Checkout profile for ${esc(t.name)}">${walletOpts(t.wallet)}</select></td>` : ''}
       <td><span class="pill ${k}">${esc(l)}</span></td>
       ${full ? `<td class="sub">${ago(s.at)}</td><td class="sub">${every(t.every)}</td>` : ''}
-      <td><span class="acts">${s.captcha ? '<button data-r="open">Solve</button>' : `<button data-r="peek">${S.peekId === t.id ? 'Hide preview' : 'Preview'}</button><button data-r="open">Expand</button>`}<button data-r="re">Refresh</button><button class="x" data-r="del" title="Close and delete this task">Close</button></span></td>
+      <td><span class="acts">${s.captcha ? '<button data-r="open">Solve</button>' : `${full ? `<button data-r="peek">${S.peekId === t.id ? 'Hide preview' : 'Preview'}</button>` : ''}<button data-r="open">Expand</button>`}${t.mode === 'assist' && full ? '<button data-r="assist">Settings</button>' : ''}<button data-r="re">Refresh</button><button class="x" data-r="del" title="Close and delete this task">Close</button></span></td>
     </tr>${S.peekId === t.id ? `<tr class="peekrow"><td colspan="8"><div class="peekbar"><span class="sub">Live preview of ${esc(t.name)}, still running. Page scale</span>
       <select data-peek="scale" aria-label="Preview page scale">${[['fit', 'Fit page'], ['1', '100%'], ['0.75', '75%'], ['0.5', '50%'], ['0.33', '33%']].map(([v, l]) => `<option value="${v}" ${String(S.opts.peekScale) === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
       <select data-peek="size" aria-label="Preview size">${[['320', 'Small'], ['460', 'Medium'], ['640', 'Large']].map(([v, l]) => `<option value="${v}" ${String(S.opts.peekH || 460) === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
@@ -231,16 +236,20 @@ function paint() {
       <div class="peekhost" data-id="${esc(t.id)}" style="height:${+S.opts.peekH || 460}px"></div></td></tr>` : ''}`;
   };
   const none = `<tr><td colspan="8" class="empty">No tasks yet. Add one with + New task.</td></tr>`;
-  $('dashTasks').innerHTML = T.length ? T.map(t => row(t, false)).join('') : none;
+  const M = T.filter(t => t.mode !== 'assist'), A = T.filter(t => t.mode === 'assist');
+  $('dashTasks').innerHTML = M.length ? M.map(t => row(t, false)).join('') : `<tr><td colspan="8" class="empty">No manual tasks.</td></tr>`;
+  $('dashAssist').innerHTML = A.length ? A.map(t => row(t, false)).join('') : `<tr><td colspan="8" class="empty">No assisted tasks yet. On the Tasks page, choose "Assisted" when you add one.</td></tr>`;
   const G = [...new Set(T.map(t => t.group))];
-  $('groups').innerHTML = T.length ? G.map(g => { const ts = T.filter(t => t.group === g); return `<div class="box group"><div class="ghead"><h2>${esc(g)}</h2><span class="sub">${ts.length} task${ts.length === 1 ? '' : 's'}</span><button data-g="grid" data-group="${esc(g)}">View in grid</button><button data-g="cookies" data-group="${esc(g)}">Import cookies</button></div><table class="tbl full"><thead><tr><th></th><th>Task</th><th>Site</th><th>Checkout profile</th><th>Status</th><th>Last loaded</th><th>Refresh</th><th></th></tr></thead><tbody>${ts.map(t => row(t, true)).join('')}</tbody></table></div>`; }).join('') : `<div class="box"><table class="tbl"><tbody>${none}</tbody></table></div>`;
+  const groupsHtml = (TT, title, lead) => `<h2 class="sect">${title}</h2><p class="lead">${lead}</p>` + (TT.length ? [...new Set(TT.map(t => t.group))].map(g => { const ts = TT.filter(t => t.group === g); return `<div class="box group"><div class="ghead"><h2>${esc(g)}</h2><span class="sub">${ts.length} task${ts.length === 1 ? '' : 's'}</span><button data-g="grid" data-group="${esc(g)}">View in grid</button><button data-g="cookies" data-group="${esc(g)}">Import cookies</button></div><table class="tbl full"><thead><tr><th></th><th>Task</th><th>Site</th><th>Checkout profile</th><th>Status</th><th>Last loaded</th><th>Refresh</th><th></th></tr></thead><tbody>${ts.map(t => row(t, true)).join('')}</tbody></table></div>`; }).join('') : `<div class="box"><p class="empty">None yet.</p></div>`);
+  $('groups').innerHTML = groupsHtml(M, 'Manual tasks', 'You drive these. Same controls as always.')
+    + groupsHtml(A, 'Assisted tasks', 'These start on time, watch pages, wait in queues, clear cookie and region pop-ups, and fill forms for you. They stop and alert you for robot checks, and you place every order yourself.');
   $('groupList').innerHTML = G.map(g => `<option value="${esc(g)}">`).join('');
   const gg = $('gridGroup'), keep = gg.value;
   gg.innerHTML = '<option value="">All groups</option>' + G.map(g => `<option value="${esc(g)}">${esc(g)}</option>`).join('');
   gg.value = G.includes(keep) ? keep : '';
   for (const t of T) rt[t.id]?.el.classList.toggle('out', !!gg.value && t.group !== gg.value);
   $('log').innerHTML = LOG.length ? LOG.map(l => `<li><time>${time(l.at)}</time><span class="${l.bad ? 'bad' : ''}">${esc(l.text)}</span></li>`).join('') : '<li class="empty">Activity shows up here as tasks load.</li>';
-  $('capList').innerHTML = need.length ? need.map(t => `<div class="capitem"><span class="dot" style="background:${COLORS[t.c]}"></span><b>${esc(t.name)}</b><span>${esc(st(t).captcha)} on ${esc(host(st(t).live || t.url))}</span><button class="primary" data-id="${esc(t.id)}">Solve</button></div>`).join('') : '<p class="empty">Nothing needs you right now. When a task shows a CAPTCHA or an "are you a robot" check, it appears here.</p>';
+  $('capList').innerHTML = need.length ? need.map(t => `<div class="capitem"><span class="dot" style="background:${COLORS[t.c]}"></span><b>${esc(t.name)}</b><span>${esc(st(t).need || st(t).captcha)} on ${esc(host(st(t).live || t.url))}</span><button class="primary" data-id="${esc(t.id)}">${st(t).need ? 'Open' : 'Solve'}</button></div>`).join('') : '<p class="empty">Nothing needs you right now. CAPTCHAs, robot checks, and Assisted task alerts (in stock, through the queue, page changed, checkout ready) show up here.</p>';
   $('profRows').innerHTML = T.length ? T.map(t => `<tr data-id="${esc(t.id)}"><td><span class="dot" style="background:${COLORS[t.c]}"></span></td><td><b>${esc(t.name)}</b><div class="sub">Own cookies, logins and storage</div></td><td>${esc(host(st(t).live || t.url) || '—')}</td><td class="sub">${st(t).signin ? 'Showing a sign-in page' : rt[t.id]?.cookies == null ? '…' : rt[t.id].cookies ? rt[t.id].cookies + ' cookies saved' : 'No cookies yet'}</td><td><span class="acts"><button data-r="open">Open</button><button class="x" data-r="wipe">Clear profile</button></span></td></tr>`).join('') : none;
   $('newTask').disabled = T.length >= MAX;
   for (const t of T) { const sel = rt[t.id]?.el.querySelector('.wsel'); if (sel && document.activeElement !== sel) sel.innerHTML = walletOpts(t.wallet); }
@@ -276,7 +285,9 @@ async function classify(t) {
   else if (/\/cart|\/basket|\/bag(\/|$|\?)/.test(u)) st = 'cart';
   else if (/\/(product|products|p|dp|item|itm|ip)\/|\/sku\//.test(u)) st = 'product';
   if (!!info.login !== !!r.st.loginForm) setSt(t, { loginForm: !!info.login });
+  const prev = r.st.stage || '';
   if (st !== (r.st.stage || '')) { if (st) log(t, STAGES[st][1].toLowerCase(), st === 'blocked'); setSt(t, { stage: st }); }
+  if (t.mode === 'assist') assistAfterLoad(t, prev, st);
 }
 
 // ---------- checkout profiles (encrypted on this computer, no CVV) ----------
@@ -453,6 +464,105 @@ document.addEventListener('click', async e => {
   if (b.dataset.l === 'del' && confirm(`Delete the saved login for ${l.site}?`)) { L = L.filter(x => x !== l); await saveW(); draw(); S.tasks.forEach(suggest); }
 });
 
+// ---------- Assisted tasks ----------
+// Helps with the waiting and the typing. It never answers robot checks, never adds to cart, never accepts purchase terms and never places an order.
+const whenTxt = v => { const d = new Date(v); return isNaN(d) ? '' : d.toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }); };
+const WATCH = { '': 'Not watching', stock: 'Back in stock', change: 'Any page change', text: 'Text appears' };
+function assistSummary(t) {
+  const a = t.as || {}, bits = ['Assisted'];
+  if (a.start && new Date(a.start) > Date.now()) bits.push('starts ' + whenTxt(a.start));
+  if (a.watch) bits.push('watching: ' + (a.watch === 'text' ? `"${a.text}"` : WATCH[a.watch].toLowerCase()));
+  return bits.join(' · ');
+}
+const startTimers = {};
+function waitStart(t) {
+  const at = t.mode === 'assist' && t.as?.start ? new Date(t.as.start).getTime() : 0;
+  clearTimeout(startTimers[t.id]);
+  if (!at || at <= Date.now()) return false;
+  const r = rt[t.id];
+  r.el.querySelector('.stage').innerHTML = `<div class="blank">Starts ${esc(whenTxt(at))}. It opens the page at that moment.</div>`;
+  setSt(t, { state: 'waiting', err: '', captcha: '', stage: '', need: '', title: '' });
+  startTimers[t.id] = setTimeout(() => { log(t, 'started on schedule'); setSt(t, { state: '' }); load(t); }, Math.min(at - Date.now(), 2 ** 31 - 1));
+  return true;
+}
+function need(t, why) {
+  const r = rt[t.id]; if (!r || r.st.need === why) return;
+  log(t, why.toLowerCase(), true); setSt(t, { need: why }); r.el.classList.add('alert'); alarm(t);
+}
+// Runs inside the page: closes cookie-consent banners and picks the saved country on region pop-ups.
+function pageHelpers(o) {
+  const vis = el => { const b = el.getBoundingClientRect(); return b.width > 0 && b.height > 0 && getComputedStyle(el).visibility !== 'hidden'; };
+  const done = [];
+  if (o.cookies) {
+    const known = ['#onetrust-accept-btn-handler', '#truste-consent-button', '#didomi-notice-agree-button', '.cc-allow', '.cc-accept', '[data-testid="uc-accept-all-button"]', '#accept-recommended-btn-handler', '.fc-cta-consent', '#CybotCookiebotDialogBodyLevelButtonLevelOptinAllowAll', '#L2AGLb'];
+    let b = known.map(q => document.querySelector(q)).find(el => el && vis(el));
+    if (!b) b = [...document.querySelectorAll('[id*=cookie i],[class*=cookie i],[id*=consent i],[class*=consent i],[aria-label*=cookie i]')].flatMap(box => [...box.querySelectorAll('button,a,[role=button]')])
+      .find(el => vis(el) && /^(accept( all)?( cookies)?|allow( all)?( cookies)?|i agree|agree|ok|got it)$/i.test(el.textContent.trim()));
+    if (b) { b.click(); done.push('closed cookie banner'); }
+  }
+  if (o.region) {
+    const want = o.region.trim().toLowerCase();
+    const boxes = [...document.querySelectorAll('[role=dialog],dialog,[class*=modal i],[id*=country i],[class*=country i],[class*=region i],[class*=locale i],[class*=geo i]')].filter(vis)
+      .filter(el => /country|region|location|ship to|deliver to|language/i.test(el.textContent.slice(0, 3000)));
+    for (const box of boxes) {
+      const sel = [...box.querySelectorAll('select')].find(x => vis(x) && [...x.options].some(op => op.text.trim().toLowerCase() === want));
+      if (sel) { const op = [...sel.options].find(op => op.text.trim().toLowerCase() === want); if (sel.value !== op.value) { sel.value = op.value; sel.dispatchEvent(new Event('change', { bubbles: true })); done.push('picked ' + o.region); } break; }
+      const c = [...box.querySelectorAll('a,button,[role=button],[role=option],li')].find(x => vis(x) && x.children.length < 4 && x.textContent.trim().toLowerCase() === want);
+      if (c) { c.click(); done.push('picked ' + o.region); break; }
+    }
+  }
+  return done;
+}
+async function helpers(t) {
+  const a = t.as || {}, r = rt[t.id]; if (!r?.wv || (!a.cookies && !a.region)) return;
+  for (const wait of [800, 2500]) {
+    await new Promise(res => setTimeout(res, wait));
+    let done = []; try { done = await r.wv.executeJavaScript(`(${pageHelpers.toString()})(${JSON.stringify({ cookies: !!a.cookies, region: a.region || '' })})`); } catch (e) {}
+    done.forEach(d => log(t, d));
+  }
+}
+async function assistAfterLoad(t, prev, stage) {
+  const a = t.as || {}, r = rt[t.id], page = r.st.live || t.url;
+  if (prev === 'queue' && stage !== 'queue') need(t, 'Through the queue');
+  if (stage === 'queue' && prev !== 'queue') log(t, 'waiting in the queue; auto-refresh is paused so it keeps its place');
+  if (stage === 'filling' && a.fillPay && t.wallet && r.filled !== 'pay|' + page) { r.filled = 'pay|' + page; await autofill(t); need(t, 'Checkout ready for you'); }
+  if ((r.st.signin || r.st.loginForm) && a.fillLogin && r.filled !== 'login|' + page) { const m = loginsFor(t); if (m.length === 1) { r.filled = 'login|' + page; fillLogin(t, m[0]); } }
+  if (a.watch && stage !== 'queue') {
+    let tx = ''; try { tx = await r.wv.executeJavaScript(`(document.body ? document.body.innerText : '').slice(0, 30000)`); } catch (e) { return; }
+    const low = tx.toLowerCase();
+    if (a.watch === 'stock') {
+      const out = /sold out|out of stock|currently unavailable|notify me when|coming soon/.test(low), buy = /add to (cart|bag|basket)|buy now|in stock/.test(low);
+      if (buy && !out) need(t, 'Back in stock');
+    } else if (a.watch === 'text' && a.text && low.includes(a.text.toLowerCase())) need(t, `Found "${a.text}"`);
+    else if (a.watch === 'change') {
+      const sig = tx.replace(/\d{1,2}:\d{2}(:\d{2})?|\s+/g, ' ').trim();
+      if (r.base && r.base.url === page && r.base.sig !== sig) need(t, 'Page changed');
+      if (!r.base || r.base.url !== page) r.base = { url: page, sig };
+    }
+  }
+}
+let asEditing = null;
+function editAssist(t) {
+  asEditing = t; const a = t.as || {};
+  $('asTitle').textContent = 'Assisted settings: ' + t.name;
+  $('asStart').value = a.start || ''; $('asWatch').value = a.watch || ''; $('asText').value = a.text || ''; $('asEvery').value = String(t.every || 0);
+  $('asCookies').checked = a.cookies !== false; $('asRegion').value = a.region || ''; $('asPay').checked = a.fillPay !== false; $('asLogin').checked = a.fillLogin !== false;
+  $('asWallet').innerHTML = walletOpts(t.wallet); $('asText').hidden = $('asWatch').value !== 'text';
+  $('asDlg').showModal();
+}
+$('asWatch').onchange = () => { $('asText').hidden = $('asWatch').value !== 'text'; if ($('asWatch').value && !+$('asEvery').value) $('asEvery').value = '30'; };
+$('asForm').onsubmit = e => {
+  const t = asEditing; if (!t || e.submitter?.value === 'cancel') return;
+  t.as = { start: $('asStart').value, watch: $('asWatch').value, text: $('asText').value.trim(), cookies: $('asCookies').checked, region: $('asRegion').value.trim(), fillPay: $('asPay').checked, fillLogin: $('asLogin').checked };
+  if (t.as.region) S.opts.region = t.as.region;
+  t.every = +$('asEvery').value; t.wallet = $('asWallet').value || undefined;
+  rt[t.id].base = null; rt[t.id].st.need = '';
+  save(); arm(t);
+  const ev = rt[t.id].el.querySelector('.every'); if (ev) ev.value = String(t.every);
+  if (rt[t.id].wv) { if (waitStart(t)) { rt[t.id].wv = null; } } else { clearTimeout(startTimers[t.id]); if (!waitStart(t)) load(t); }
+  log(t, 'assisted settings saved'); draw();
+};
+
 // ---------- grid view ----------
 function place() {
   const on = document.body.classList.contains('gridview'), ps = panes.style;
@@ -520,7 +630,7 @@ function go(p) {
   page = p; S.peekId = null; openTask(null);
   document.querySelectorAll('#nav [data-page]').forEach(b => b.classList.toggle('on', b.dataset.page === p));
   document.querySelectorAll('.page').forEach(s => s.classList.toggle('on', s.id === 'page-' + p));
-  $('pageTitle').textContent = p[0].toUpperCase() + p.slice(1);
+  $('pageTitle').textContent = p === 'captcha' ? 'Needs you' : p[0].toUpperCase() + p.slice(1);
   document.body.classList.toggle('gridview', p === 'grid'); place();
   draw();
   if (p === 'profiles') setTimeout(profInfo, 50);
@@ -537,6 +647,7 @@ document.addEventListener('click', e => {
   const a = e.target.closest('[data-r]')?.dataset.r || (tr.closest('#profRows') ? 'open' : 'peek');
   if (a === 'wallet') return;
   if (a === 'peek') return peek(t.id);
+  if (a === 'assist') return editAssist(t);
   if (a === 'open') openTask(t.id);
   if (a === 're') rt[t.id].wv ? rt[t.id].wv.reload() : load(t, true);
   if (a === 'del') remove(t);
@@ -554,8 +665,8 @@ document.addEventListener('change', e => {
 $('newTask').onclick = () => { go('tasks'); $('addName').focus(); };
 $('addForm').onsubmit = e => {
   e.preventDefault();
-  const t = add($('addName').value.trim(), $('addUrl').value, $('addEvery').value, $('addGroup').value);
-  if (t) { $('addName').value = ''; $('addUrl').value = ''; }
+  const t = add($('addName').value.trim(), $('addUrl').value, $('addEvery').value, $('addGroup').value, $('addMode').value);
+  if (t) { $('addName').value = ''; $('addUrl').value = ''; if (t.mode === 'assist') editAssist(t); }
 };
 $('addEvery').value = String(S.opts.every);
 $('allForm').onsubmit = e => { e.preventDefault(); const u = norm($('allUrl').value); if (!u) return; S.tasks.forEach(t => { t.url = u; load(t, true); }); save(); $('allUrl').value = ''; };

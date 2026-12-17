@@ -149,3 +149,7 @@ body.gridview .pbar [data-a=back],body.gridview .pbar [data-a=fwd],body.gridview
 .suggest .ib{width:30px;height:30px;padding:0;display:grid;place-items:center;background:none;border-color:transparent;color:var(--mute)}
 .suggest .ib:hover{color:var(--ink);background:var(--raise)}
 .suggest .ib svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2}
+
+.tag{display:inline-block;margin-left:6px;padding:1px 7px;border-radius:999px;background:#2a2340;color:#c9b8ff;font-size:11px;font-weight:500;vertical-align:1px}
+h2.sect{margin:18px 0 0;font-size:16px}
+#asDlg{width:min(720px,92vw)}
