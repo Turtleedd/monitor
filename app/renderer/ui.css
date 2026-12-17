@@ -215,3 +215,4 @@ h2.sect{margin:18px 0 0;font-size:16px}
 .tbl.mon td:nth-child(7) .pill{max-width:100%;overflow:hidden;text-overflow:ellipsis;vertical-align:middle}
 .px{display:block}.px.bad::before{background:var(--coral)}.px.warn::before{background:var(--amber)}.px::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--teal);margin-right:6px}
 #proxyBox form{display:flex;flex-direction:column;gap:10px}
+#profRows td:last-child{max-width:none;overflow:visible}#profRows .acts{flex-wrap:wrap;justify-content:flex-end}
