@@ -16,7 +16,12 @@ const storeFile = () => path.join(app.getPath('userData'), 'tasks.json');
 // Present as regular Chrome so sites (Google sign-in included) treat tasks like a normal browser.
 const chromeUA = () => app.userAgentFallback.replace(/\s(Electron|multi-site-monitor)\/\S+/gi, '');
 
-app.on('session-created', s => s.setUserAgent(chromeUA()));
+const sessions = new Set();
+app.on('session-created', s => { s.setUserAgent(chromeUA()); sessions.add(s); });
+// Save every task's cookies to disk often, so logins survive a crash or forced quit.
+const flush = () => Promise.all([...sessions].map(s => s.cookies.flushStore().catch(() => {})));
+setInterval(flush, 5000);
+app.on('before-quit', flush);
 
 function createWindow() {
   const win = new BrowserWindow({
@@ -74,7 +79,7 @@ ipcMain.handle('clear-profile', async (e, id) => {
 
 ipcMain.handle('store-load', () => { try { return fs.readFileSync(storeFile(), 'utf8'); } catch (e) { return null; } });
 ipcMain.handle('store-save', (e, text) => { if (typeof text === 'string' && text.length < 2e6) fs.writeFileSync(storeFile(), text); return true; });
-ipcMain.handle('app-version', () => app.getVersion());
+ipcMain.handle('app-version', () => require('./package.json').version);
 
 ipcMain.handle('profile-info', async (e, id) => {
   if (!/^[\w-]+$/.test(String(id))) return null;
