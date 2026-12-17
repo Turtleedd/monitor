@@ -18,7 +18,7 @@ if (!S || !Array.isArray(S.tasks)) S = { tasks: [], opts: {} };
 S.tasks.forEach(t => { t.group = t.group || 'Main'; });
 S.opts = Object.assign({ sound: false, notify: false, open: true, every: 0, zoom: 1, gridCols: 0, gridScale: 'fit', peekScale: 'fit' }, S.opts);
 const rt = {}; // runtime state per task id (not saved)
-const save = () => { const j = JSON.stringify({ tasks: S.tasks.map(({ id, name, url, every, zoom, c, group, wallet, mode, as }) => ({ id, name, url, every, zoom, c, group, wallet, mode, as })), opts: S.opts }); try { API.save ? API.save(j) : localStorage.setItem(KEY, j); } catch (e) {} };
+const save = () => { const j = JSON.stringify({ tasks: S.tasks.map(({ id, name, url, every, zoom, c, group, wallet, mode, as, paused }) => ({ id, name, url, every, zoom, c, group, wallet, mode, as, paused })), opts: S.opts }); try { API.save ? API.save(j) : localStorage.setItem(KEY, j); } catch (e) {} };
 const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return ''; } };
 const norm = v => { v = v.trim(); if (!v) return ''; if (!/^https?:\/\//i.test(v)) v = /\s/.test(v) || !/\./.test(v) ? 'https://www.bing.com/search?q=' + encodeURIComponent(v) : 'https://' + v; return v; };
 const time = t => t ? new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' }) : '';
@@ -35,6 +35,7 @@ function label(t) {
   if (!t.url) return ['', 'Empty'];
   if (s.captcha) return ['bad', 'Needs you: ' + s.captcha];
   if (s.need) return ['bad', s.need];
+  if (t.mode === 'assist' && t.paused) return ['', 'Stopped'];
   if (s.state === 'waiting') return ['warn', 'Starts ' + whenTxt(t.as?.start)];
   if (s.err) return ['bad', 'Error: ' + s.err];
   if (s.stage && STAGES[s.stage]) return STAGES[s.stage];
@@ -149,7 +150,7 @@ function load(t, force) {
   if (force) { setSt(t, { state: 'loading', captcha: '', err: '' }); try { r.wv.loadURL(t.url); } catch (e) { r.wv.src = t.url; } }
 }
 const timers = {};
-function arm(t) { clearInterval(timers[t.id]); if (+t.every) timers[t.id] = setInterval(() => { const w = rt[t.id]?.wv, s = rt[t.id]?.st || {}; if (s.stage === 'queue' || (t.mode === 'assist' && (s.need || s.captcha || /^(searching|crawling|opening)$/.test(rt[t.id]?.kw || '')))) return; if (w) try { w.reload(); } catch (e) {} }, t.every * 1000); }
+function arm(t) { clearInterval(timers[t.id]); if (+t.every) timers[t.id] = setInterval(() => { const w = rt[t.id]?.wv, s = rt[t.id]?.st || {}; if (s.stage === 'queue' || (t.mode === 'assist' && (t.paused || s.need || s.captcha || /^(searching|crawling|opening)$/.test(rt[t.id]?.kw || '')))) return; if (w) try { w.reload(); } catch (e) {} }, t.every * 1000); }
 // How big the page is drawn. Full view uses the task's own zoom (100% by default).
 // The small preview and grid tiles default to "Fit": the page keeps its normal desktop layout and is shrunk to fit the box.
 const scaleFor = (t, el) => {
@@ -240,7 +241,7 @@ function paint() {
   $('dashTasks').innerHTML = M.length ? M.map(t => row(t, false)).join('') : `<tr><td colspan="8" class="empty">No manual tasks.</td></tr>`;
   $('dashAssist').innerHTML = A.length ? A.map(t => row(t, false)).join('') : `<tr><td colspan="8" class="empty">No assisted tasks yet. On the Tasks page, choose "Assisted" when you add one.</td></tr>`;
   const G = [...new Set(T.map(t => t.group))];
-  const groupsHtml = (TT, title, lead) => `<h2 class="sect">${title}</h2><p class="lead">${lead}</p>` + (TT.length ? [...new Set(TT.map(t => t.group))].map(g => { const ts = TT.filter(t => t.group === g); return `<div class="box group"><div class="ghead"><h2>${esc(g)}</h2><span class="sub">${ts.length} task${ts.length === 1 ? '' : 's'}</span><button data-g="grid" data-group="${esc(g)}">View in grid</button><button data-g="cookies" data-group="${esc(g)}">Import cookies</button></div><table class="tbl full"><thead><tr><th></th><th>Task</th><th>Site</th><th>Checkout profile</th><th>Status</th><th>Last loaded</th><th>Refresh</th><th></th></tr></thead><tbody>${ts.map(t => row(t, true)).join('')}</tbody></table></div>`; }).join('') : `<div class="box"><p class="empty">None yet.</p></div>`);
+  const groupsHtml = (TT, title, lead) => `<div class="secthead"><h2 class="sect">${title}</h2>${title.startsWith('Assisted') && TT.length ? `<button class="primary" data-g="start" data-group="*">Start all assisted</button><button data-g="stop" data-group="*">Stop all assisted</button>` : ''}</div><p class="lead">${lead}</p>` + (TT.length ? [...new Set(TT.map(t => t.group))].map(g => { const ts = TT.filter(t => t.group === g); return `<div class="box group"><div class="ghead"><h2>${esc(g)}</h2><span class="sub">${ts.length} task${ts.length === 1 ? '' : 's'}</span>${ts[0].mode === 'assist' ? `<button class="primary" data-g="start" data-group="${esc(g)}">Start all</button><button data-g="stop" data-group="${esc(g)}">Stop all</button>` : ''}<button data-g="grid" data-group="${esc(g)}">View in grid</button><button data-g="cookies" data-group="${esc(g)}">Import cookies</button></div><table class="tbl full"><thead><tr><th></th><th>Task</th><th>Site</th><th>Checkout profile</th><th>Status</th><th>Last loaded</th><th>Refresh</th><th></th></tr></thead><tbody>${ts.map(t => row(t, true)).join('')}</tbody></table></div>`; }).join('') : `<div class="box"><p class="empty">None yet.</p></div>`);
   $('groups').innerHTML = groupsHtml(M, 'Manual tasks', 'You drive these. Same controls as always.')
     + groupsHtml(A, 'Assisted tasks', 'These start on time, watch pages, wait in queues, clear cookie and region pop-ups, and fill forms for you. They stop and alert you for robot checks, and you place every order yourself.');
   $('groupList').innerHTML = G.map(g => `<option value="${esc(g)}">`).join('');
@@ -469,7 +470,7 @@ document.addEventListener('click', async e => {
 const whenTxt = v => { const d = new Date(v); return isNaN(d) ? '' : d.toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }); };
 const WATCH = { '': 'Not watching', stock: 'Back in stock', change: 'Any page change', text: 'Text appears' };
 function assistSummary(t) {
-  const a = t.as || {}, bits = ['Assisted'];
+  const a = t.as || {}, bits = ['Assisted' + (t.paused ? ' (stopped)' : '')];
   if (a.start && new Date(a.start) > Date.now()) bits.push('starts ' + whenTxt(a.start));
   if (a.keywords) bits.push('finding: ' + a.keywords);
   if (a.watch) bits.push('watching: ' + (a.watch === 'text' ? `"${a.text}"` : WATCH[a.watch].toLowerCase()));
@@ -515,7 +516,7 @@ function pageHelpers(o) {
   return done;
 }
 async function helpers(t) {
-  const a = t.as || {}, r = rt[t.id]; if (!r?.wv || (!a.cookies && !a.region) || inQueue(t)) return;
+  const a = t.as || {}, r = rt[t.id]; if (!r?.wv || (!a.cookies && !a.region) || inQueue(t) || t.paused) return;
   for (const wait of [800, 2500]) {
     await new Promise(res => setTimeout(res, wait));
     let done = []; try { done = await r.wv.executeJavaScript(`(${pageHelpers.toString()})(${JSON.stringify({ cookies: !!a.cookies, region: a.region || '' })})`); } catch (e) {}
@@ -523,6 +524,7 @@ async function helpers(t) {
   }
 }
 async function assistAfterLoad(t, prev, stage) {
+  if (t.paused) return;
   const a = t.as || {}, r = rt[t.id], page = r.st.live || t.url;
   if (prev === 'queue' && stage !== 'queue') need(t, 'Through the queue');
   if (a.keywords && stage !== 'queue' && r.kw !== 'found') return kwStep(t);
@@ -628,7 +630,7 @@ async function highlightCart(t) { let ok = false; try { ok = await rt[t.id].wv.e
 const CRAWL_MAX = 25, CRAWL_GAP = 2500, RETRY_AFTER = 90000;
 const inQueue = t => rt[t.id]?.st.stage === 'queue';
 async function kwStep(t) {
-  const r = rt[t.id], a = t.as || {}, q = a.keywords; if (!r?.wv || !q || r.kw === 'found') return;
+  const r = rt[t.id], a = t.as || {}, q = a.keywords; if (!r?.wv || !q || r.kw === 'found' || t.paused) return;
   if (inQueue(t)) return; // never move a task that is holding a place in line
   const js = (fn, arg) => r.wv.executeJavaScript(`(${fn.toString()})(${arg === undefined ? '' : JSON.stringify(arg)})`).catch(() => null);
   const go = u => { if (!inQueue(t) && r.wv) r.wv.loadURL(u); };
@@ -667,6 +669,21 @@ async function kwStep(t) {
     clearTimeout(r.kwT); r.kwT = setTimeout(() => { if (r.kw === 'crawling') go(next); }, CRAWL_GAP); // a short pause between pages so the site isn't hammered
   }
 }
+// Start / stop assisted tasks. Each task runs on its own timers, so all of them work at the same time, minimized or not.
+function startAssist(t) {
+  const r = rt[t.id]; if (!r) return;
+  t.paused = false; clearTimeout(r.kwT); r.kw = null; r.crawl = null; r.kwMiss = null; r.base = null; r.filled = null; r.st.need = '';
+  arm(t);
+  if (waitStart(t)) return;
+  if (!r.wv) return load(t);
+  if (r.st.state === 'loaded') { helpers(t); assistAfterLoad(t, '', r.st.stage || ''); } else load(t, true);
+}
+function stopAssist(t) {
+  const r = rt[t.id]; if (!r) return;
+  t.paused = true; clearTimeout(r.kwT); clearTimeout(startTimers[t.id]); r.kw = null; r.crawl = null;
+  setSt(t, {});
+}
+
 // ---------- grid view ----------
 function place() {
   const on = document.body.classList.contains('gridview'), ps = panes.style;
@@ -743,6 +760,12 @@ document.querySelectorAll('#nav [data-page]').forEach(b => b.onclick = () => go(
 document.addEventListener('click', e => {
   const g = e.target.closest('[data-go]'); if (g) return go(g.dataset.go);
   const gb = e.target.closest('[data-g]');
+  if (gb && /^(start|stop)$/.test(gb.dataset.g)) {
+    const ts = S.tasks.filter(t => t.mode === 'assist' && (gb.dataset.group === '*' || t.group === gb.dataset.group));
+    ts.forEach(t => gb.dataset.g === 'start' ? startAssist(t) : stopAssist(t));
+    log(null, `${gb.dataset.g === 'start' ? 'Started' : 'Stopped'} ${ts.length} assisted task${ts.length === 1 ? '' : 's'}${gb.dataset.group === '*' ? '' : ' in ' + gb.dataset.group}`);
+    save(); draw(); return;
+  }
   if (gb) { if (gb.dataset.g === 'cookies') openCookies(gb.dataset.group); else { go('grid'); $('gridGroup').value = gb.dataset.group; draw(); } return; }
   const cap = e.target.closest('#capList [data-id]'); if (cap) return openTask(cap.dataset.id);
   if (e.target.closest('.peekrow') && !e.target.closest('[data-r]')) return;

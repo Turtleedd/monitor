@@ -153,3 +153,4 @@ body.gridview .pbar [data-a=back],body.gridview .pbar [data-a=fwd],body.gridview
 .tag{display:inline-block;margin-left:6px;padding:1px 7px;border-radius:999px;background:#2a2340;color:#c9b8ff;font-size:11px;font-weight:500;vertical-align:1px}
 h2.sect{margin:18px 0 0;font-size:16px}
 #asDlg{width:min(720px,92vw)}
+.secthead{display:flex;align-items:center;gap:8px;margin-top:18px}.secthead h2.sect{margin:0;margin-right:auto}
