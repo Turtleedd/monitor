@@ -472,7 +472,7 @@ const WATCH = { '': 'Not watching', stock: 'Back in stock', change: 'Any page ch
 function assistSummary(t) {
   const a = t.as || {}, bits = ['Assisted' + (t.paused ? ' (stopped)' : '')];
   if (a.start && new Date(a.start) > Date.now()) bits.push('starts ' + whenTxt(a.start));
-  if (a.keywords) bits.push('finding: ' + a.keywords);
+  if (a.keywords || a.target) bits.push('finding: ' + findWords(a) + (a.target ? ' (from target link)' : ''));
   if (a.watch) bits.push('watching: ' + (a.watch === 'text' ? `"${a.text}"` : WATCH[a.watch].toLowerCase()));
   return bits.join(' · ');
 }
@@ -527,7 +527,7 @@ async function assistAfterLoad(t, prev, stage) {
   if (t.paused) return;
   const a = t.as || {}, r = rt[t.id], page = r.st.live || t.url;
   if (prev === 'queue' && stage !== 'queue') need(t, 'Through the queue');
-  if (a.keywords && stage !== 'queue' && r.kw !== 'found') return kwStep(t);
+  if (findWords(a) && stage !== 'queue' && r.kw !== 'found') return kwStep(t);
   if (stage === 'queue' && prev !== 'queue') log(t, 'waiting in the queue; auto-refresh is paused so it keeps its place');
   if (stage === 'filling' && a.fillPay && t.wallet && r.filled !== 'pay|' + page) { r.filled = 'pay|' + page; await autofill(t); need(t, 'Checkout ready for you'); }
   if ((r.st.signin || r.st.loginForm) && a.fillLogin && r.filled !== 'login|' + page) { const m = loginsFor(t); if (m.length === 1) { r.filled = 'login|' + page; fillLogin(t, m[0]); } }
@@ -549,7 +549,7 @@ let asEditing = null;
 function editAssist(t) {
   asEditing = t; const a = t.as || {};
   $('asTitle').textContent = (t.mode === 'assist' ? 'Assisted settings: ' : 'Make assisted: ') + t.name;
-  $('asKw').value = a.keywords || ''; $('asStart').value = a.start || ''; $('asWatch').value = a.watch || ''; $('asText').value = a.text || ''; $('asEvery').value = String(t.every || 0);
+  $('asKw').value = a.keywords || ''; $('asTarget').value = a.target || ''; $('asStart').value = a.start || ''; $('asWatch').value = a.watch || ''; $('asText').value = a.text || ''; $('asEvery').value = String(t.every || 0);
   $('asCookies').checked = a.cookies !== false; $('asRegion').value = a.region || ''; $('asPay').checked = a.fillPay !== false; $('asLogin').checked = a.fillLogin !== false;
   $('asWallet').innerHTML = walletOpts(t.wallet); $('asText').hidden = $('asWatch').value !== 'text';
   $('asDlg').showModal();
@@ -558,16 +558,18 @@ $('asWatch').onchange = () => { $('asText').hidden = $('asWatch').value !== 'tex
 let asBatch = []; // tasks added together with a quantity get the same Assisted settings
 function applyAssist(t, src) {
   t.mode = 'assist'; t.as = { ...src.as }; t.every = src.every; t.wallet = src.wallet;
-  const r = rt[t.id];
+  const r = rt[t.id], h = targetHint(t.as.target);
+  // The target link only tells the task where to go and what to look for; it starts from the site's home page.
+  if (h && host(t.url) !== h.host) { t.url = h.origin + '/'; if (r.wv) { try { r.wv.loadURL(t.url); } catch (e) {} } }
   r.base = null; r.st.need = ''; r.kw = null; r.kwMiss = null; r.crawl = null; clearTimeout(r.kwT);
   arm(t);
   const ev = r.el.querySelector('.every'); if (ev) ev.value = String(t.every);
   if (r.wv) { if (waitStart(t)) { r.wv = null; } } else { clearTimeout(startTimers[t.id]); if (!waitStart(t)) load(t); }
-  if (t.as.keywords && r.wv && r.st.state === 'loaded') kwStep(t);
+  if (findWords(t.as) && r.wv && r.st.state === 'loaded') kwStep(t);
 }
 $('asForm').onsubmit = e => {
   const t = asEditing; if (!t || e.submitter?.value === 'cancel') { asBatch = []; return; }
-  t.as = { keywords: $('asKw').value.trim(), start: $('asStart').value, watch: $('asWatch').value, text: $('asText').value.trim(), cookies: $('asCookies').checked, region: $('asRegion').value.trim(), fillPay: $('asPay').checked, fillLogin: $('asLogin').checked };
+  t.as = { target: $('asTarget').value.trim(), keywords: $('asKw').value.trim(), start: $('asStart').value, watch: $('asWatch').value, text: $('asText').value.trim(), cookies: $('asCookies').checked, region: $('asRegion').value.trim(), fillPay: $('asPay').checked, fillLogin: $('asLogin').checked };
   if (t.as.region) S.opts.region = t.as.region;
   t.every = +$('asEvery').value; t.wallet = $('asWallet').value || undefined;
   const group = asBatch.includes(t) ? asBatch : [t];
@@ -576,6 +578,30 @@ $('asForm').onsubmit = e => {
   save();
   log(t, group.length > 1 ? `assisted settings saved for all ${group.length} tasks` : 'assisted settings saved'); draw();
 };
+
+// ---------- target product link: a hint, never opened directly ----------
+const STOP = new Set(['product', 'products', 'p', 'dp', 'item', 'items', 'itm', 'ip', 't', 'shop', 'store', 'en', 'us', 'en-us', 'en-gb', 'html', 'htm', 'www', 'detail', 'details', 'pd', 'launch', 'buy', 'catalog', 'collections', 'c', 'gp', 'aw', 'ref']);
+function targetHint(link) {
+  if (!link) return null;
+  let u; try { u = new URL(/^https?:/.test(link) ? link : 'https://' + link); } catch (e) { return null; }
+  const segs = decodeURIComponent(u.pathname).split('/').filter(Boolean);
+  const ids = new Set(), words = [];
+  for (const k of ['pid', 'sku', 'id', 'productid', 'product_id', 'item', 'style', 'variant']) { const v = u.searchParams.get(k); if (v && v.length >= 4) ids.add(v.toLowerCase()); }
+  for (const seg of segs) {
+    const base = seg.replace(/\.(html?|aspx?|php)$/i, '').toLowerCase();
+    if (STOP.has(base) || /^ref[=_]/.test(base)) continue;
+    if (/^[\d-]+$/.test(base) && base.replace(/-/g, '').length >= 6) { ids.add(base); continue; }
+    const parts = base.split(/[-_+.]+/).filter(Boolean);
+    if (/\d/.test(base) && !/[-_]/.test(base) && base.length >= 5) { ids.add(base); continue; } // looks like a product ID or SKU
+    for (const w of parts) { if (/\d/.test(w) && w.length >= 6) ids.add(w); else if (!STOP.has(w) && w.length > 1 && !/^\d+$/.test(w)) words.push(w); }
+    const sku = base.match(/[a-z]{1,3}\d{3,}[-_]?\d{2,}/i); if (sku) ids.add(sku[0]);
+  }
+  return { origin: u.origin, host: u.hostname.replace(/^www\./, ''), path: normPath(u.pathname), ids: [...ids].filter(id => ![...ids].some(o => o !== id && o.includes(id))).sort((x, y) => y.length - x.length).slice(0, 6), words: [...new Set(words)].slice(0, 8) };
+}
+const normPath = p => decodeURIComponent(String(p || '')).toLowerCase().replace(/^\/[a-z]{2}(-[a-z]{2})?(?=\/)/, '').replace(/\/+$/, '');
+function samePage(url, h) { try { const u = new URL(url); return u.hostname.replace(/^www\./, '') === h.host && (normPath(u.pathname) === h.path || h.ids.some(id => (u.pathname + u.search).toLowerCase().includes(id))); } catch (e) { return false; } }
+// Keywords you typed win; otherwise words from the target link's address.
+const findWords = a => { const h = targetHint(a?.target); return (a?.keywords || '').trim() || (h ? (h.words.length ? h.words.join(' ') : h.ids.join(' ')) : ''); };
 
 // ---------- keyword product finder (Assisted) ----------
 // Searches the site, opens the best-matching product page, then points at Add to cart. You click it.
@@ -590,7 +616,7 @@ function siteSearch(q) {
   else ['keydown', 'keypress', 'keyup'].forEach(k => box.dispatchEvent(new KeyboardEvent(k, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true })));
   return true;
 }
-function pickProduct(q) {
+function pickProduct(q, hint) {
   // Keywords: plain words, "exact phrase", -skip, size:10. Not case sensitive; ignores punctuation, spacing and plurals; knows common synonyms.
   const norm = x => String(x || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9.]+/g, ' ').replace(/(^| )\.|\.( |$)/g, ' ').replace(/\s+/g, ' ').trim();
   const stem = w => w.length > 4 && w.endsWith('ies') ? w.slice(0, -3) + 'y' : w.length > 4 && /(ches|shes|xes|sses)$/.test(w) ? w.slice(0, -2) : w.length > 3 && w.endsWith('s') && !w.endsWith('ss') ? w.slice(0, -1) : w;
@@ -599,6 +625,14 @@ function pickProduct(q) {
   const raw = String(q).toLowerCase(), phrases = [...raw.matchAll(/"([^"]+)"/g)].map(m => norm(m[1])).filter(Boolean);
   const rest = raw.replace(/"[^"]*"/g, ' ').replace(/\b(size|sz)\s*:?\s*\S+/g, ' ').split(/[\s,]+/).filter(Boolean);
   const pos = rest.filter(w => !w.startsWith('-')).map(w => norm(w.replace(/^\+/, ''))).filter(Boolean), neg = rest.filter(w => w.startsWith('-') && w.length > 1).map(w => norm(w.slice(1))).filter(Boolean);
+  if (hint) { // exact link or product ID from the target link beats everything else
+    const np = p => decodeURIComponent(p).toLowerCase().replace(/^\/[a-z]{2}(-[a-z]{2})?(?=\/)/, '').replace(/\/+$/, '');
+    const links = [...document.querySelectorAll('a[href]')].map(a => { try { return [a, new URL(a.href)]; } catch (e) { return null; } })
+      .filter(x => x && x[1].hostname.replace(/^www\./, '') === hint.host && x[1].href.split('#')[0] !== location.href.split('#')[0]);
+    const out = a => ({ score: 9, href: a.href, text: (a.innerText || a.title || '').trim().replace(/\s+/g, ' ').slice(0, 80) || 'exact product link' });
+    const byPath = hint.path && links.find(([, u]) => np(u.pathname) === hint.path); if (byPath) return out(byPath[0]);
+    for (const id of hint.ids) { const m = links.find(([, u]) => (u.pathname + u.search).toLowerCase().includes(id)); if (m) return out(m[0]); } // longest ID first
+  }
   if (!pos.length && !phrases.length) return null;
   const prep = txt => { const n = norm(txt); return { n, s: ' ' + n.split(' ').map(stem).join(' ') + ' ', c: n.replace(/ /g, '') }; };
   const has = (T, w) => forms(w).some(f => T.s.includes(' ' + f.split(' ').map(stem).join(' ') + ' ') || (f.length > 3 && T.c.includes(f.replace(/ /g, ''))));
@@ -664,16 +698,17 @@ async function highlightCart(t) {
 const CRAWL_MAX = 25, CRAWL_GAP = 2500, RETRY_AFTER = 90000;
 const inQueue = t => rt[t.id]?.st.stage === 'queue';
 async function kwStep(t) {
-  const r = rt[t.id], a = t.as || {}, q = a.keywords; if (!r?.wv || !q || r.kw === 'found' || t.paused) return;
+  const r = rt[t.id], a = t.as || {}, q = findWords(a); if (!r?.wv || !q || r.kw === 'found' || t.paused) return;
   if (inQueue(t)) return; // never move a task that is holding a place in line
-  const js = (fn, arg) => r.wv.executeJavaScript(`(${fn.toString()})(${arg === undefined ? '' : JSON.stringify(arg)})`).catch(() => null);
+  const js = (fn, ...args) => r.wv.executeJavaScript(`(${fn.toString()})(${args.map(x => JSON.stringify(x)).join(',')})`).catch(() => null);
+  const hint = targetHint(a.target);
   const go = u => { if (!inQueue(t) && r.wv) r.wv.loadURL(u); };
   const here = r.st.live || t.url;
-  if (r.kw === 'opening') { // the product page we opened
-    r.kw = 'found'; need(t, 'Found product: ' + (r.st.title || 'match')); return highlightCart(t);
+  if (r.kw === 'opening' || (hint && samePage(here, hint))) { // the product page we opened, or we reached the target itself
+    r.kw = 'found'; clearTimeout(r.kwT); need(t, 'Found product: ' + (r.st.title || 'match')); return highlightCart(t);
   }
   // 1) look on the page that's open now
-  const best = await js(pickProduct, q);
+  const best = await js(pickProduct, q, hint);
   if (best?.href) { r.kw = 'opening'; r.crawl = null; log(t, `found a match: ${best.text || best.href}`); return go(best.href); }
   // 2) try the site's own search
   if (!r.kw) {
