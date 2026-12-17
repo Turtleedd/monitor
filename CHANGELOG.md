@@ -1,0 +1,55 @@
+# Changelog
+
+## Desktop app
+
+### Renderer updates (live, no reinstall), after 2.2.0
+- **Drop alerts:**
+  - Watches any number of X accounts in their own signed-in profile.
+  - Live feed with Copy and "Send to tasks" for single tasks, several tasks or a whole group.
+  - Auto task on drop or queue links.
+  - Per-site cap for strict stores (Pokémon Center).
+- **Assisted target product link:**
+  - Uses the link as a hint: site, name words and product ID.
+  - Strict matching: product-type check, page verification, and no near-miss opens.
+- **Sharper keyword matching:**
+  - Handles plurals, synonyms, `"exact phrase"`, `-skip` and `size:N` (outlines the size).
+- **Task tools:**
+  - Qty when adding tasks; a batch shares its Assisted settings.
+  - Start all / Stop all for Assisted tasks.
+- **Keyword finder:**
+  - Order: current page, then site search, then a gentle crawl of the site.
+  - Strict queue hold: a task in a queue is never refreshed or moved.
+- **Manual and Assisted sections.** Assisted tasks support:
+  - scheduled start
+  - stock, change or text watch
+  - queue alerts
+  - closing cookie banners
+  - picking the region / country
+  - fill-on-appear
+  - a "Needs you" page
+- **Autofill:**
+  - Chrome-style fill bar for checkout and sign-in pages.
+  - Encrypted saved logins.
+- **Viewing:**
+  - Grid columns (1–6) and page scale.
+  - Inline task preview at "Fit page" scale; Expand for full size.
+
+### 2.2.0 (shell)
+- Encrypted storage (`safeStorage`) for checkout profiles and logins, with no CVV.
+- Refresh / Close buttons everywhere.
+- Page-stage statuses: blocked, queue, product, cart, checkout, confirmed.
+- Click-to-Autofill.
+
+### 2.1.0
+- Task groups, grid view, and importing the user's own cookies per group.
+
+### 2.0.0
+- Desktop app: one persistent browser profile per task, and a task-board UI loaded live from GitHub Pages with an offline fallback.
+
+## Website and extension
+- **Website v8:**
+  - Task board; minimized-but-running panes; CAPTCHA auto-open; minimal dark theme.
+- **Unblocker 1.3.0:**
+  - Unblocks framed sites only inside the monitor.
+  - Keeps links, forms and pop-ups inside the pane.
+  - Session rule by tab ID for in-pane redirects.

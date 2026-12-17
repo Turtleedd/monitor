@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0b0c0f">
+<title>Multi-site monitor</title>
+<meta name="claude:search" content="A minimal dark dashboard that shows up to sixteen websites side by side, each in its own browser-like pane with an address bar, back, forward, reload, auto-refresh, minimize and close controls. A sidebar lists every pane's status, lets you open and close panes, and pops open when a pane needs a CAPTCHA solved. It works like a multi-browser or split-screen web monitor.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root,:root[data-theme=light],:root[data-theme=dark]{color-scheme:dark;--bg:#0b0c0f;--card:#131418;--raise:#1b1d22;--ink:#e7e8eb;--mute:#8a8f98;--line:#23252b;--acc:#e7e8eb;--red:#ff5a4f;--amber:#f2b84b;--green:#3ecf8e}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:14px/1.45 Inter,system-ui,sans-serif;display:flex;flex-direction:column;overflow:hidden}
+button,select,input{font:inherit;color:inherit}
+button,select{min-height:32px;border-radius:8px;border:1px solid transparent;background:none;padding:0 10px;cursor:pointer;color:var(--mute)}
+button:hover,select:hover{color:var(--ink);background:var(--raise)}
+button:disabled{opacity:.35;cursor:default;background:none}
+button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:2px solid #6b8cff;outline-offset:1px}
+select{background:var(--bg)}
+header{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:8px max(12px,env(safe-area-inset-left));border-bottom:1px solid var(--line)}
+h1{font-size:14px;font-weight:600;margin:0 auto 0 4px;letter-spacing:0;display:flex;align-items:center;gap:8px}
+#helper{width:8px;height:8px;border-radius:50%;background:var(--mute);display:inline-block}#helper.on{background:var(--green)}
+#count{font-size:13px;color:var(--mute)}
+.seg{display:flex;gap:2px;background:var(--card);border-radius:9px;padding:2px}
+.seg button{min-height:28px;font-size:13px}
+.seg button[aria-pressed=true]{background:var(--raise);color:var(--ink)}
+#allForm{display:flex;flex:0 1 300px;gap:4px}
+#allForm .url{height:32px}
+#allForm button{white-space:nowrap}
+#sideBtn[aria-pressed=true]{color:var(--ink)}
+#add{color:var(--ink);border-color:var(--line)}
+#tabs{display:none;gap:4px;overflow-x:auto;padding:6px 12px;border-bottom:1px solid var(--line)}
+#tabs button{flex:none;display:flex;align-items:center;gap:6px;min-height:36px}
+#tabs button[aria-selected=true]{background:var(--raise);color:var(--ink)}
+#wrap{flex:1;display:flex;min-height:0;position:relative}
+main{flex:1;display:grid;gap:6px;padding:6px;min-height:0;min-width:0}
+main.cols{grid-auto-flow:column;grid-auto-columns:minmax(340px,1fr);grid-template-rows:minmax(0,1fr);overflow-x:auto}
+main.focus .pane.lead{grid-column:span 2;grid-row:span 2}
+main.max .pane{display:none}main.max .pane.big{display:flex;grid-column:1/-1!important;grid-row:1/-1}
+.pane{container-type:inline-size;display:flex;flex-direction:column;background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.bar{display:flex;gap:2px;align-items:center;padding:4px;flex-wrap:wrap}
+.bar button,.bar a{min-height:28px;min-width:28px;padding:0 5px;border-radius:6px;display:inline-grid;place-items:center;color:var(--mute);text-decoration:none}
+.bar button:hover,.bar a:hover{background:var(--raise);color:var(--ink)}
+.bar button[data-a=close]:hover{background:var(--red);color:#fff}
+.bar svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.dot{width:8px;height:8px;border-radius:50%;flex:none;margin:0 4px;display:inline-block}
+.br{display:none}
+.name{font-size:13px;font-weight:500;border:0;background:none;width:7em;padding:2px 4px;border-radius:4px;color:var(--ink)}
+.name:hover,.name:focus{background:var(--raise)}
+form{flex:1 1 140px;display:flex}
+.url{flex:1;height:28px;border:1px solid var(--line);border-radius:7px;padding:0 10px;background:var(--bg);font-size:13px;color:var(--ink)}
+.url::placeholder{color:#5d626b}
+.bar select{min-height:28px;font-size:12px;padding:0 2px;border-color:var(--line)}
+.tools{display:flex;gap:1px;flex:none;margin-left:auto}
+.stage{flex:1;position:relative;background:#fff;overflow:hidden;border-top:1px solid var(--line)}
+iframe{position:absolute;inset:0;width:100%;height:100%;border:0;transform-origin:0 0}
+.empty,.note{position:absolute;inset:0;display:grid;place-content:center;gap:10px;padding:16px;text-align:center;background:var(--card);color:var(--mute)}
+.empty b,.note b{font-size:15px;font-weight:600;color:var(--ink)}
+.picks{display:flex;flex-wrap:wrap;gap:6px;justify-content:center}
+.picks button{border-color:var(--line)}
+.note a{justify-self:center;background:var(--ink);color:var(--bg);padding:8px 14px;border-radius:8px;text-decoration:none;font-weight:600}
+.note button{justify-self:center;text-decoration:underline;font-size:13px}
+.hint{display:none}
+@container (max-width:720px){.bar .name{flex:1 1 50px;width:auto}form{order:9;flex:1 1 0}.bar select{order:10;width:62px}.br{display:block;order:8;flex-basis:100%;height:0}}
+@container (max-width:380px){.bar [data-a=max]{display:none}}
+@container (max-width:310px){.bar [data-a=fwd],.bar .tools [data-a=out]{display:none}}
+#side{width:280px;flex:none;border-left:1px solid var(--line);overflow:auto;padding:10px;display:flex;flex-direction:column;gap:8px;background:var(--bg)}
+body.noside #side{display:none}
+.sh{display:flex;align-items:center;gap:4px}
+.sh h2{font-size:13px;font-weight:600;margin:0 auto 0 4px;color:var(--mute)}
+.sh button{font-size:18px;min-width:32px;padding:0}
+.srow{display:flex;gap:6px}
+.srow button{flex:1;border-color:var(--line)}
+#sideAdd{color:var(--ink)}
+#alertBtn[aria-pressed=true]{color:var(--green);border-color:var(--green)}
+#list{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.item{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 10px;display:grid;gap:2px}
+.item.alert{border-color:var(--red);box-shadow:0 0 0 1px var(--red) inset}
+.it{display:flex;align-items:center;gap:4px}.it b{font-size:13px;font-weight:600;margin-right:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.it [data-s=close]{min-height:24px;min-width:24px;padding:0;font-size:16px;line-height:1}
+.it [data-s=close]:hover{background:var(--red);color:#fff}
+.st{font-size:12px;color:var(--mute);white-space:nowrap}.st.ok{color:var(--green)}.st.warn{color:var(--amber)}.st.bad{color:var(--red);font-weight:600}
+.ttl{font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.meta{font-size:12px;color:var(--mute)}
+.acts{display:flex;gap:2px;flex-wrap:wrap;margin:2px 0 0 -6px}.acts button{min-height:26px;font-size:12px;padding:0 6px}
+.item.alert .acts [data-s=focus]{color:#fff;background:var(--red)}
+#sideNote{font-size:12px;color:var(--mute);margin:4px 2px 0}
+#needCount:not(:empty){background:var(--red);color:#fff;border-radius:999px;padding:0 6px;font-size:11px;margin-left:4px}
+.pane.min{display:none!important}
+.pane.alert{border-color:var(--red);box-shadow:0 0 0 2px var(--red)}
+#allMin{position:absolute;inset:50% auto auto 50%;transform:translate(-50%,-50%);display:grid;gap:10px;text-align:center;color:var(--mute)}
+#allMin[hidden]{display:none}
+#allMin button{border-color:var(--line);color:var(--ink)}
+body.board main{display:none}
+body.board #side,body.board.noside #side{display:flex;flex:1;width:auto;border:0;padding:16px max(16px,env(safe-area-inset-left))}
+body.board #list{grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:10px}
+body.board .srow,body.board #alertBtn{max-width:560px}
+body.board #sideClose,body.board #sideBtn,body.board .seg{display:none}
+body.board .sh h2{font-size:15px;color:var(--ink)}
+body.board .item{padding:12px 14px;gap:4px}
+.item{cursor:pointer}
+.item:hover{border-color:#3a3d45}
+.item.open{border-color:#4a4f5a;background:var(--raise)}
+#undo{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--raise);border:1px solid var(--line);color:var(--ink);border-radius:10px;padding:6px 6px 6px 14px;display:none;align-items:center;gap:10px;box-shadow:0 8px 30px #000a;z-index:9}
+#undo.on{display:flex}
+#undo button{background:var(--ink);color:var(--bg);font-weight:600}
+@media(max-width:800px){
+ #tabs{display:none!important}.seg,#count,#sideBtn{display:none}#allForm{flex-basis:100%;order:9}
+ main,main.cols,main.focus{display:block;padding:0;overflow:visible}
+ .pane{display:none;height:100%;border-radius:0;border:0}.pane.on{display:flex}
+ .bar [data-a=max]{display:none}
+ body:not(.board) #side{display:none}
+}
+</style>
+</head>
+<body>
+<header>
+ <h1><a id="helper" target="_blank" rel="noopener"></a>Monitor</h1>
+ <span id="count"></span>
+ <div class="seg" role="group" aria-label="Layout">
+  <button id="l-grid" data-l="grid">Grid</button>
+  <button id="l-cols" data-l="cols">Columns</button>
+  <button id="l-focus" data-l="focus">Focus</button>
+ </div>
+ <form id="allForm" title="Load one site in every pane"><input id="allUrl" class="url" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="Open a site in every pane" aria-label="Open a site in every pane"><button>Open in all</button></form>
+ <button id="sideBtn" aria-pressed="true" title="Show or hide the task list">Tasks <span id="needCount"></span></button>
+ <button id="add" title="Add a task">+ New task</button>
+</header>
+<nav id="tabs" role="tablist" aria-label="Panes"></nav>
+<div id="wrap">
+<main id="main" class="grid"></main>
+<aside id="side" aria-label="Pane status">
+ <div class="sh"><h2>Tasks</h2><button id="sideClose" title="Hide sidebar" aria-label="Hide sidebar">×</button></div>
+ <div class="srow"><button id="sideAdd">+ New task</button><button id="reloadAll" title="Reload every pane">Reload all</button></div>
+ <button id="alertBtn" aria-pressed="false" style="border-color:var(--line)">Turn on alerts</button>
+ <ul id="list"></ul>
+ <p id="sideNote"></p>
+</aside>
+</div>
+<div id="allMin" hidden><span>All panes are minimized. They're still running.</span><button>Show all panes</button></div>
+<div id="undo" role="status"><span id="undoText"></span><button id="undoBtn">Undo</button></div>
+<script src="app.js?v=7"></script>
+</body>
+</html>
