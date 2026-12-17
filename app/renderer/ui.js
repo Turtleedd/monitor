@@ -561,7 +561,7 @@ function applyAssist(t, src) {
   const r = rt[t.id], h = targetHint(t.as.target);
   // The target link only tells the task where to go and what to look for; it starts from the site's home page.
   if (h && host(t.url) !== h.host) { t.url = h.origin + '/'; if (r.wv) { try { r.wv.loadURL(t.url); } catch (e) {} } }
-  r.base = null; r.st.need = ''; r.kw = null; r.kwMiss = null; r.crawl = null; clearTimeout(r.kwT);
+  r.base = null; r.st.need = ''; r.kw = null; r.kwMiss = null; r.reject = null; r.kwBefore = null; r.crawl = null; clearTimeout(r.kwT);
   arm(t);
   const ev = r.el.querySelector('.every'); if (ev) ev.value = String(t.every);
   if (r.wv) { if (waitStart(t)) { r.wv = null; } } else { clearTimeout(startTimers[t.id]); if (!waitStart(t)) load(t); }
@@ -596,10 +596,12 @@ function targetHint(link) {
     for (const w of parts) { if (/\d/.test(w) && w.length >= 6) ids.add(w); else if (!STOP.has(w) && w.length > 1 && !/^\d+$/.test(w)) words.push(w); }
     const sku = base.match(/[a-z]{1,3}\d{3,}[-_]?\d{2,}/i); if (sku) ids.add(sku[0]);
   }
-  return { origin: u.origin, host: u.hostname.replace(/^www\./, ''), path: normPath(u.pathname), ids: [...ids].filter(id => ![...ids].some(o => o !== id && o.includes(id))).sort((x, y) => y.length - x.length).slice(0, 6), words: [...new Set(words)].slice(0, 8) };
+  return { types: PTYPES, origin: u.origin, host: u.hostname.replace(/^www\./, ''), path: normPath(u.pathname), ids: [...ids].filter(id => ![...ids].some(o => o !== id && o.includes(id))).sort((x, y) => y.length - x.length).slice(0, 6), words: [...new Set(words)].slice(0, 12) };
 }
 const normPath = p => decodeURIComponent(String(p || '')).toLowerCase().replace(/^\/[a-z]{2}(-[a-z]{2})?(?=\/)/, '').replace(/\/+$/, '');
 function samePage(url, h) { try { const u = new URL(url); return u.hostname.replace(/^www\./, '') === h.host && (normPath(u.pathname) === h.path || h.ids.some(id => (u.pathname + u.search).toLowerCase().includes(id))); } catch (e) { return false; } }
+// Product types, longest first, so "elite trainer box" is never mistaken for a "booster bundle".
+const PTYPES = ['ultra premium collection', 'premium collection', 'special collection', 'binder collection', 'pin collection', 'poster collection', 'figure collection', 'collection box', 'elite trainer box', 'booster bundle', 'booster box', 'booster display', 'booster pack', 'sleeved booster', 'build battle', 'battle deck', 'theme deck', 'mini tin', 'surprise box', 'blister', 'tin', 'display', 'case', 'bundle', 'pack', 'box', 'deck', 'binder', 'sleeves', 'plush', 'figure', 'hoodie', 'tee', 'shirt', 'jacket', 'shoe', 'sneaker', 'hat', 'cap'];
 // Keywords you typed win; otherwise words from the target link's address.
 const findWords = a => { const h = targetHint(a?.target); return (a?.keywords || '').trim() || (h ? (h.words.length ? h.words.join(' ') : h.ids.join(' ')) : ''); };
 
@@ -637,18 +639,30 @@ function pickProduct(q, hint) {
   const prep = txt => { const n = norm(txt); return { n, s: ' ' + n.split(' ').map(stem).join(' ') + ' ', c: n.replace(/ /g, '') }; };
   const has = (T, w) => forms(w).some(f => T.s.includes(' ' + f.split(' ').map(stem).join(' ') + ' ') || (f.length > 3 && T.c.includes(f.replace(/ /g, ''))));
   const vis = el => { const b = el.getBoundingClientRect(); return b.width > 0 && b.height > 0; };
+  // With a target link the match is strict: only the product's own name and address count, the product type must agree, and near-misses are never opened.
+  const strict = !!hint, typesIn = n => { const out = []; let x = ' ' + n + ' '; for (const ty of (hint?.types || [])) { const k = ' ' + ty + ' '; if (x.includes(k) || x.includes(' ' + ty + 'es ') || x.includes(' ' + ty + 's ')) { out.push(ty); x = x.split(k).join(' '); } } return out; };
+  const want = strict ? typesIn(norm((hint.words || []).join(' ') + ' ' + raw)) : [], hw = strict ? (hint.words || []).map(norm).filter(Boolean) : [];
   let best = null;
   for (const a of document.querySelectorAll('a[href]')) {
     if (/^(javascript:|#|mailto:|tel:)/.test(a.getAttribute('href')) || a.href.split('#')[0] === location.href.split('#')[0]) continue;
+    if (strict && (hint.reject || []).includes(a.href.split('#')[0])) continue;
     const inNav = !!a.closest('header,nav,footer,[role=navigation]');
-    const card = a.closest('li,article,[class*=product i],[class*=item i],[class*=card i],[class*=tile i]') || a;
+    let card = a.closest('li,article,[class*=product i],[class*=item i],[class*=card i],[class*=tile i]') || a;
+    // only use the surrounding box when it holds this one product
+    if (card !== a && (new Set([...card.querySelectorAll('a[href]')].map(x => x.href.split('#')[0])).size > 2 || (card.innerText || '').length > 400)) card = a;
     let slug = ''; try { slug = decodeURIComponent(new URL(a.href).pathname).replace(/[-_/]+/g, ' '); } catch (e) {}
     const title = [a.innerText || a.textContent, a.title, a.getAttribute('aria-label'), ...[...a.querySelectorAll('img')].map(i => i.alt)].join(' ');
-    const T = prep(title), C = prep([title, card !== a ? (card.innerText || '').slice(0, 300) : '', slug].join(' '));
+    const T = prep(title), C = prep([title, !strict && card !== a ? (card.innerText || '').slice(0, 300) : '', slug].join(' '));
+    const own = prep(title + ' ' + slug);
     if (!C.n || neg.some(w => has(C, w))) continue;
     if (phrases.some(p => !C.n.includes(p))) continue;
     const inTitle = pos.filter(w => has(T, w)).length, inCard = pos.filter(w => has(C, w)).length;
     if (inCard < pos.length) continue; // every keyword must be there somewhere
+    if (strict) {
+      const got = typesIn(own.n);
+      if (want.length && (want.some(ty => !got.includes(ty)) || got.some(ty => !want.includes(ty)))) continue; // wrong kind of product
+      if (hw.length && hw.filter(w => has(own, w)).length / hw.length < 0.85) continue; // the product's own name must match the target closely
+    }
     // word order bonus: keywords appear in the same order in the title
     let order = 0, at = -1; for (const w of pos) { const i = T.s.indexOf(' ' + stem(w) + ' '); if (i > at) { order++; at = i; } }
     const words = Math.max(1, T.n.split(' ').length);
@@ -656,7 +670,20 @@ function pickProduct(q, hint) {
       + (/\/(product|products|p|dp|item|itm|ip|t|launch)\/|\/sku\/|[?&](pid|sku)=/.test(a.href) ? 0.2 : 0) + (a.querySelector('img') ? 0.05 : 0) + (vis(a) ? 0.05 : 0) - (inNav ? 0.5 : 0);
     if (!best || score > best.score) best = { score, href: a.href, text: (a.innerText || a.title || '').trim().replace(/\s+/g, ' ').slice(0, 80) };
   }
-  return best && best.score >= 0.6 ? best : null;
+  return best && best.score >= (strict ? 0.9 : 0.6) ? best : null;
+}
+// On a product page we opened: is it really the target? (name words and product type)
+function verifyProduct(hint) {
+  const norm = x => String(x || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const og = document.querySelector('meta[property="og:title"]')?.content || '';
+  const n = ' ' + norm([document.querySelector('h1')?.innerText, og, document.title, decodeURIComponent(location.pathname).replace(/[-_/]+/g, ' ')].join(' ')) + ' ';
+  const words = (hint.words || []).map(norm).filter(Boolean);
+  const hit = words.filter(w => n.includes(' ' + w + ' ') || n.includes(' ' + w + 's ') || n.replace(/ /g, '').includes(w)).length;
+  const typesIn = t => { const out = []; let x = t; for (const ty of hint.types || []) { const k = ' ' + ty + ' '; if (x.includes(k) || x.includes(' ' + ty + 's ')) { out.push(ty); x = x.split(k).join(' '); } } return out; };
+  const want = typesIn(' ' + words.join(' ') + ' '), got = typesIn(n);
+  const typeOk = !want.length || want.every(ty => got.includes(ty));
+  const idOk = (hint.ids || []).some(id => (location.pathname + location.search + ' ' + document.body.innerText.slice(0, 20000)).toLowerCase().includes(id));
+  return { ok: idOk || (typeOk && (!words.length || hit / words.length >= 0.8)), why: !typeOk ? 'different kind of product' : 'name does not match' };
 }
 // On the product page: outline the size you asked for (size:10). It doesn't click anything.
 function pointAtSize(size) {
@@ -704,12 +731,22 @@ async function kwStep(t) {
   const hint = targetHint(a.target);
   const go = u => { if (!inQueue(t) && r.wv) r.wv.loadURL(u); };
   const here = r.st.live || t.url;
-  if (r.kw === 'opening' || (hint && samePage(here, hint))) { // the product page we opened, or we reached the target itself
+  if (hint) hint.reject = r.reject || [];
+  if (hint && samePage(here, hint)) { r.kw = 'found'; clearTimeout(r.kwT); need(t, 'Found the exact product: ' + (r.st.title || 'match')); return highlightCart(t); }
+  if (r.kw === 'opening') { // the product page we opened
+    if (hint) {
+      const v = await js(verifyProduct, hint);
+      if (v && !v.ok) {
+        (r.reject = r.reject || []).push(here.split('#')[0]);
+        log(t, `not the target (${v.why}); going back to keep looking`);
+        r.kw = r.kwBefore ?? null; try { r.wv.goBack(); } catch (e) {} return;
+      }
+    }
     r.kw = 'found'; clearTimeout(r.kwT); need(t, 'Found product: ' + (r.st.title || 'match')); return highlightCart(t);
   }
   // 1) look on the page that's open now
   const best = await js(pickProduct, q, hint);
-  if (best?.href) { r.kw = 'opening'; r.crawl = null; log(t, `found a match: ${best.text || best.href}`); return go(best.href); }
+  if (best?.href) { r.kwBefore = r.kw === 'opening' ? r.kwBefore : r.kw; r.kw = 'opening'; log(t, `found a match: ${best.text || best.href}`); return go(best.href); }
   // 2) try the site's own search
   if (!r.kw) {
     r.kw = 'searching'; r.home = new URL(here).origin + '/'; r.start = here; log(t, `looking for "${q}": trying the site search`);
@@ -725,12 +762,16 @@ async function kwStep(t) {
     r.kw = 'crawling'; r.crawl = { todo: [...new Set([r.start || r.home, r.home])], seen: new Set([here]), n: 0 };
     log(t, 'not in search results; scanning the home page and category pages');
   }
+  if (r.kw === 'crawling' && !r.crawl) r.kw = 'search-done';
+  if (r.kw === 'search-done') {
+    r.kw = 'crawling'; r.crawl = { todo: [...new Set([r.start || r.home, r.home])], seen: new Set([here]), n: 0 };
+  }
   if (r.kw === 'crawling') {
     const c = r.crawl; c.seen.add(here);
     if (c.n > 0) for (const u of (await js(crawlLinks)) || []) if (!c.seen.has(u) && !c.todo.includes(u)) c.todo.push(u);
     const next = c.todo.find(u => !c.seen.has(u));
     if (!next || c.n >= CRAWL_MAX) {
-      r.kw = 'waiting'; log(t, `"${q}" not found after scanning ${c.n} pages; trying again in ${Math.round(Math.max(RETRY_AFTER, (+t.every || 0) * 1000) / 1000)}s`);
+      r.kw = 'waiting'; log(t, `No exact match yet for "${q}" after scanning ${c.n} pages; trying again in ${Math.round(Math.max(RETRY_AFTER, (+t.every || 0) * 1000) / 1000)}s`);
       clearTimeout(r.kwT); r.kwT = setTimeout(() => { if (r.kw === 'waiting') { r.kw = null; r.crawl = null; go(r.start || r.home); } }, Math.max(RETRY_AFTER, (+t.every || 0) * 1000));
       return;
     }
@@ -741,7 +782,7 @@ async function kwStep(t) {
 // Start / stop assisted tasks. Each task runs on its own timers, so all of them work at the same time, minimized or not.
 function startAssist(t) {
   const r = rt[t.id]; if (!r) return;
-  t.paused = false; clearTimeout(r.kwT); r.kw = null; r.crawl = null; r.kwMiss = null; r.base = null; r.filled = null; r.st.need = '';
+  t.paused = false; clearTimeout(r.kwT); r.kw = null; r.crawl = null; r.kwMiss = null; r.reject = null; r.kwBefore = null; r.base = null; r.filled = null; r.st.need = '';
   arm(t);
   if (waitStart(t)) return;
   if (!r.wv) return load(t);
