@@ -117,6 +117,14 @@ The PIN lock only protects the app window on this computer account. It is not en
 - **Drop alerts:** `pollFeed` checks one account per tick in the `xfeed` webview. `readPosts` parses `article` elements. `onPost` decides what happens with a new post. `taskForLink` creates or opens a task, capped per site. `openSend` / `sendPlan` handle sending a link to several tasks. `STRICT_SITES` lists sites capped at `STRICT_CAP` = 2 tasks, enforced in `add()`, `taskForLink()` and `sendPlan()`. Pages detected as blocked set `rt[id].blockUntil` (5-minute no-refresh cool-down) and pause Assisted.
 - Page-side helper functions are injected with `webview.executeJavaScript('(' + fn.toString() + ')(args)')`, so they must be self-contained, with no outside variables.
 
+### Isolation and sessions (shell 3.1)
+
+- `main.js` `guard(s)` runs for every session whose `storagePath` ends in `Partitions/task-<id>`. It sets permission handlers (allow only fullscreen, clipboard-sanitized-write and pointerLock; device permissions are refused) and non-blocking `webRequest` listeners that fill `NET[id]` (IPC `net-stats`).
+- `flush()` writes cookies and DOM storage for every session every 5s. `before-quit` waits for it (3s maximum).
+- Webview `setWindowOpenHandler`: a sized `new-window` gets a child window with `webPreferences.session = wc.session` (same profile, sandboxed, no preload). Everything else loads in the same webview.
+- `clear-profile` (id, `{ forget }`) clears storage, cache, auth cache, code caches and host cache. With `forget` it also deletes `sessions/<id>.bin` and writes `.msm-cleared` in the folder. `profile-orphans` lists task folders not owned by a saved task and not cleared. The renderer keeps pending wipes in localStorage `msmWipe` and runs `finishWipes()` on start.
+- `isolation-report`: storage path and persistence per task, plus cookies identical across tasks (compared by SHA-256, values never returned). The renderer's `isolationCheck()` (`window.msmIso`) adds the page and profile checks and the read-only `envProbe()` comparison.
+
 ### Task management (saved tasks vs running browsers)
 
 - No saved-task limit (the old `MAX = 16` and `STRICT_SITES`/`STRICT_CAP` are gone). `S.opts.maxRun` (Settings → Browsers open at once, 0 = none) is checked in `load()`: a task that would create a webview over the limit is parked (`park()`, `st.state = 'parked'`, no webview). `admit()` runs every second and after a browser closes, starting parked tasks by priority through `gate()`. `enforce()` runs when the limit changes and parks the lowest-priority idle browsers.

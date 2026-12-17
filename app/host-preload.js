@@ -3,7 +3,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('monitorApp', {
   panePreload: 'set-by-main',
-  clearProfile: id => ipcRenderer.invoke('clear-profile', id),
+  clearProfile: (id, o) => ipcRenderer.invoke('clear-profile', id, o),
   profileInfo: id => ipcRenderer.invoke('profile-info', id),
   load: () => ipcRenderer.invoke('store-load'),
   save: text => ipcRenderer.invoke('store-save', text),
@@ -18,5 +18,8 @@ contextBridge.exposeInMainWorld('monitorApp', {
   proxyGet: () => ipcRenderer.invoke('proxy-get'),
   proxySet: c => ipcRenderer.invoke('proxy-set', c),
   proxyTest: c => ipcRenderer.invoke('proxy-test', c),
-  metrics: () => ipcRenderer.invoke('metrics')
+  metrics: () => ipcRenderer.invoke('metrics'),
+  netStats: () => ipcRenderer.invoke('net-stats'),
+  isolationReport: ids => ipcRenderer.invoke('isolation-report', ids),
+  profileOrphans: keep => ipcRenderer.invoke('profile-orphans', keep)
 });

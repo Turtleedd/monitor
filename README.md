@@ -56,6 +56,8 @@ The task list has search, retailer and status filters, sort (priority, recent ac
 
 **Replace.** For a task that's stuck or broken: open its details and press **Replace…** (or pick it under **Replace a task** in the New task form). The form fills in with that task's link, name and settings; change what you need, usually the link. The old task is stopped and deleted (browser closed, retries, timers and queue entries cleared, profile wiped after 8 seconds) and the new one takes its place in the list, keeping priority, group, interval, alerts, retailer, variant, Assisted settings, checkout profile, zoom, mute and stop time. **Undo** removes the replacement and brings the original back in its own profile.
 
+**Isolation and sessions (app 3.1).** Each task is its own profile (`persist:task-<id>`): separate cookies, local and session storage, IndexedDB, cache and service workers, checked by tests. Profiles → **Isolation check** confirms this for your tasks, flags cookies that are the same in several tasks (usually one cookie file imported into many, which makes the site see one signed-in session), and reads what each task's browser presents to flag inconsistencies. It only reads. Every task presents the same browser, and the app never changes or varies identifiers per task. Task pages can't use your camera, microphone, location, notifications or USB devices. Sign-in pop-ups open in a small window in the same task profile. Task details show per-task connection counters.
+
 **Profiles.** Checkout profiles and saved logins (encrypted with your computer's keychain; the card security code is never stored), and the browser sessions table: open a profile, reload, save or restore its state, or clear it.
 
 **Activity.** **Notifications** (filter by kind, unread only, mark all read), **Needs you** (tasks waiting for you, plus the intervention history), **Logs** (activity, saved error history by type, screenshots), and **Analytics** (measured performance per task and per retailer integration).
@@ -87,7 +89,7 @@ One proxy for all tasks, for networks where you're required or allowed to use on
 - Retailer integrations are tested against simulated copies of each site's page structure, not the live sites (this build environment can't reach them). Real pages can differ; the layout-change fallback and the Analytics health column are there to catch that.
 - No automatic add-to-cart, checkout submission, CAPTCHA solving, terms or age acceptance, per-task proxies, proxy rotation, or fingerprint changes. These are deliberate.
 - No limit on saved tasks. Each running task's browser uses about 125 MB, so set **Browsers open at once** to what your computer can hold. Site restrictions (Pokémon Center) are warnings only; the site still enforces them.
-- Memory and CPU per task need app 3.0; older apps show the screen's own memory only.
+- Memory and CPU per task need app 3.0. Connection counters, refused permissions, sign-in pop-ups and the full isolation check need app 3.1; older apps show what they can.
 - Mac builds are unsigned.
 
 ### For developers (and AI assistants) picking this up
@@ -118,6 +120,7 @@ To run with **your local UI edits** instead of the live site, temporarily point 
 - a full restart, which checks that tasks, settings, proxy, sign-ins and error history persist
 - the 2.4 workflows: new-task form, templates, duplicate, search/filter/sort/group, bulk actions, details
 - retailer integrations against simulated retailer sites (`test/retail-sim.js`, HTTPS with a test-only certificate in `test/fixtures/`, mapped with `--host-resolver-rules`)
+- isolation (`test/isolation.test.js`): cookies, local storage, session storage and IndexedDB kept apart between two tasks on the same site; sign-in pop-up in the same profile reporting back; refused permissions; network counters and details; the isolation check (including shared imported cookies); a cookie set just before quitting kept; a delete interrupted by quitting finished on the next start
 - task management (`test/tasks.test.js`): the browser limit drives the scheduler, saved tasks wait without a browser, pause frees the browser and keeps cookies, 30 saved tasks with 4 running, lowering the limit, Replace keeping settings plus Undo; Pokémon Center 3rd task runs with a warning (retailers tests)
 - 3.0: sign-in and age holds, terms flagged, cookie decline, country pick, browser crash recovery, network outage recovery, notifications, dashboard, analytics, diagnostics redaction, damaged task file recovery
 

@@ -20,11 +20,49 @@ const storeFile = () => path.join(app.getPath('userData'), 'tasks.json');
 const chromeUA = () => app.userAgentFallback.replace(/\s(Electron|multi-site-monitor)\/\S+/gi, '');
 
 const sessions = new Set();
-app.on('session-created', s => { s.setUserAgent(chromeUA()); sessions.add(s); if (proxy.on) applyProxy(s).catch(() => {}); });
-// Save every task's cookies to disk often, so logins survive a crash or forced quit.
-const flush = () => Promise.all([...sessions].map(s => s.cookies.flushStore().catch(() => {})));
+app.on('session-created', s => { s.setUserAgent(chromeUA()); sessions.add(s); if (proxy.on) applyProxy(s).catch(() => {}); guard(s); });
+// Save every task's cookies and local storage to disk often, so logins survive a crash or forced quit. (Sites keep
+// sign-in tokens in local storage too, which Chromium otherwise writes only now and then.)
+const flush = () => Promise.all([...sessions].map(s => { try { s.flushStorageData(); } catch (e) {} return s.cookies.flushStore().catch(() => {}); }));
 setInterval(flush, 5000);
-app.on('before-quit', flush);
+// Quitting waits (up to 3 seconds) for the last cookie write, so a sign-in made just before closing the app is kept.
+let flushedForQuit = false;
+app.on('before-quit', e => {
+  if (flushedForQuit) return;
+  e.preventDefault(); flushedForQuit = true;
+  Promise.race([flush(), new Promise(r => setTimeout(r, 3000))]).finally(() => app.quit());
+});
+
+// ---------- task profile guard: permissions and per-task network counters ----------
+// Electron grants every permission a page asks for unless told otherwise. Task pages get only what a shopping page
+// needs (full screen, copying to the clipboard); camera, microphone, location, notifications, USB, serial, HID, MIDI and
+// the rest are refused and counted, so a site can't reach your devices through a task.
+// A task profile is a persistent session stored in userData/Partitions/task-<id>.
+const taskId = s => { const m = /[\\/]Partitions[\\/]task-([\w-]+)$/.exec(s.storagePath || ''); return m && m[1]; };
+const ALLOW = new Set(['fullscreen', 'clipboard-sanitized-write', 'pointerLock']);
+const NET = {}; // task id -> counters (this run of the app)
+const netOf = id => NET[id] = NET[id] || { since: Date.now(), requests: 0, ok: 0, redirects: 0, client: 0, server: 0, limited: 0, failed: 0, cached: 0, ms: 0, timed: 0, errors: {}, lastError: null, main: null, denied: {} };
+function guard(s) {
+  const id = taskId(s); if (!id) return;
+    s.setPermissionRequestHandler((wc, perm, cb) => { const ok = ALLOW.has(perm); if (!ok) { const n = netOf(id).denied; n[perm] = (n[perm] || 0) + 1; } cb(ok); });
+    s.setPermissionCheckHandler((wc, perm) => ALLOW.has(perm));
+    s.setDevicePermissionHandler(() => false);
+    const started = new Map();
+    s.webRequest.onSendHeaders(d => { started.set(d.id, d.timestamp); });
+    s.webRequest.onCompleted(d => {
+      const n = netOf(id), t0 = started.get(d.id); started.delete(d.id);
+      n.requests++; if (d.fromCache) n.cached++;
+      const c = d.statusCode; if (c < 300) n.ok++; else if (c < 400) n.redirects++; else if (c === 429) n.limited++; else if (c < 500) n.client++; else n.server++;
+      if (t0 && !d.fromCache) { n.ms += d.timestamp - t0; n.timed++; }
+      if (d.resourceType === 'mainFrame') n.main = { at: Date.now(), code: c, ms: t0 ? Math.round(d.timestamp - t0) : null, ip: d.ip || '', cached: !!d.fromCache };
+    });
+    s.webRequest.onErrorOccurred(d => {
+      const n = netOf(id); started.delete(d.id);
+      if (d.error === 'net::ERR_ABORTED') return; // navigations and pages cancelling their own requests
+      n.requests++; n.failed++; n.errors[d.error] = (n.errors[d.error] || 0) + 1;
+      n.lastError = { at: Date.now(), error: d.error, main: d.resourceType === 'mainFrame', host: (() => { try { return new URL(d.url).host; } catch (e) { return ''; } })() };
+    });
+}
 
 function createWindow() {
   const win = new BrowserWindow({
@@ -71,19 +109,56 @@ function wireWindow(win) {
 app.on('web-contents-created', (e, wc) => {
   if (wc.getType() !== 'webview') return;
   wc.setBackgroundThrottling(false);
-  // New tabs and pop-ups open inside the same task instead of a new window.
-  wc.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/.test(url)) wc.loadURL(url);
-    return { action: 'deny' };
+  // New tabs open inside the same task instead of a new window. A sized pop-up (how "Sign in with ..." windows open)
+  // gets a small window in the SAME task profile and keeps its link to the page that opened it, so the sign-in can
+  // report back. Pop-ups never get another profile, Node access or their own pop-ups.
+  wc.setWindowOpenHandler(({ url, features, disposition }) => {
+    if (!/^https?:/.test(url)) return { action: 'deny' };
+    if (disposition === 'new-window' && /(width|height)=/i.test(features || '')) {
+      return { action: 'allow', overrideBrowserWindowOptions: { width: 520, height: 680, autoHideMenuBar: true, title: 'Sign-in window', webPreferences: { session: wc.session, nodeIntegration: false, contextIsolation: true, sandbox: true, preload: undefined } } };
+    }
+    wc.loadURL(url); return { action: 'deny' };
   });
+  wc.on('did-create-window', w => { w.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) w.webContents.loadURL(url); return { action: 'deny' }; }); });
 });
 
-ipcMain.handle('clear-profile', async (e, id) => {
+ipcMain.handle('clear-profile', async (e, id, o) => {
   if (!/^[\w-]+$/.test(String(id))) return false;
   const s = session.fromPartition('persist:task-' + id);
+  // Everything the profile holds: cookies, storage, IndexedDB, service workers, cache, saved HTTP sign-ins, compiled code,
+  // DNS answers. For a deleted task (forget) also its encrypted saved session state, so nothing of it is left behind.
   await s.clearStorageData();
-  await s.clearCache();
+  await Promise.all([s.clearCache(), s.clearAuthCache(), s.clearCodeCaches({}).catch(() => {}), s.clearHostResolverCache()]);
+  await s.cookies.flushStore().catch(() => {});
+  if (o && o.forget) { try { fs.rmSync(snapFile(id), { force: true }); } catch (err) {} try { if (s.storagePath) fs.writeFileSync(path.join(s.storagePath, '.msm-cleared'), String(Date.now())); } catch (err) {} delete NET[id]; } // a deleted task: its saved state goes too
   return true;
+});
+// Profiles on disk that no saved task owns (for example the app closed during a delete's Undo window).
+ipcMain.handle('profile-orphans', (e, keep) => {
+  try {
+    const dir = path.join(app.getPath('userData'), 'Partitions'), want = new Set((keep || []).map(String));
+    return fs.readdirSync(dir).map(n => (/^task-([\w-]+)$/.exec(n) || [])[1]).filter(id => id && !want.has(id) && !fs.existsSync(path.join(dir, 'task-' + id, '.msm-cleared')));
+  } catch (err) { return []; }
+});
+// Per-task network counters and refused permissions.
+ipcMain.handle('net-stats', () => NET);
+// Isolation check, read-only: each task's storage folder, cookie count, and cookies that are byte-for-byte the same in
+// two tasks (usually the same cookie file imported into both, which makes a site see one signed-in session).
+ipcMain.handle('isolation-report', async (e, ids) => {
+  const crypto = require('crypto'), out = [], seen = new Map();
+  for (const id of (ids || []).filter(okId).slice(0, 500)) {
+    const s = session.fromPartition('persist:task-' + id);
+    let list = []; try { list = await s.cookies.get({}); } catch (err) {}
+    out.push({ id, path: s.storagePath || '', persistent: s.isPersistent(), cookies: list.length });
+    for (const c of list) {
+      if (!c.value || c.value.length < 8) continue; // short values (flags like "1" or "true") are the same everywhere
+      const k = crypto.createHash('sha256').update(c.domain + '\u0000' + c.name + '\u0000' + c.value).digest('hex');
+      if (!seen.has(k)) seen.set(k, { domain: c.domain, name: c.name, ids: new Set() });
+      seen.get(k).ids.add(id);
+    }
+  }
+  const shared = [...seen.values()].filter(x => x.ids.size > 1).map(x => ({ domain: x.domain, name: x.name, ids: [...x.ids] }));
+  return { tasks: out, shared };
 });
 
 // Tasks are saved atomically: write a temporary file, keep the last good copy as tasks.json.bak, then rename.

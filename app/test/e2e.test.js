@@ -241,7 +241,7 @@ test('performance: load slots queue automatic loads, and slow pages time out', a
 test('logs: failures are sorted into types and kept', async () => {
   await nav('logs');
   await win.selectOption('#logFilter', 'bad');
-  const sum = await text(win.locator('#catSum'));
+  const sum = await until(async () => { const x = await text(win.locator('#catSum')); return /Timeout/.test(x) && x; }, 6000, 'summary drawn'); // the page redraws on its next frame
   for (const c of ['Network', 'Timeout', 'Rate limit', 'Robot check']) assert.match(sum, new RegExp(c));
   await win.selectOption('#logCat', 'Timeout');
   await until(async () => !/Offline/.test(await text(win.locator('#logAll'))), 5000, 'filtered list');
@@ -331,7 +331,7 @@ test('restart: tasks, settings, proxy, sessions and error history persist', asyn
   assert.match(await text(row('Runner 3')), /\$94\.50/);
   await nav('logs');
   await win.selectOption('#logFilter', 'bad');
-  assert.match(await text(win.locator('#catSum')), /Timeout/);
+  await until(async () => /Timeout/.test(await text(win.locator('#catSum'))), 6000, 'saved error types after restart');
   await win.click('#nav [data-page=settings]');
   await win.uncheck('#px-on');
 });

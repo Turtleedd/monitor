@@ -2,7 +2,19 @@
 
 ## Desktop app
 
-### 3.1.0 (renderer only, live without a new download)
+### 3.1.0 shell: isolation and sessions (download the new app)
+**Fixed.**
+- Task pages got every permission they asked for (Electron's default), including camera, microphone, location, notifications and USB/serial/HID devices. Now only full screen, clipboard write and pointer lock are allowed; everything else is refused and counted per task.
+- Quitting didn't wait for the last cookie write, so a sign-in made just before closing could be lost. Quitting now waits up to 3 seconds for it. Local storage is now flushed with cookies every 5 seconds, not just cookies.
+- Sign-in pop-ups ("Sign in with ...") were loaded in place of the page that opened them, which breaks sign-ins that report back to that page. A sized pop-up now opens in a small window in the same task profile, keeps its link to the opener, and can't open other windows or profiles.
+- Deleting a task didn't clear its saved HTTP sign-ins, compiled code or DNS cache, and left its encrypted saved session file. A delete now clears all of these.
+- If the app closed during a delete's 8-second Undo window, the profile was never wiped. The pending wipe is now remembered and finished on the next start, along with any other profile folder no saved task owns.
+
+**Added.**
+- Isolation check (Profiles). It confirms each open task browser is in its own profile and page and each profile has its own folder on disk. It flags cookies that are identical in several tasks (for example one cookie file imported into many), reports refused permissions and leftover profiles, and compares what each task's browser presents (user agent, platform, client hints, languages, time zone, screen, cores, graphics, automation flag). It flags inconsistencies inside one browser and differences between tasks. It is read-only: identifiers are never changed or varied per task.
+- Per-task connection counters (requests, failures by error, 4xx, 5xx, 429, cache hits, average time, last page response with server address, last error) and refused permissions in task details. Task details also have "Check what this browser presents".
+
+### 3.1.0 renderer: task management (live without a new download)
 **Task management.** Saved tasks are separate from running browsers. No limit on saved tasks (was 16). New **Settings → Performance → Browsers open at once** (default 16) drives the scheduler: tasks over it wait as "Saved" with no browser and start by priority when one frees up; lowering it closes idle browsers. Paused tasks close their browser by default (switchable); sessions are kept in the profile.
 
 **Pokémon Center.** The hardcoded 2-task limit is removed from task creation, editing, drop alerts and the Send dialog. It is now a site restriction (`sessions: 2` in retailers.js) that warns when more than 2 Pokémon Center tasks run at once. The site's own limits still apply.

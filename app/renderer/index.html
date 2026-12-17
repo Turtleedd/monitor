@@ -118,6 +118,9 @@
    <p class="sub" id="lMsg"></p>
    <div class="addrow" style="justify-content:flex-end"><button type="button" id="lCancel">Cancel</button><button class="primary">Save login</button></div>
   </form>
+  <div class="box"><div class="boxh"><h2>Isolation check</h2><button id="isoRun">Check isolation</button></div>
+   <p class="lead">Checks that every task keeps its own cookies, storage and page, finds cookies that are the same in several tasks (for example one cookie file imported into many), and reads what each task's browser presents (user agent, platform, languages, time zone, screen) to flag anything inconsistent. It only reads: the app gives every task the same browser and never changes or varies these per task.</p>
+   <ol id="isoOut" class="loglist"></ol></div>
   <h2 style="margin-top:6px">Browser sessions</h2>
   <p class="lead">Every task has its own browser profile, like a separate Chrome user. Logins, cookies, saved data and cache never mix between tasks, and they stay signed in between restarts. <b>Save state</b> keeps an encrypted copy of that task's cookies on this computer, and <b>Restore</b> puts them back into the same task, for example after you clear it or a site signs you out. <b>Open</b> shows the live browser so you can use it yourself. Clearing a profile signs that task out of everything.</p>
   <div class="box"><table class="tbl full"><thead><tr><th></th><th>Profile</th><th>Used by</th><th>Saved data</th><th>Saved state</th><th>Status</th><th>Last loaded</th><th></th></tr></thead><tbody id="profRows"></tbody></table><p class="sub" id="sessMsg"></p></div>
@@ -363,8 +366,8 @@
  </form>
 </div>
 <div id="toast" role="status"><span id="toastText"></span><button id="toastBtn">Undo</button></div>
-<script src="lib.js?v=4"></script>
-<script src="retailers.js?v=4"></script>
-<script src="ui.js?v=4"></script>
+<script src="lib.js?v=5"></script>
+<script src="retailers.js?v=5"></script>
+<script src="ui.js?v=5"></script>
 </body>
 </html>

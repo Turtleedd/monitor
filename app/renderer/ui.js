@@ -562,10 +562,26 @@ function add(name, url, ev, group, mode) {
   return t;
 }
 let undo;
+// A deleted task's profile is wiped when its Undo window closes. The pending wipe is remembered, so if the app closes
+// first, the next start finishes it (and clears any other profile folder no saved task owns).
+const WIPES = new Set(JSON.parse(localStorage.getItem('msmWipe') || '[]'));
+const saveWipes = () => localStorage.setItem('msmWipe', JSON.stringify([...WIPES]));
+const wipeLater = id => { WIPES.add(id); saveWipes(); };
+const wipeCancel = id => { WIPES.delete(id); saveWipes(); };
+const wipe = id => API.clearProfile(id, { forget: true }).then(ok => { if (ok !== false) wipeCancel(id); }).catch(() => {});
+async function finishWipes() {
+  const keep = new Set([...S.tasks.map(t => t.id), 'xfeed']);
+  const left = [...WIPES].filter(id => !keep.has(id)); [...WIPES].filter(id => keep.has(id)).forEach(wipeCancel);
+  const orphans = API.profileOrphans ? await API.profileOrphans([...keep]).catch(() => []) : [];
+  const all = [...new Set([...left, ...orphans])];
+  for (const id of all) await wipe(id);
+  if (all.length) log(null, `Cleared ${all.length} leftover profile${all.length === 1 ? '' : 's'} from deleted tasks`);
+  return all.length;
+}
 function remove(t) { removeMany([t]); }
 // Deletes tasks with an 8-second Undo. Their browser profiles are wiped only when the Undo window closes.
 function removeMany(ts) {
-  if (undo) { clearTimeout(undo.timer); undo.list.forEach(x => API.clearProfile(x.t.id)); undo = null; } // finish the previous delete first
+  if (undo) { clearTimeout(undo.timer); undo.list.forEach(x => wipe(x.t.id)); undo = null; } // finish the previous delete first
   const list = [];
   for (const t of ts) {
     const i = S.tasks.indexOf(t); if (i < 0) continue;
@@ -575,13 +591,15 @@ function removeMany(ts) {
   }
   if (!list.length) return;
   save(); draw(); admit();
-  undo = { list, timer: setTimeout(() => { list.forEach(x => API.clearProfile(x.t.id)); undo = null; $('toast').classList.remove('on'); }, 8000) };
+  list.forEach(x => wipeLater(x.t.id));
+  undo = { list, timer: setTimeout(() => { list.forEach(x => wipe(x.t.id)); undo = null; $('toast').classList.remove('on'); }, 8000) };
   $('toastText').textContent = list.length === 1 ? `Deleted ${list[0].t.name}` : `Deleted ${list.length} tasks`; $('toast').classList.add('on');
 }
 $('toastBtn').onclick = () => {
   if (!undo) return; clearTimeout(undo.timer);
   const { list, made } = undo; undo = null; $('toast').classList.remove('on');
   for (const n of made || []) purge(n); // Undo of a Replace: the replacement goes away completely
+  for (const { t } of list) wipeCancel(t.id);
   for (const { t, i } of [...list].reverse()) { S.tasks.splice(Math.min(i, S.tasks.length), 0, t); build(t); log(t, 'task restored'); }
   save(); draw();
 };
@@ -590,7 +608,7 @@ $('toastBtn').onclick = () => {
 function purge(t) {
   const i = S.tasks.indexOf(t); if (i < 0) return;
   clearInterval(timers[t.id]); clearTimeout(startTimers[t.id]); closeBrowser(t); rt[t.id].el.remove(); delete rt[t.id];
-  S.tasks.splice(i, 1); if (S.openId === t.id) S.openId = null; SEL.delete(t.id); API.clearProfile(t.id); log(t, 'replacement removed');
+  S.tasks.splice(i, 1); if (S.openId === t.id) S.openId = null; SEL.delete(t.id); wipe(t.id); log(t, 'replacement removed');
 }
 // Replace: the old task is stopped and deleted (browser closed, timers, retries and queue entries cleared, profile wiped
 // when the Undo window closes) and the new one takes its place in the list with its settings. Undo brings the old one back.
@@ -1781,7 +1799,7 @@ $('editForm').onsubmit = e => {
 $('e-hist').onclick = () => { const t = editT; $('editDlg').close(); if (t) openHist(t); };
 
 // ---------- per-task details and history ----------
-function openHist(t) { histId = t.id; drawHist(); if (!$('histDlg').open) $('histDlg').showModal(); }
+function openHist(t) { histId = t.id; drawHist(); if (!$('histDlg').open) $('histDlg').showModal(); pollNet().then(() => { if (histId === t.id) drawHist(); }); }
 function drawHist() {
   const t = S.tasks.find(x => x.id === histId); if (!t) return;
   const r = rt[t.id] || {}, p = t.last, s = r.st || {}, [k, l] = label(t), [sk, sl] = stockTxt(t), now = Date.now();
@@ -1825,6 +1843,10 @@ function drawHist() {
     <dt>Browser</dt><dd>${r.mem != null ? r.mem + ' MB, CPU ' + r.cpu + '%' : 'measured by app 3.0'} · ${st.crashes || 0} crash${st.crashes === 1 ? '' : 'es'}</dd>
     <dt>Load time</dt><dd>${st.timed ? `${(st.ms / st.timed / 1000).toFixed(2)}s average, ${(st.last / 1000).toFixed(2)}s last` : '—'}</dd>
     <dt>Retries</dt><dd>${r.fails || 0} in a row${r.retryAt > now ? ', next ' + when(r.retryAt) : ''}</dd>
+    <dt>Connection</dt><dd>${esc(netTxt(t.id))}</dd>
+    <dt>Last page request</dt><dd>${NETS[t.id]?.main ? `HTTP ${NETS[t.id].main.code}${NETS[t.id].main.ms != null ? ', ' + NETS[t.id].main.ms + ' ms' : ''}${NETS[t.id].main.ip ? ', server ' + esc(NETS[t.id].main.ip) : ''}${NETS[t.id].main.cached ? ', from cache' : ''} · ${time(NETS[t.id].main.at)}` : '—'}${NETS[t.id]?.lastError ? ` · last error ${esc(NETS[t.id].lastError.error.replace(/^net::/, ''))} on ${esc(NETS[t.id].lastError.host)} ${time(NETS[t.id].lastError.at)}` : ''}</dd>
+    <dt>Device permissions</dt><dd>${API.netStats ? 'refused: ' + esc(deniedTxt(t.id)) : 'app 3.1 refuses them'}</dd>
+    <dt>Browser environment</dt><dd id="histEnv">${r.env ? envHtml(r.env) : r.wv ? '<button type="button" id="h-env">Check what this browser presents</button>' : 'Open the task to check'}</dd>
     <dt>Loading slot</dt><dd>${inflight.has(t.id) ? 'loading' : Q.some(x => x.t === t) ? 'queued' : 'idle'}</dd>
     <dt>Saved failures</dt><dd>${Object.entries(tc).map(([c, n]) => esc(c) + ' ' + n).join(' · ') || 'none'}</dd></dl>
     <div class="addrow"><button type="button" id="h-shot">Take screenshot</button>${t.variant && r.wv ? `<button type="button" id="h-var">Select ${esc(t.variant)} on the page</button>` : ''}</div>
@@ -1832,6 +1854,12 @@ function drawHist() {
     ${SHOTS.some(x => x.id === t.id) ? `<div class="shots">${SHOTS.filter(x => x.id === t.id).map(shotHtml).join('')}</div>` : ''}`;
 }
 $('histDlg').addEventListener('close', () => { histId = null; });
+function envHtml(e) {
+  const iss = envIssues(e);
+  return `${esc(e.ua)}<br>${esc(e.platform)} · hints ${esc(e.uaPlatform || '—')}${e.brands ? ' (' + esc(e.brands) + ')' : ''} · ${esc(e.langs)} · ${esc(e.tz)} · screen ${esc(e.screen)} @${esc(e.dpr)}x · ${esc(e.cores)} cores${e.mem ? ' · ' + esc(e.mem) + ' GB' : ''}${e.gpu ? ' · ' + esc(e.gpu) : ''} · automation flag ${e.webdriver ? 'ON' : 'off'} · storage on ${esc(e.origin)}: ${e.ls} local, ${e.ss} session keys` +
+    (iss.length ? `<br>${iss.map(x => `<span class="pill warn">Check</span> ${esc(x)}`).join('<br>')}` : '<br><span class="pill ok">Consistent</span> Read only: the app doesn\'t change these.');
+}
+document.addEventListener('click', async e => { if (e.target.id !== 'h-env') return; const t = S.tasks.find(x => x.id === histId); if (!t) return; e.target.disabled = true; await envOf(t); drawHist(); });
 const IVK = { captcha: 'Robot check', blocked: 'Blocked', auth: 'Sign-in', gate: 'Age check', crash: 'Crashes' };
 const compat = t => { const x = MSR.retailerFor(t.url, t.hint), o = S.opts.rset[x.id] || {}, h = RH[x.id]; return x.id === 'generic' ? 'Generic reader (works on most product pages with structured data)' : `${x.name} integration${o.off ? ' (switched off: generic reader)' : ''}${h?.last === 'fallback' ? ', layout changed: generic reader standing in' : h?.last === 'ok' ? ', working' : ''}${x.sessions ? ` · site restriction: ${x.name} allows about ${x.sessions} sessions per shopper (${runningOn(t.url)} running now; the app warns above that)` : ''} · checks at least every ${every(minEveryOf(t))}`; };
 // Checkout progress from the page stage. The last step is always yours.
@@ -2165,6 +2193,91 @@ if (capToGrid) capToGrid.onclick = () => {
   draw(); place();
 };
 for (const [id, k] of [['optEvery', 'every'], ['optZoom', 'zoom']]) { $(id).value = String(S.opts[k]); $(id).onchange = () => { S.opts[k] = +$(id).value; save(); }; }
+// ---------- isolation, browser environment and connection diagnostics (read-only) ----------
+// These report what each task's browser actually presents and how its profile is kept apart. Nothing here changes or
+// varies an identifier: every task is the same browser on the same computer, and the checks flag anything that isn't.
+let NETS = {};
+async function pollNet() { if (API.netStats) NETS = (await API.netStats().catch(() => null)) || NETS; }
+function envProbe() { // runs inside a task page and only reads
+  const d = navigator.userAgentData, tryN = f => { try { return f(); } catch (e) { return -1; } };
+  let gpu = ''; try { const g = document.createElement('canvas').getContext('webgl'), x = g && g.getExtension('WEBGL_debug_renderer_info'); gpu = x ? String(g.getParameter(x.UNMASKED_RENDERER_WEBGL)) : ''; } catch (e) {}
+  return { ua: navigator.userAgent, platform: navigator.platform, uaPlatform: d ? d.platform : '', brands: d ? d.brands.map(b => b.brand + ' ' + b.version).join(', ') : '', mobile: !!(d && d.mobile),
+    langs: (navigator.languages || [navigator.language]).join(', '), tz: Intl.DateTimeFormat().resolvedOptions().timeZone, screen: screen.width + '×' + screen.height, dpr: devicePixelRatio,
+    cores: navigator.hardwareConcurrency, mem: navigator.deviceMemory || null, webdriver: !!navigator.webdriver, cookies: navigator.cookieEnabled, gpu,
+    origin: location.origin, ls: tryN(() => localStorage.length), ss: tryN(() => sessionStorage.length) };
+}
+async function envOf(t) { const r = rt[t.id]; if (!r?.wv) return null; try { r.env = await r.wv.executeJavaScript(`(${envProbe.toString()})()`); r.env.at = Date.now(); } catch (e) { return null; } return r.env; }
+const osOfUA = ua => /Windows/.test(ua) ? 'Windows' : /Mac OS X|Macintosh/.test(ua) ? 'macOS' : /Android/.test(ua) ? 'Android' : /CrOS/.test(ua) ? 'Chrome OS' : /Linux|X11/.test(ua) ? 'Linux' : '';
+const osOfPlatform = p => /^Win/.test(p) ? 'Windows' : /^Mac/.test(p) ? 'macOS' : /Linux|X11/.test(p) ? 'Linux' : '';
+// Problems inside one browser's own report (each would come from a bug or a changed setting, not from the site)
+function envIssues(e) {
+  const out = [], os = osOfUA(e.ua);
+  if (/Electron|multi-site-monitor/i.test(e.ua)) out.push('The user agent names the app (Electron), unlike a normal Chrome. Reload the task; if it stays, report it.');
+  if (os && osOfPlatform(e.platform) && os !== osOfPlatform(e.platform)) out.push(`The user agent says ${os} but navigator.platform says ${e.platform}.`);
+  if (os && e.uaPlatform && e.uaPlatform !== os) out.push(`The user agent says ${os} but the client hints say ${e.uaPlatform}.`);
+  const major = (e.ua.match(/Chrome\/(\d+)/) || [])[1];
+  if (major && e.brands && !new RegExp('(Chrome|Chromium) ' + major + '\\b').test(e.brands)) out.push(`The user agent says Chrome ${major} but the client hints list ${e.brands}.`);
+  if (e.webdriver) out.push('navigator.webdriver is on, which marks the browser as automated. The app never sets it; report this.');
+  if (!e.cookies) out.push('Cookies are switched off in this task.');
+  if (e.ls < 0 || e.ss < 0) out.push('This page can\'t use local or session storage.');
+  return out;
+}
+const ENV_KEYS = { ua: 'user agent', platform: 'platform', uaPlatform: 'client-hint platform', brands: 'client-hint brands', langs: 'languages', tz: 'time zone', screen: 'screen size', cores: 'CPU cores', gpu: 'graphics' };
+// Differences between tasks. All tasks run the same browser on this computer, so any difference is flagged.
+function envDiffs(list) {
+  const out = [];
+  for (const [k, name] of Object.entries(ENV_KEYS)) {
+    const by = new Map(); for (const { t, e } of list) { const v = String(e[k] ?? ''); if (!by.has(v)) by.set(v, []); by.get(v).push(t.name); }
+    if (by.size > 1) { const [[common]] = [...by.entries()].sort((a, b) => b[1].length - a[1].length); out.push(`Not the same ${name} in every task: ` + [...by.entries()].filter(([v]) => v !== common).map(([v, n]) => `${n.join(', ')} show "${v || 'nothing'}"`).join('; ') + ` (the others "${common || 'nothing'}"). Reload those tasks; if it stays, report it.`); }
+  }
+  return out;
+}
+function netTxt(id) {
+  const n = NETS[id]; if (!n) return API.netStats ? 'no requests yet' : 'measured by app 3.1';
+  const errs = Object.entries(n.errors || {}).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, v]) => k.replace(/^net::/, '') + ' ' + v).join(', ');
+  return `${n.requests} requests · ${n.failed} failed${errs ? ` (${errs})` : ''} · ${n.client} 4xx · ${n.server} 5xx · ${n.limited} rate-limited · ${n.cached} from cache${n.timed ? ` · ${Math.round(n.ms / n.timed)} ms average` : ''}`;
+}
+const deniedTxt = id => { const d = NETS[id]?.denied || {}; const k = Object.keys(d); return k.length ? k.map(p => `${p} ×${d[p]}`).join(', ') : 'none asked'; };
+// The isolation check (Profiles page). Read-only: it looks at the profiles and pages; it changes nothing.
+async function isolationCheck() {
+  await pollNet();
+  const res = [], ok = (s, d) => res.push({ k: 'ok', s, d }), warn = (s, d) => res.push({ k: 'warn', s, d }), bad = (s, d) => res.push({ k: 'bad', s, d });
+  const open = S.tasks.filter(t => rt[t.id]?.wv);
+  const wrong = open.filter(t => rt[t.id].wv.getAttribute('partition') !== 'persist:task-' + t.id);
+  wrong.length ? bad('Task browsers in the wrong profile', wrong.map(t => t.name).join(', ')) : ok('Every open task browser uses its own profile', `${open.length} open, each in persist:task-<its id>`);
+  const wcs = open.map(t => { try { return rt[t.id].wv.getWebContentsId(); } catch (e) { return null; } }).filter(x => x != null);
+  new Set(wcs).size === wcs.length ? ok('No two tasks share a page', `${wcs.length} separate pages`) : bad('Two tasks share one page', 'Reload the app');
+  if (API.isolationReport) {
+    const rep = await API.isolationReport(S.tasks.map(t => t.id)).catch(() => null);
+    if (rep) {
+      const paths = rep.tasks.map(x => x.path), dup = paths.filter((p, i) => p && paths.indexOf(p) !== i);
+      const own = rep.tasks.filter(x => !x.persistent || !x.path.replace(/\\/g, '/').endsWith('/task-' + x.id));
+      dup.length || own.length ? bad('Profiles on disk are not separate', [...dup, ...own.map(x => x.id)].join(', ')) : ok('Each task has its own storage folder on disk', `${rep.tasks.length} profiles: cookies, local storage, IndexedDB, cache and service workers are kept per folder`);
+      const name = id => S.tasks.find(t => t.id === id)?.name || id;
+      if (rep.shared.length) {
+        const pairs = {}; for (const c of rep.shared) { const key = c.ids.map(name).sort().join(' + '); (pairs[key] = pairs[key] || new Set()).add(c.domain); }
+        warn('Same cookies in more than one task', Object.entries(pairs).map(([k, d]) => `${k}: ${[...d].slice(0, 4).join(', ')}`).join(' · ') + '. Usually one cookie file imported into several tasks: the site sees those tasks as one signed-in session. Sign each task in on its own, or clear the extra ones, if you want them separate.');
+      } else ok('No cookie is shared between tasks', 'Compared by a one-way hash; cookie values are never shown');
+    }
+  } else warn('Profile folders and shared cookies not checked', 'Needs app 3.1 (download the new app)');
+  if (API.profileOrphans) { const n = await finishWipes(); ok(n ? `Cleared ${n} leftover profile${n === 1 ? '' : 's'} from deleted tasks` : 'No leftover profiles from deleted tasks', 'A deleted task\'s profile is wiped after its Undo window, even if the app closed first'); }
+  const envs = []; for (const t of open) { const e = await envOf(t); if (e) envs.push({ t, e }); }
+  const inner = envs.flatMap(({ t, e }) => envIssues(e).map(x => t.name + ': ' + x));
+  inner.length ? inner.forEach(x => warn('Browser report inconsistent', x)) : envs.length && ok('Each browser\'s report is consistent', 'User agent, platform and client hints agree; automation flag off');
+  const diffs = envDiffs(envs);
+  diffs.length ? diffs.forEach(x => warn('Tasks differ', x)) : envs.length > 1 && ok('All tasks present the same browser', `${envs.length} compared: ${osOfUA(envs[0].e.ua)}, ${envs[0].e.langs}, ${envs[0].e.tz}, ${envs[0].e.screen}. Expected: the app doesn't change identifiers per task`);
+  if (API.netStats) { const den = S.tasks.filter(t => Object.keys(NETS[t.id]?.denied || {}).length); den.length ? ok('Device permissions refused', den.map(t => `${t.name}: ${deniedTxt(t.id)}`).join(' · ')) : ok('No task asked for device permissions', 'Camera, microphone, location, notifications and USB are refused for every task'); }
+  return res;
+}
+async function runIso() {
+  $('isoOut').innerHTML = '<li class="empty">Checking…</li>';
+  const res = await isolationCheck().catch(e => [{ k: 'bad', s: 'Check failed', d: String(e.message || e) }]);
+  $('isoOut').innerHTML = res.map(x => `<li><span class="pill ${x.k}">${x.k === 'ok' ? 'OK' : x.k === 'warn' ? 'Check' : 'Problem'}</span><span><b>${esc(x.s)}</b>${x.d ? ' · ' + esc(x.d) : ''}</span></li>`).join('');
+  log(null, `Isolation check: ${res.filter(x => x.k === 'ok').length} OK, ${res.filter(x => x.k !== 'ok').length} to look at`);
+}
+$('isoRun').onclick = runIso;
+window.msmIso = isolationCheck; // for tests
+
 // ---------- measurements (shell 3.0: memory and CPU per task browser) ----------
 let MX = null; const UIMEM = [];
 async function pollMetrics() {
@@ -2180,7 +2293,7 @@ setInterval(() => {
   for (const t of S.tasks) { const r = rt[t.id]; if (r?.st.captcha && Date.now() - (r.capSeen || 0) > 8000) setSt(t, { captcha: '' }); }
   checkTimeouts(); checkSchedules(); admit();
   for (const t of S.tasks) { const r = rt[t.id]; if (!r?.stats || t.paused) continue; r.stats.alive = (r.stats.alive || 0) + 1; if (r.wv && !r.hold && !r.st.err && !r.retryAt && r.st.state !== 'waiting') r.stats.up = (r.stats.up || 0) + 1; } // uptime, in seconds
-  if (tick % 5 === 0) { recheckHolds(); pollMetrics(); }
+  if (tick % 5 === 0) { recheckHolds(); pollMetrics(); pollNet(); }
   if (tick % 15 === 0 && API.proxyGet && PX) API.proxyGet().then(p => { PX = p; drawProxy(); }).catch(() => {});
   if (document.hasFocus() && document.activeElement?.tagName === 'WEBVIEW') lastAct = Date.now(); // typing or clicking inside a task
   if (S.opts.pin && +S.opts.lockAfter && !locked && Date.now() - lastAct > S.opts.lockAfter * 60000) lockApp();
@@ -2190,6 +2303,7 @@ setInterval(() => {
 }, 1000);
 
 S.tasks.forEach(build);
+setTimeout(() => finishWipes().catch(() => {}), 3000); // finish deletes the app closed before
 if (S.opts.pin) lockApp(); else await loadSecure();
 draw();
 
