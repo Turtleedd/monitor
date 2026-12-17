@@ -38,10 +38,7 @@ function build(p){
   <select class="zoom" title="Zoom" aria-label="Zoom">
    <option value="1">100%</option><option value="0.9">90%</option><option value="0.75">75%</option><option value="0.6">60%</option><option value="0.5">50%</option>
   </select>
-  <a data-a="out" title="Open in a new tab" target="_blank" rel="noopener">${ic('out')}</a>
-  <button data-a="min" title="Minimize (keeps running)">${ic('min')}</button>
-  <button data-a="max" title="Enlarge this pane">${ic('max')}</button>
-  <button data-a="close" title="Close this pane">${ic('x')}</button>
+  <span class="tools"><a data-a="out" title="Open in a new tab" target="_blank" rel="noopener">${ic('out')}</a><button data-a="min" title="Minimize (keeps running)">${ic('min')}</button><button data-a="max" title="Enlarge this pane">${ic('max')}</button><button data-a="close" title="Close this pane">${ic('x')}</button></span>
  </div>
  <div class="stage"></div>
  <div class="hint"><span class="stamp"></span><span>Pane blank? <a data-a="out2" target="_blank" rel="noopener">Open it in its own tab</a></span></div>`;
