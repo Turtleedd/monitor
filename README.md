@@ -1,6 +1,6 @@
 # Multi-site monitor
 
-Watch up to 16 websites side by side, each in its own browser-like pane.
+Watch up to 16 websites side by side, each in its own browser-like pane. Minimize panes to keep them running out of the way, and use the status sidebar to see what each one is doing.
 
 **Open it:** https://turtleedd.github.io/monitor/
 
@@ -12,6 +12,8 @@ Many sites (Google, Minecraft, banks, social sites) refuse to be shown inside an
 2. In Chrome, open `chrome://extensions` and turn on **Developer mode** (top right).
 3. Click **Load unpacked** and pick the unzipped folder.
 4. Reload the monitor. The header badge turns green: **Unblocker on**.
+
+With the unblocker, the sidebar also shows each page's title and alerts you when a pane shows a CAPTCHA, an "are you a robot" check, or a sign-in page. Press **Turn on alerts** for a sound and a desktop notification.
 
 You can also click the extension's toolbar icon to open a copy of the monitor that lives inside the extension.
 

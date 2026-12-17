@@ -31,7 +31,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{ou
 #tabs button[aria-selected=true] .dot{outline:2px solid #fff}
 main{flex:1;display:grid;gap:8px;padding:8px;min-height:0}
 main.cols{grid-auto-flow:column;grid-auto-columns:minmax(340px,1fr);grid-template-rows:minmax(0,1fr);overflow-x:auto}
-main.focus .pane:first-child{grid-column:span 2;grid-row:span 2}
+main.focus .pane.lead{grid-column:span 2;grid-row:span 2}
 main.max .pane{display:none}main.max .pane.big{display:flex;grid-column:1/-1!important;grid-row:1/-1}
 .pane{container-type:inline-size;display:flex;flex-direction:column;background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}
 .bar{display:flex;gap:4px;align-items:center;padding:5px;border-bottom:1px solid var(--line);flex-wrap:wrap}
@@ -60,14 +60,38 @@ iframe{position:absolute;inset:0;width:100%;height:100%;border:0;transform-origi
 .hint a{color:inherit}
 @container (max-width:600px){.bar .name{flex:1 1 50px;width:auto}form{order:9;flex:1 1 0}.bar select{order:10;width:68px}.br{display:block;order:8;flex-basis:100%;height:0}}
 @container (max-width:380px){.bar [data-a=max]{display:none}}
+#wrap{flex:1;display:flex;min-height:0}
+#wrap main{flex:1;min-width:0}
+#side{width:290px;flex:none;border-left:1px solid var(--line);background:var(--card);overflow:auto;padding:12px;display:flex;flex-direction:column;gap:10px}
+body.noside #side{display:none}
+.sh{display:flex;align-items:center;justify-content:space-between}
+.sh h2{font:600 18px/1.1 "Space Grotesk",sans-serif;margin:0}
+.sh button{min-height:36px;min-width:36px;font-size:20px;border:0;background:none}
+#alertBtn[aria-pressed=true]{background:var(--blue);color:#fff;border-color:var(--blue)}
+#list{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.item{border:1px solid var(--line);border-radius:10px;padding:8px 10px;display:grid;gap:3px}
+.item.alert{border-color:#e8452c;background:light-dark(#fdecea,#2a1210)}
+.it{display:flex;align-items:center;gap:4px;flex-wrap:wrap}.it b{font:600 14px "Space Grotesk",sans-serif;margin-right:auto}
+.st{font-size:13px;font-weight:600;color:var(--mute)}.st.ok{color:light-dark(#0b7a5a,#4fd1a5)}.st.warn{color:var(--warn)}.st.bad{color:#e8452c}
+.ttl{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.meta{font-size:13px;color:var(--mute)}
+.acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}.acts button{min-height:32px;font-size:13px;padding:0 8px}
+#sideNote{font-size:13px;color:var(--mute);margin:0}
+#needCount:not(:empty){background:#e8452c;color:#fff;border-radius:999px;padding:1px 7px;font-size:12px;margin-left:4px}
+.pane.min{display:none!important}
+.pane.alert{outline:3px solid #e8452c;outline-offset:-3px}
+#allMin{position:absolute;inset:50% auto auto 50%;transform:translate(-50%,-50%);display:grid;gap:10px;text-align:center;color:var(--mute)}
+#allMin[hidden]{display:none}
 #undo{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#0b0f1a;color:#fff;border-radius:10px;padding:8px 8px 8px 16px;display:none;align-items:center;gap:12px;box-shadow:0 6px 24px #0005;z-index:9}
 #undo.on{display:flex}
 #undo button{background:#fff;color:#0b0f1a;border:0;font-weight:600}
 @media(max-width:800px){
- #tabs{display:flex}.seg,#count,#helper{display:none}#allForm{flex-basis:100%;order:9}
+ #tabs{display:flex}.seg,#count,#helper,#reloadAll{display:none}#allForm{flex-basis:100%;order:9}
  main,main.cols,main.focus{display:block;padding:0;overflow:visible}
  .pane{display:none;height:100%;border-radius:0;border:0}.pane.on{display:flex}
- .bar [data-a=max]{display:none}
+ .bar [data-a=max],.bar [data-a=min]{display:none}
+ .pane.min.on{display:flex!important}
+ #side{position:fixed;inset:0 0 0 auto;width:min(340px,90vw);z-index:8;box-shadow:-8px 0 24px #0004}
  h1{font-size:18px}
 }
 </style>
@@ -83,11 +107,21 @@ iframe{position:absolute;inset:0;width:100%;height:100%;border:0;transform-origi
   <button id="l-focus" data-l="focus">Focus</button>
  </div>
  <form id="allForm" title="Load one site in every pane"><input id="allUrl" class="url" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="Open a site in every pane" aria-label="Open a site in every pane"><button>Open in all</button></form>
+ <button id="sideBtn" aria-pressed="true" title="Show or hide the status sidebar">Sidebar <span id="needCount"></span></button>
  <button id="reloadAll" title="Reload every pane">Reload all</button>
  <button id="add" title="Add a pane">+ Add pane</button>
 </header>
 <nav id="tabs" role="tablist" aria-label="Panes"></nav>
+<div id="wrap">
 <main id="main" class="grid"></main>
+<aside id="side" aria-label="Pane status">
+ <div class="sh"><h2>Pane status</h2><button id="sideClose" title="Hide sidebar" aria-label="Hide sidebar">×</button></div>
+ <button id="alertBtn" aria-pressed="false">Turn on alerts</button>
+ <ul id="list"></ul>
+ <p id="sideNote"></p>
+</aside>
+</div>
+<div id="allMin" hidden><span>All panes are minimized. They're still running.</span><button>Show all panes</button></div>
 <div id="undo" role="status"><span id="undoText"></span><button id="undoBtn">Undo</button></div>
 <script src="app.js"></script>
 </body>
