@@ -1,5 +1,13 @@
 (async () => {
 const KEY = 'msm-app-v1', MAX = 16;
+// Strict sites that flag many concurrent sessions. Hard cap enforced on create + drop-alert.
+const STRICT_SITES = ['pokemoncenter.com'];
+let STRICT_CAP = 1; // set from Drop alerts > Tasks per site (1 or 2); never more than 2
+// Gentler crawl defaults to reduce "unusual activity" flags.
+const CRAWL_MAX = 12;
+const CRAWL_GAP = 4000; // fixed pause between pages
+const RETRY_AFTER = 180000; // 3 min
+const BLOCK_COOLDOWN = 300000; // 5 min pause after a blocked page
 const COLORS = ['#2bd4b4','#ff6b5b','#5aa9ff','#f4b740','#c084fc','#34d399','#f472b6','#60a5fa','#fb923c','#a3e635','#22d3ee','#e879f9','#facc15','#f87171','#4ade80','#94a3b8'];
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
@@ -150,7 +158,23 @@ function load(t, force) {
   if (force) { setSt(t, { state: 'loading', captcha: '', err: '' }); try { r.wv.loadURL(t.url); } catch (e) { r.wv.src = t.url; } }
 }
 const timers = {};
-function arm(t) { clearInterval(timers[t.id]); if (+t.every) timers[t.id] = setInterval(() => { const w = rt[t.id]?.wv, s = rt[t.id]?.st || {}; if (s.stage === 'queue' || (t.mode === 'assist' && (t.paused || s.need || s.captcha || /^(searching|crawling|opening)$/.test(rt[t.id]?.kw || '')))) return; if (w) try { w.reload(); } catch (e) {} }, t.every * 1000); }
+function arm(t) {
+  clearInterval(timers[t.id]);
+  if (!+t.every) return;
+  const interval = t.every * 1000;
+  timers[t.id] = setInterval(() => {
+    const w = rt[t.id]?.wv, s = rt[t.id]?.st || {}, r = rt[t.id];
+    if (!w) return;
+    // Never refresh while holding a queue place, blocked, or on a page that already needs attention.
+    if (s.stage === 'queue' || s.stage === 'blocked') return;
+    if (t.mode === 'assist' && (t.paused || s.need || s.captcha || /^(searching|crawling|opening)$/.test(r?.kw || ''))) return;
+    // Don't reload cart / checkout pages (it can wipe what you've typed). Product pages still refresh so stock watching works.
+    if (['cart', 'checkout', 'filling', 'confirmed'].includes(s.stage)) return;
+    // Respect a recent block cool-down.
+    if (r?.blockUntil && Date.now() < r.blockUntil) return;
+    try { w.reload(); } catch (e) {}
+  }, Math.max(15000, interval));
+}
 // How big the page is drawn. Full view uses the task's own zoom (100% by default).
 // The small preview and grid tiles default to "Fit": the page keeps its normal desktop layout and is shrunk to fit the box.
 const scaleFor = (t, el) => {
@@ -189,10 +213,19 @@ function openTask(id) {
 // ---------- add / remove ----------
 function add(name, url, ev, group, mode) {
   if (S.tasks.length >= MAX) return;
+  const u = norm(url || '');
+  const site = host(u).replace(/^www\./, '');
+  if (site && STRICT_SITES.some(s => site.endsWith(s))) {
+    const n = siteCount(site);
+    if (n >= STRICT_CAP) {
+      log(null, `${site}: already has ${n} task${n === 1 ? '' : 's'} (limit ${STRICT_CAP}). Close one before opening another.`, true);
+      return;
+    }
+  }
   const used = S.tasks.map(t => t.c);
-  const t = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: name || 'Task ' + (S.tasks.length + 1), url: norm(url || ''), every: +(ev ?? S.opts.every) || 0, zoom: +S.opts.zoom || 1, c: Math.max(0, COLORS.findIndex((_, k) => !used.includes(k))), group: (group || '').trim() || 'Main' };
+  const t = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: name || 'Task ' + (S.tasks.length + 1), url: u, every: +(ev ?? S.opts.every) || 0, zoom: +S.opts.zoom || 1, c: Math.max(0, COLORS.findIndex((_, k) => !used.includes(k))), group: (group || '').trim() || 'Main' };
   if (mode === 'assist') { t.mode = 'assist'; t.as = { cookies: true, fillPay: true, fillLogin: true, watch: '', text: '', region: S.opts.region || '', start: '' }; }
-  S.tasks.push(t); save(); build(t); log(t, 'task added');
+  S.tasks.push(t); save(); build(t); log(t, 'task added' + (site && STRICT_SITES.some(s => site.endsWith(s)) ? ` (${siteCount(site)}/${STRICT_CAP} on ${site})` : ''));
   return t;
 }
 let undo;
@@ -220,6 +253,21 @@ function paint() {
   $('sRun').textContent = run.length; $('sNeed').textContent = need.length; $('sErr').textContent = errs.length; $('sProf').textContent = T.length;
   $('capBadge').textContent = need.length || '';
   document.title = need.length ? `(${need.length}) Needs you - Multi-site Monitor` : 'Multi-site Monitor';
+  // Strict-site occupancy note on Dashboard
+  const sn = $('strictNote');
+  if (sn) {
+    const bits = STRICT_SITES.map(s => {
+      const n = siteCount(s);
+      return n ? `${s}: ${n}/${STRICT_CAP}` : null;
+    }).filter(Boolean);
+    sn.textContent = bits.length
+      ? 'Strict sites (keep low to reduce blocks): ' + bits.join(' · ')
+      : 'Strict sites (pokemoncenter.com etc.): no tasks open yet. Limit is ' + STRICT_CAP + ' concurrent per site.';
+    sn.style.color = bits.some(b => {
+      const m = b.match(/(\d+)\/(\d+)/);
+      return m && +m[1] >= +m[2];
+    }) ? 'var(--bad, #ff6b5b)' : '';
+  }
   const row = (t, full) => {
     const [k, l] = label(t), s = st(t);
     return `<tr class="row ${s.captcha || s.err || s.need ? 'alert' : ''}" data-id="${esc(t.id)}" tabindex="0" title="Click to open">
@@ -248,9 +296,15 @@ function paint() {
   const gg = $('gridGroup'), keep = gg.value;
   gg.innerHTML = '<option value="">All groups</option>' + G.map(g => `<option value="${esc(g)}">${esc(g)}</option>`).join('');
   gg.value = G.includes(keep) ? keep : '';
-  for (const t of T) rt[t.id]?.el.classList.toggle('out', !!gg.value && t.group !== gg.value);
+  const needsOnly = !!$('gridNeedsOnly')?.checked;
+  for (const t of T) {
+    const s = st(t);
+    const outByGroup = !!gg.value && t.group !== gg.value;
+    const outByNeed = needsOnly && !(s.captcha || s.need);
+    rt[t.id]?.el.classList.toggle('out', outByGroup || outByNeed);
+  }
   $('log').innerHTML = LOG.length ? LOG.map(l => `<li><time>${time(l.at)}</time><span class="${l.bad ? 'bad' : ''}">${esc(l.text)}</span></li>`).join('') : '<li class="empty">Activity shows up here as tasks load.</li>';
-  $('capList').innerHTML = need.length ? need.map(t => `<div class="capitem"><span class="dot" style="background:${COLORS[t.c]}"></span><b>${esc(t.name)}</b><span>${esc(st(t).need || st(t).captcha)} on ${esc(host(st(t).live || t.url))}</span><button class="primary" data-id="${esc(t.id)}">${st(t).need ? 'Open' : 'Solve'}</button></div>`).join('') : '<p class="empty">Nothing needs you right now. CAPTCHAs, robot checks, and Assisted task alerts (in stock, through the queue, page changed, checkout ready) show up here.</p>';
+  $('capList').innerHTML = need.length ? need.map(t => `<div class="capitem"><span class="dot" style="background:${COLORS[t.c]}"></span><b>${esc(t.name)}</b><span>${esc(st(t).need || st(t).captcha)} on ${esc(host(st(t).live || t.url))}</span><span class="acts"><button class="primary" data-id="${esc(t.id)}">${st(t).need ? 'Open' : 'Solve'}</button><button data-g="grid" data-group="${esc(t.group)}" title="Show this group in Grid">Grid</button></span></div>`).join('') : '<p class="empty">Nothing needs you right now. CAPTCHAs, robot checks, and Assisted task alerts (in stock, through the queue, page changed, checkout ready) show up here.</p>';
   $('profRows').innerHTML = T.length ? T.map(t => `<tr data-id="${esc(t.id)}"><td><span class="dot" style="background:${COLORS[t.c]}"></span></td><td><b>${esc(t.name)}</b><div class="sub">Own cookies, logins and storage</div></td><td>${esc(host(st(t).live || t.url) || '—')}</td><td class="sub">${st(t).signin ? 'Showing a sign-in page' : rt[t.id]?.cookies == null ? '…' : rt[t.id].cookies ? rt[t.id].cookies + ' cookies saved' : 'No cookies yet'}</td><td><span class="acts"><button data-r="open">Open</button><button class="x" data-r="wipe">Clear profile</button></span></td></tr>`).join('') : none;
   $('newTask').disabled = T.length >= MAX;
   for (const t of T) { const sel = rt[t.id]?.el.querySelector('.wsel'); if (sel && document.activeElement !== sel) sel.innerHTML = walletOpts(t.wallet); }
@@ -278,16 +332,33 @@ async function classify(t) {
     const lf = [...document.querySelectorAll('input')].filter(v).some(i => /username|email/.test(i.autocomplete || '') || /user|login|email/.test((i.name||'') + ' ' + (i.id||'')));
     return { login: lf && /log-?in|sign-?in|signin|account|auth/.test(location.href.toLowerCase()), title: document.title, text: (document.body ? document.body.innerText : '').slice(0, 4000).toLowerCase(), addr: /address|postal|zip|shipping/.test(f), card: /cc-|card|cvv|cvc/.test(f) }; })()`); } catch (e) {}
   const u = (r.st.live || t.url || '').toLowerCase(), ti = (info.title || '').toLowerCase(), tx = info.text || '';
+  const head = (ti + ' ' + tx.slice(0, 900)).toLowerCase();
   let st = '';
-  if ([401, 403, 429].includes(r.code) || /access denied|you have been blocked|request blocked|forbidden|not allowed to access/.test(ti + ' ' + tx.slice(0, 600))) st = 'blocked';
-  else if (/queue-it|waiting ?room|\/queue/.test(u) || /you are (now )?in (the )?(line|queue)|waiting room/.test(ti + ' ' + tx.slice(0, 800))) st = 'queue';
+  // Broader block / challenge detection (Cloudflare, Imperva, rate-limit, unusual activity, etc.)
+  if ([401, 403, 429, 503].includes(r.code) ||
+      /access denied|you have been blocked|request blocked|forbidden|not allowed to access|unusual activity|suspicious activity|verify you are human|are you a human|attention required|just a moment|checking your browser|enable javascript and cookies|rate limit|too many requests|temporarily unavailable|access to this page has been denied|bot detection|security check/.test(head)) {
+    st = 'blocked';
+  }
+  else if (/queue-it|waiting ?room|\/queue/.test(u) || /you are (now )?in (the )?(line|queue)|waiting room|please wait|your estimated wait/.test(head)) st = 'queue';
   else if (/thank-?you|order-?confirm|confirmation|order-?complete|receipt/.test(u) || /thank you for your (order|purchase)|order (is )?confirmed|order number/.test(ti + ' ' + tx.slice(0, 1500))) st = 'confirmed';
   else if (/checkout|\/shipping|\/payment|\/billing/.test(u)) st = info.addr || info.card ? 'filling' : 'checkout';
   else if (/\/cart|\/basket|\/bag(\/|$|\?)/.test(u)) st = 'cart';
   else if (/\/(product|products|p|dp|item|itm|ip)\/|\/sku\//.test(u)) st = 'product';
   if (!!info.login !== !!r.st.loginForm) setSt(t, { loginForm: !!info.login });
   const prev = r.st.stage || '';
-  if (st !== (r.st.stage || '')) { if (st) log(t, STAGES[st][1].toLowerCase(), st === 'blocked'); setSt(t, { stage: st }); }
+  if (st !== (r.st.stage || '')) {
+    if (st) log(t, STAGES[st][1].toLowerCase(), st === 'blocked');
+    setSt(t, { stage: st });
+    // On block: raise Needs-you and apply a cool-down so we stop hammering the site.
+    if (st === 'blocked') {
+      r.blockUntil = Date.now() + BLOCK_COOLDOWN;
+      need(t, 'Blocked / unusual activity — pause and check manually');
+      if (t.mode === 'assist') {
+        clearTimeout(r.kwT);
+        r.kw = 'waiting';
+      }
+    }
+  }
   if (t.mode === 'assist') assistAfterLoad(t, prev, st);
 }
 
@@ -722,8 +793,13 @@ async function highlightCart(t) {
   if (sz) { let got = ''; try { got = await w.executeJavaScript(`(${pointAtSize.toString()})(${JSON.stringify(sz)})`); } catch (e) {} log(t, got ? `${got} is outlined in orange` : `size ${sz} not found on this page`, !got); }
   let ok = false; try { ok = await w.executeJavaScript(`(${pointAtCart.toString()})()`); } catch (e) {} if (ok) log(t, 'Add to cart is highlighted for you');
 }
-const CRAWL_MAX = 25, CRAWL_GAP = 2500, RETRY_AFTER = 90000;
 const inQueue = t => rt[t.id]?.st.stage === 'queue';
+const isBlocked = t => rt[t.id]?.st.stage === 'blocked';
+const siteCount = site => {
+  if (!site) return 0;
+  const s = site.replace(/^www\./, '');
+  return S.tasks.filter(t => host(rt[t.id]?.st.live || t.url).replace(/^www\./, '').endsWith(s)).length;
+};
 async function kwStep(t) {
   const r = rt[t.id], a = t.as || {}, q = findWords(a); if (!r?.wv || !q || r.kw === 'found' || t.paused) return;
   if (inQueue(t)) return; // never move a task that is holding a place in line
@@ -776,7 +852,7 @@ async function kwStep(t) {
       return;
     }
     c.n++; c.seen.add(next);
-    clearTimeout(r.kwT); r.kwT = setTimeout(() => { if (r.kw === 'crawling') go(next); }, CRAWL_GAP); // a short pause between pages so the site isn't hammered
+    clearTimeout(r.kwT); r.kwT = setTimeout(() => { if (r.kw === 'crawling') go(next); }, CRAWL_GAP); // a pause between pages so the site isn't hammered
   }
 }
 // Start / stop assisted tasks. Each task runs on its own timers, so all of them work at the same time, minimized or not.
@@ -798,6 +874,7 @@ function stopAssist(t) {
 // Opens each account's X page in its own signed-in profile, one at a time, and reads the newest posts.
 // A new post with a link and a drop/queue word sets up a task on that link. You join the queue yourself.
 const F = S.opts.feed;
+STRICT_CAP = Math.max(1, Math.min(2, +F.perSite || 1));
 let feedWv = null, feedItems = [], feedSeen = new Set(JSON.parse(localStorage.getItem('feedSeen') || '[]')), feedIdx = 0, feedTimer = null, feedPrimed = new Set();
 const feedUrl = a => /^https?:\/\//.test(a) ? a : 'https://x.com/' + a.replace(/^@/, '');
 function feedView() {
@@ -865,14 +942,24 @@ function onPost(acct, p) {
   }
   drawFeed();
 }
-// One task per site by default (max 2): stores like Pokémon Center block people who open many sessions.
+// Strict sites (e.g. Pokémon Center) are hard-capped. Prefer reusing a non-queue task over opening more sessions.
 function taskForLink(item) {
   const siteOfLink = x => (x.label.match(/[a-z0-9-]+(\.[a-z0-9-]+)+/i)?.[0] || host(x.link) || '').replace(/^www\./, '').toLowerCase();
-  const site = siteOfLink(item), cap = Math.max(1, Math.min(2, +F.perSite || 1));
-  const same = S.tasks.filter(t => site && host(rt[t.id]?.st.live || t.url).endsWith(site));
+  const site = siteOfLink(item);
+  const strict = STRICT_SITES.some(s => site.endsWith(s));
+  const cap = strict ? STRICT_CAP : Math.max(1, Math.min(2, +F.perSite || 1));
+  const same = S.tasks.filter(t => site && host(rt[t.id]?.st.live || t.url).replace(/^www\./, '').endsWith(site));
   let t;
-  if (same.length >= cap) { t = same.find(x => rt[x.id]?.st.stage !== 'queue') || null; if (!t) { log(null, `Already in the queue on ${site}; not opening another`); return ''; } t.url = item.link; save(); load(t, true); log(t, 'opened the alert link'); }
-  else { if (S.tasks.length >= MAX) { log(null, `Drop alert: no room for a new task (${MAX} max)`, true); return ''; } t = add((site || 'Drop') + ' alert', item.link, 0, 'Alerts'); log(t, 'set up from a drop alert'); }
+  if (same.length >= cap) {
+    t = same.find(x => rt[x.id]?.st.stage !== 'queue') || null;
+    if (!t) { log(null, `${site}: already at limit (${cap}) and all are in queue — not opening another`, true); return ''; }
+    t.url = item.link; save(); load(t, true); log(t, 're-used existing task for alert link');
+  } else {
+    if (S.tasks.length >= MAX) { log(null, `Drop alert: no room for a new task (${MAX} max)`, true); return ''; }
+    t = add((site || 'Drop') + ' alert', item.link, 0, 'Alerts');
+    if (!t) return '';
+    log(t, 'set up from a drop alert');
+  }
   if (t) { setSt(t, { need: 'Drop alert: ready for the queue' }); rt[t.id].el.classList.add('alert'); if (S.opts.open) openTask(t.id); return t.name; }
   return '';
 }
@@ -884,7 +971,7 @@ function drawFeed() {
   $('feedList').innerHTML = feedItems.length ? feedItems.map((i, n) => `<li class="${i.hit ? 'hit' : ''}" data-fi="${n}">
     <div class="fhead"><b>@${esc(i.acct.replace(/^https?:\/\/[^/]+\//, ''))}</b><time title="When the app saw it">${time(i.at)}</time>${i.posted ? `<span class="sub">posted ${time(Date.parse(i.posted))}</span>` : ''}${i.task ? `<span class="pill ok">Task: ${esc(i.task)}</span>` : ''}</div>
     <div class="ftext">${esc(i.text)}</div>
-    ${(i.links || []).map((l, k) => `<div class="flink"><input readonly value="${esc(clean(l))}" aria-label="Link" onclick="this.select()"><button data-fcopy="${k}">Copy</button><button class="primary" data-fsend="${k}">Send to tasks…</button></div>`).join('') || '<div class="sub">No link in this post.</div>'}
+    ${(i.links || []).map((l, k) => `<div class="flink"><input readonly value="${esc(clean(l))}" aria-label="Link" onclick="this.select()"><button data-fcopy="${k}">Copy</button><button data-fmanual="${k}" title="Create one Manual task and open it">Open as Manual</button><button class="primary" data-fsend="${k}">Send to tasks…</button></div>`).join('') || '<div class="sub">No link in this post.</div>'}
   </li>`).join('') : '<li class="empty">New posts from the accounts show up here once watching is on.</li>';
 }
 function sendToTask(item, url, taskId) {
@@ -894,14 +981,28 @@ function sendToTask(item, url, taskId) {
   item.task = t.name; openTask(t.id); drawFeed();
 }
 document.addEventListener('click', async e => {
-  const b = e.target.closest('[data-fcopy],[data-fsend]'); if (!b) return;
+  const b = e.target.closest('[data-fcopy],[data-fsend],[data-fmanual]'); if (!b) return;
   const li = b.closest('[data-fi]'), item = feedItems[+li.dataset.fi]; if (!item) return;
-  const k = +(b.dataset.fcopy ?? b.dataset.fsend), url = clean(item.links[k]);
-  if (b.dataset.fcopy != null) { try { await navigator.clipboard.writeText(url); } catch (err) { const inp = li.querySelectorAll('.flink input')[k]; inp.select(); document.execCommand('copy'); } b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy'; }, 1500); }
-  else openSend(item, url);
+  const k = +(b.dataset.fcopy ?? b.dataset.fsend ?? b.dataset.fmanual), url = clean(item.links[k]);
+  if (b.dataset.fcopy != null) {
+    try { await navigator.clipboard.writeText(url); } catch (err) { const inp = li.querySelectorAll('.flink input')[k]; inp.select(); document.execCommand('copy'); }
+    b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy'; }, 1500);
+  } else if (b.dataset.fmanual != null) {
+    // One-click: create a single Manual task on this link and open it.
+    const t = add((host(url) || 'Drop') + ' alert', url, 0, 'Alerts', 'manual');
+    if (t) {
+      item.task = t.name;
+      setSt(t, { need: 'Drop alert: ready for the queue' });
+      rt[t.id]?.el.classList.add('alert');
+      openTask(t.id);
+      log(t, 'opened as Manual from drop alert');
+      drawFeed();
+    }
+  } else openSend(item, url);
 });
 function saveFeed() {
   F.on = $('feedOn').checked; F.every = +$('feedEvery').value || 60;
+  STRICT_CAP = Math.max(1, Math.min(2, +$('feedPer').value || 1));
   F.words = $('feedWords').value; F.sites = $('feedSites').value; F.perSite = +$('feedPer').value || 1; F.auto = $('feedAuto').checked;
   save(); feedView(); clearTimeout(feedTimer); if (F.on) pollFeed(); drawFeed();
   $('feedStatus').textContent = F.on ? 'Watching. The first check only notes the existing posts; alerts start with the next new post.' : 'Not watching.';
@@ -917,21 +1018,26 @@ $('feedAddForm').onsubmit = e => {
 };
 document.addEventListener('click', e => { const b = e.target.closest('[data-facct]'); if (!b) return; F.accounts.splice(+b.dataset.facct, 1); saveFeed(); });
 // Send one link to several tasks at once
-const STRICT_SITES = ['pokemoncenter.com']; // stores that block people who open many sessions
 let sendCtx = null;
 function openSend(item, url) {
   sendCtx = { item, url };
   $('sendUrl').textContent = url;
   const G = [...new Set(S.tasks.map(t => t.group))];
   $('sendList').innerHTML = (S.tasks.length ? G.map(g => `<fieldset><legend><label><input type="checkbox" data-sg="${esc(g)}"> ${esc(g)}</label></legend>${S.tasks.filter(t => t.group === g).map(t => `<label class="sendrow"><input type="checkbox" data-st="${esc(t.id)}" data-group="${esc(g)}"> ${esc(t.name)} <span class="sub">${esc(host(rt[t.id]?.st.live || t.url))}${rt[t.id]?.st.stage === 'queue' ? ' · in queue' : ''}</span></label>`).join('')}</fieldset>`).join('') : '<p class="sub">No tasks yet.</p>');
-  $('sendNew').value = S.tasks.length ? '0' : '1';
+  // Default: create 1 new Manual task when nothing is selected / no tasks exist.
+  // For strict sites, respect the remaining room under the hard cap.
+  const site = host(url).replace(/^www\./, '');
+  const strict = STRICT_SITES.some(s => site.endsWith(s));
+  const already = siteCount(site);
+  const room = strict ? Math.max(0, STRICT_CAP - already) : 2;
+  $('sendNew').value = String(Math.min(1, room));
   sendWarn(); $('sendDlg').showModal();
 }
 function sendPlan() {
   const ids = [...document.querySelectorAll('#sendList [data-st]:checked')].map(c => c.dataset.st);
   const site = host(sendCtx.url).replace(/^www\./, ''), strict = STRICT_SITES.some(s => site.endsWith(s));
-  const cap = strict ? Math.max(1, Math.min(2, +F.perSite || 1)) : Infinity;
-  const others = S.tasks.filter(t => !ids.includes(t.id) && host(rt[t.id]?.st.live || t.url).endsWith(site)).length;
+  const cap = strict ? STRICT_CAP : Infinity;
+  const others = S.tasks.filter(t => !ids.includes(t.id) && host(rt[t.id]?.st.live || t.url).replace(/^www\./, '').endsWith(site)).length;
   const room = Math.max(0, cap - others);
   const fresh = Math.min(+$('sendNew').value || 0, MAX - S.tasks.length);
   const total = ids.length + fresh, allowed = Math.min(total, room);
@@ -940,7 +1046,7 @@ function sendPlan() {
 function sendWarn() {
   const p = sendPlan();
   $('sendMsg').textContent = !p.total ? 'Tick tasks or choose new tasks.' : p.strict && p.total > p.allowed
-    ? `${p.site} blocks people who open many sessions, so this link goes to at most ${p.cap} task${p.cap === 1 ? '' : 's'} there${p.others ? ` (you already have ${p.others} on that site)` : ''}. ${p.allowed ? `Only the first ${p.allowed} will get it.` : 'Close one first to send it here.'}`
+    ? `${p.site} is strict (limit ${p.cap} concurrent tasks). You already have ${p.others}. ${p.allowed ? `Only the first ${p.allowed} will receive this link.` : 'Close a task on that site first.'}`
     : `Sends to ${p.total} task${p.total === 1 ? '' : 's'}. Each keeps its own profile.`;
 }
 $('sendList').addEventListener('change', e => {
@@ -983,6 +1089,8 @@ $('gridCols').onchange = () => { S.opts.gridCols = +$('gridCols').value; $('grid
 $('gridScale').onchange = () => { const v = $('gridScale').value; S.opts.gridScale = v === 'fit' ? 'fit' : +v; save(); zoomAll(); };
 $('gridSize').disabled = !!S.opts.gridCols;
 $('gridGroup').onchange = () => { draw(); };
+const gno = $('gridNeedsOnly');
+if (gno) gno.onchange = () => { draw(); place(); };
 
 // ---------- cookie import (cookies you exported yourself) ----------
 function parseCookies(text) {
@@ -1088,6 +1196,14 @@ for (const [id, k] of [['optSound', 'sound'], ['optNotify', 'notify'], ['optOpen
   $(id).checked = !!S.opts[k];
   $(id).onchange = async () => { S.opts[k] = $(id).checked; save(); if (k === 'notify' && S.opts.notify && Notification.permission === 'default') await Notification.requestPermission(); if (k === 'sound' && S.opts.sound) { try { actx = actx || new AudioContext(); await actx.resume(); } catch (e) {} } };
 }
+const capToGrid = $('capToGrid');
+if (capToGrid) capToGrid.onclick = () => {
+  go('grid');
+  const gno = $('gridNeedsOnly');
+  if (gno) { gno.checked = true; }
+  $('gridGroup').value = '';
+  draw(); place();
+};
 for (const [id, k] of [['optEvery', 'every'], ['optZoom', 'zoom']]) { $(id).value = String(S.opts[k]); $(id).onchange = () => { S.opts[k] = +$(id).value; save(); }; }
 let tick = 0;
 setInterval(() => {

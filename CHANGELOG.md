@@ -3,6 +3,13 @@
 ## Desktop app
 
 ### Renderer updates (live, no reinstall), after 2.2.0
+- **Gentler behavior and fewer blocks** (contributed by another AI, reviewed and adjusted):
+  - Strict sites (`pokemoncenter.com`) are capped when tasks are created too, at 1 task by default or 2 if chosen in Drop alerts. The Dashboard shows how many are open.
+  - Assisted crawl is slower: 12 pages at most, a fixed 4-second gap, and a 3-minute retry.
+  - Broader detection of blocked pages (Cloudflare, Imperva, rate limits, "unusual activity"). These go to Needs you, Assisted pauses, and refresh stops for 5 minutes.
+  - Auto-refresh skips cart and checkout pages, but product pages still refresh so stock watching works.
+- **Drop alerts:** **Open as Manual** button on each link; Send dialog suggests 1 new task within the site limit.
+- **Grid / Needs you:** "Needs you only" filter on Grid, plus a **Show in Grid** button and per-item Grid buttons on Needs you.
 - **Drop alerts:**
   - Watches any number of X accounts in their own signed-in profile.
   - Live feed with Copy and "Send to tasks" for single tasks, several tasks or a whole group.

@@ -79,12 +79,12 @@ Task object: `{id, name, url, every, zoom, c, group, wallet, mode: 'manual'|'ass
   - `waitStart` handles the scheduled start.
   - `assistAfterLoad` handles watch, queue alerts and fill-on-appear.
   - `helpers` / `pageHelpers` close cookie banners and pick the region.
-  - `kwStep` is the keyword finder. Its steps are: current page, then site search (`siteSearch`), then crawl (`crawlLinks`, at most 25 pages with a 2.5-second gap).
+  - `kwStep` is the keyword finder. Its steps are: current page, then site search (`siteSearch`), then crawl (`crawlLinks`, at most `CRAWL_MAX` = 12 pages with a fixed `CRAWL_GAP` = 4 seconds).
   - `pickProduct(q, hint)` does the matching. `targetHint(link)` handles the target product link. `verifyProduct` checks the product page.
   - `highlightCart` / `pointAtCart` / `pointAtSize` outline elements and never click them.
   - `startAssist` / `stopAssist` start and stop tasks.
 - **Queue rule:** when `rt[id].st.stage === 'queue'`, nothing refreshes or navigates that task (`arm`, `kwStep`, `helpers` all check `inQueue`).
-- **Drop alerts:** `pollFeed` checks one account per tick in the `xfeed` webview. `readPosts` parses `article` elements. `onPost` decides what happens with a new post. `taskForLink` creates or opens a task, capped per site. `openSend` / `sendPlan` handle sending a link to several tasks. `STRICT_SITES` lists sites capped at 1–2 tasks.
+- **Drop alerts:** `pollFeed` checks one account per tick in the `xfeed` webview. `readPosts` parses `article` elements. `onPost` decides what happens with a new post. `taskForLink` creates or opens a task, capped per site. `openSend` / `sendPlan` handle sending a link to several tasks. `STRICT_SITES` lists sites capped at `STRICT_CAP` tasks (1 by default, 2 at most, set from Drop alerts > Tasks per site), enforced in `add()`, `taskForLink()` and `sendPlan()`. Pages detected as blocked set `rt[id].blockUntil` (5-minute no-refresh cool-down) and pause Assisted.
 - Page-side helper functions are injected with `webview.executeJavaScript('(' + fn.toString() + ')(args)')`, so they must be self-contained, with no outside variables.
 
 ## Product limits (keep these)
@@ -93,7 +93,7 @@ These are deliberate. Agreed with the owner:
 
 - No automatic add-to-cart, purchase-terms acceptance or order submission. A human click places every order.
 - No CAPTCHA or "are you a robot" solving. The app detects these and alerts the user.
-- No fingerprint or device-ID spoofing, no generated or shared cookie packs, and no evasion of anti-bot systems (for example Imperva on Pokémon Center). Per-site task caps (`STRICT_SITES`) stay.
+- No randomized or human-imitating timing meant to avoid detection, no fingerprint or device-ID spoofing, no generated or shared cookie packs, and no evasion of anti-bot systems (for example Imperva on Pokémon Center). Per-site task caps (`STRICT_SITES`) stay.
 - Payment data stays encrypted locally, and the CVV is never stored.
 
 ## Website + extension
