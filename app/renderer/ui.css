@@ -154,3 +154,4 @@ body.gridview .pbar [data-a=back],body.gridview .pbar [data-a=fwd],body.gridview
 h2.sect{margin:18px 0 0;font-size:16px}
 #asDlg{width:min(720px,92vw)}
 .secthead{display:flex;align-items:center;gap:8px;margin-top:18px}.secthead h2.sect{margin:0;margin-right:auto}
+.qtyf{display:flex;align-items:center;gap:6px;color:var(--mute);font-size:13px}.qtyf input{width:64px}

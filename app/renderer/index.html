@@ -43,6 +43,7 @@
    <datalist id="groupList"></datalist>
    <input id="addUrl" placeholder="Web address, like amazon.com" aria-label="Web address" autocomplete="off" spellcheck="false">
    <select id="addEvery" aria-label="Auto-refresh"><option value="0">No refresh</option><option value="30">Every 30s</option><option value="60">Every 1m</option><option value="300">Every 5m</option><option value="900">Every 15m</option></select>
+   <label class="qtyf" title="How many identical tasks to add">Qty <input id="addQty" type="number" min="1" max="16" value="1" aria-label="How many tasks"></label>
    <select id="addMode" aria-label="Task type"><option value="manual">Manual</option><option value="assist">Assisted</option></select>
    <button class="primary">Add task</button>
   </form>

@@ -555,18 +555,26 @@ function editAssist(t) {
   $('asDlg').showModal();
 }
 $('asWatch').onchange = () => { $('asText').hidden = $('asWatch').value !== 'text'; if ($('asWatch').value && !+$('asEvery').value) $('asEvery').value = '30'; };
+let asBatch = []; // tasks added together with a quantity get the same Assisted settings
+function applyAssist(t, src) {
+  t.mode = 'assist'; t.as = { ...src.as }; t.every = src.every; t.wallet = src.wallet;
+  const r = rt[t.id];
+  r.base = null; r.st.need = ''; r.kw = null; r.kwMiss = null; r.crawl = null; clearTimeout(r.kwT);
+  arm(t);
+  const ev = r.el.querySelector('.every'); if (ev) ev.value = String(t.every);
+  if (r.wv) { if (waitStart(t)) { r.wv = null; } } else { clearTimeout(startTimers[t.id]); if (!waitStart(t)) load(t); }
+  if (t.as.keywords && r.wv && r.st.state === 'loaded') kwStep(t);
+}
 $('asForm').onsubmit = e => {
-  const t = asEditing; if (!t || e.submitter?.value === 'cancel') return;
-  t.mode = 'assist';
+  const t = asEditing; if (!t || e.submitter?.value === 'cancel') { asBatch = []; return; }
   t.as = { keywords: $('asKw').value.trim(), start: $('asStart').value, watch: $('asWatch').value, text: $('asText').value.trim(), cookies: $('asCookies').checked, region: $('asRegion').value.trim(), fillPay: $('asPay').checked, fillLogin: $('asLogin').checked };
   if (t.as.region) S.opts.region = t.as.region;
   t.every = +$('asEvery').value; t.wallet = $('asWallet').value || undefined;
-  rt[t.id].base = null; rt[t.id].st.need = ''; rt[t.id].kw = null; rt[t.id].kwMiss = null; rt[t.id].crawl = null; clearTimeout(rt[t.id].kwT);
-  save(); arm(t);
-  const ev = rt[t.id].el.querySelector('.every'); if (ev) ev.value = String(t.every);
-  if (rt[t.id].wv) { if (waitStart(t)) { rt[t.id].wv = null; } } else { clearTimeout(startTimers[t.id]); if (!waitStart(t)) load(t); }
-  if (t.as.keywords && rt[t.id].wv && rt[t.id].st.state === 'loaded') kwStep(t);
-  log(t, 'assisted settings saved'); draw();
+  const group = asBatch.includes(t) ? asBatch : [t];
+  group.forEach(x => applyAssist(x, t));
+  asBatch = [];
+  save();
+  log(t, group.length > 1 ? `assisted settings saved for all ${group.length} tasks` : 'assisted settings saved'); draw();
 };
 
 // ---------- keyword product finder (Assisted) ----------
@@ -792,8 +800,15 @@ document.addEventListener('change', e => {
 $('newTask').onclick = () => { go('tasks'); $('addName').focus(); };
 $('addForm').onsubmit = e => {
   e.preventDefault();
-  const t = add($('addName').value.trim(), $('addUrl').value, $('addEvery').value, $('addGroup').value, $('addMode').value);
-  if (t) { $('addName').value = ''; $('addUrl').value = ''; if (t.mode === 'assist') editAssist(t); }
+  const want = Math.max(1, Math.min(MAX, +$('addQty').value || 1)), room = MAX - S.tasks.length, n = Math.min(want, room);
+  if (n < 1) { alert(`You already have ${MAX} tasks. Close some first.`); return; }
+  const base = $('addName').value.trim(), made = [];
+  for (let i = 1; i <= n; i++) { const t = add(n > 1 ? `${base || 'Task'} ${i}` : base, $('addUrl').value, $('addEvery').value, $('addGroup').value, $('addMode').value); if (t) made.push(t); }
+  if (!made.length) return;
+  if (n < want) alert(`Added ${n} of ${want}: the app holds up to ${MAX} tasks.`);
+  $('addName').value = ''; $('addUrl').value = ''; $('addQty').value = '1';
+  if (made.length > 1) log(null, `Added ${made.length} tasks, each with its own browser profile`);
+  if (made[0].mode === 'assist') { asBatch = made; editAssist(made[0]); if (made.length > 1) $('asTitle').textContent = `Assisted settings for all ${made.length} new tasks`; }
 };
 $('addEvery').value = String(S.opts.every);
 $('allForm').onsubmit = e => { e.preventDefault(); const u = norm($('allUrl').value); if (!u) return; S.tasks.forEach(t => { t.url = u; load(t, true); }); save(); $('allUrl').value = ''; };
