@@ -22,12 +22,14 @@ const I = {
 const ic = n => `<svg viewBox="0 0 24 24" aria-hidden="true">${I[n]}</svg>`;
 
 let S;
-try { S = JSON.parse((API.load && await API.load()) || localStorage.getItem(KEY)); } catch (e) {}
+// tasks.json is the main copy; localStorage keeps a backup in case the file is ever damaged (for example by a crash mid-write).
+try { S = JSON.parse((API.load && await API.load()) || 'null'); } catch (e) { S = null; }
+if (!S || !Array.isArray(S.tasks)) { try { const b = JSON.parse(localStorage.getItem(KEY)); if (b && Array.isArray(b.tasks)) { S = b; console.warn('tasks.json unreadable; restored from backup'); } } catch (e) {} }
 if (!S || !Array.isArray(S.tasks)) S = { tasks: [], opts: {} };
 S.tasks.forEach(t => { t.group = t.group || 'Main'; });
 S.opts = Object.assign({ feed: { on: false, accounts: ['PokemonFindr', 'PokeTCGAlerts'], every: 60, words: 'queue, waiting room, live, drop, restock, in stock', sites: '', perSite: 1, auto: true }, retry: { base: 30, max: 600, limit: 8 }, lockAfter: 0, concurrency: 0, timeout: 60, sound: false, notify: false, open: true, every: 0, zoom: 1, gridCols: 0, gridScale: 'fit', peekScale: 'fit' }, S.opts);
 const rt = {}; // runtime state per task id (not saved)
-const save = () => { const j = JSON.stringify({ tasks: S.tasks.map(({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio, start, stop }) => ({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio, start, stop })), opts: S.opts }); try { API.save ? API.save(j) : localStorage.setItem(KEY, j); } catch (e) {} };
+const save = () => { const j = JSON.stringify({ tasks: S.tasks.map(({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio, start, stop }) => ({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio, start, stop })), opts: S.opts }); try { if (API.save) API.save(j); localStorage.setItem(KEY, j); } catch (e) {} };
 const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return ''; } };
 const norm = v => { v = v.trim(); if (!v) return ''; if (!/^https?:\/\//i.test(v)) v = /\s/.test(v) || !/\./.test(v) ? 'https://www.bing.com/search?q=' + encodeURIComponent(v) : 'https://' + v; return v; };
 const time = t => t ? new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' }) : '';
@@ -145,7 +147,7 @@ function build(t) {
   panes.appendChild(el);
   rt[t.id] = { el, st: {}, wv: null };
   gate(t, () => load(t));
-  arm(t); armStop(t);
+  arm(t);
 }
 function load(t, force) {
   const r = rt[t.id], st = r.el.querySelector('.stage');
@@ -287,12 +289,17 @@ function checkTimeouts() {
   for (const [id, at] of inflight) if (now - at > (lim || 60000) + 15000) { inflight.delete(id); pump(); } // never let a slot get stuck
 }
 // Scheduled stop: the task pauses itself at the time you set.
-const stopTimers = {};
-function armStop(t) {
-  clearTimeout(stopTimers[t.id]);
-  const at = t.stop ? new Date(t.stop).getTime() : 0;
-  if (!at || at <= Date.now() || t.paused) return;
-  stopTimers[t.id] = setTimeout(() => { log(t, 'stopped on schedule'); pauseTask(t); t.stop = undefined; save(); }, Math.min(at - Date.now(), 2 ** 31 - 1));
+// Scheduled starts and stops are checked once a second, so they stay on time after the computer sleeps
+// and work for dates any distance ahead (browser timers can't wait longer than about 24 days).
+function checkSchedules() {
+  const now = Date.now();
+  for (const t of S.tasks) {
+    const r = rt[t.id]; if (!r) continue;
+    const at = startOf(t) ? new Date(startOf(t)).getTime() : 0;
+    if (r.st.state === 'waiting' && !t.paused && at && at <= now) { log(t, 'started on schedule'); setSt(t, { state: '' }); gate(t, () => load(t)); }
+    const end = t.stop ? new Date(t.stop).getTime() : 0;
+    if (end && end <= now && !t.paused) { log(t, 'stopped on schedule'); t.stop = undefined; pauseTask(t); save(); }
+  }
 }
 
 // A refresh you asked for: clears any retry count and loads the page again.
@@ -357,16 +364,17 @@ async function readProd(t, again) {
   const m = t.mon || {};
   const finding = t.mode === 'assist' && r.kw && r.kw !== 'found'; // the keyword finder is still moving between pages
   if (monOn(t) && !t.paused && !finding) {
-    for (const a of M.productAlerts(prev, p, m)) alertMon(t, a.msg, a.kind);
+    const hits = M.productAlerts(prev, p, m); // several rules can fire on one check: they go out as one notification
     if (m.text || m.page) {
       let tx = ''; try { tx = await r.wv.executeJavaScript(`(document.body ? document.body.innerText : '').slice(0, 30000)`); } catch (e) {}
-      if (m.text && tx.toLowerCase().includes(m.text.toLowerCase()) && !(prev && prev.textHit)) alertMon(t, `Found "${m.text}"`, 'text');
+      if (m.text && tx.toLowerCase().includes(m.text.toLowerCase()) && !(prev && prev.textHit)) hits.push({ kind: 'text', msg: `Found "${m.text}"` });
       p.textHit = !!(m.text && tx.toLowerCase().includes(m.text.toLowerCase()));
       const sig = tx.replace(/\d{1,2}:\d{2}(:\d{2})?|\s+/g, ' ').trim().slice(0, 20000);
       let h = 0; for (let i = 0; i < sig.length; i++) h = (h * 31 + sig.charCodeAt(i)) | 0;
-      if (m.page && prev && prev.sig != null && prev.sig !== h) alertMon(t, 'Page changed', 'page');
+      if (m.page && prev && prev.sig != null && prev.sig !== h) hits.push({ kind: 'page', msg: 'Page changed' });
       p.sig = h;
     }
+    if (hits.length) alertMon(t, hits.map(a => a.msg).join(' · '), hits.some(a => a.kind === 'stock' || a.kind === 'size') ? 'stock' : hits[0].kind);
   }
   const was = t.last || {};
   if (prev && prev.price != null && p.price != null && p.price !== prev.price) log(t, `price ${M.money(prev.price, prev.currency)} → ${M.money(p.price, p.currency)}`);
@@ -444,7 +452,7 @@ function add(name, url, ev, group, mode) {
 let undo;
 function remove(t) {
   const i = S.tasks.indexOf(t); if (i < 0) return;
-  clearInterval(timers[t.id]); clearTimeout(stopTimers[t.id]); done(t); Q = Q.filter(x => x.t !== t); rt[t.id].el.remove(); delete rt[t.id];
+  clearInterval(timers[t.id]); done(t); Q = Q.filter(x => x.t !== t); rt[t.id].el.remove(); delete rt[t.id];
   S.tasks.splice(i, 1); if (S.openId === t.id) S.openId = null;
   save(); log(t, 'task deleted'); draw();
   clearTimeout(undo?.timer);
@@ -802,7 +810,7 @@ function waitStart(t) {
   done(t); // its browser is put away until the start time, so it gives back its loading slot
   r.el.querySelector('.stage').innerHTML = `<div class="blank">Starts ${esc(whenTxt(at))}. It opens the page at that moment.</div>`;
   setSt(t, { state: 'waiting', err: '', captcha: '', stage: '', need: '', title: '' });
-  startTimers[t.id] = setTimeout(() => { log(t, 'started on schedule'); setSt(t, { state: '' }); gate(t, () => load(t)); }, Math.min(at - Date.now(), 2 ** 31 - 1));
+  // The start itself is checked every second in the main tick (accurate after sleep, and for dates weeks away).
   return true;
 }
 function need(t, why) {
@@ -854,12 +862,18 @@ async function assistAfterLoad(t, prev, stage) {
     const low = tx.toLowerCase();
     if (a.watch === 'stock') {
       const out = /sold out|out of stock|currently unavailable|notify me when|coming soon/.test(low), buy = /add to (cart|bag|basket)|buy now|in stock/.test(low);
-      if (buy && !out) { need(t, 'Back in stock'); highlightCart(t); }
-    } else if (a.watch === 'text' && a.text && low.includes(a.text.toLowerCase())) need(t, `Found "${a.text}"`);
+      const inNow = buy && !out; // alert when it comes into stock, not on every refresh while it stays in stock
+      if (inNow && r.stockWas !== page) { need(t, 'Back in stock'); highlightCart(t); }
+      r.stockWas = inNow ? page : null;
+    } else if (a.watch === 'text' && a.text) {
+      const hit = low.includes(a.text.toLowerCase());
+      if (hit && r.textWas !== page) need(t, `Found "${a.text}"`);
+      r.textWas = hit ? page : null;
+    }
     else if (a.watch === 'change') {
       const sig = tx.replace(/\d{1,2}:\d{2}(:\d{2})?|\s+/g, ' ').trim();
       if (r.base && r.base.url === page && r.base.sig !== sig) need(t, 'Page changed');
-      if (!r.base || r.base.url !== page) r.base = { url: page, sig };
+      r.base = { url: page, sig }; // compare the next check with this one, so one change alerts once
     }
   }
 }
@@ -1400,7 +1414,6 @@ function pauseTask(t) {
 function resumeTask(t) {
   const r = rt[t.id]; if (!r) return;
   if (t.mode === 'assist') startAssist(t); else { t.paused = false; arm(t); refresh(t); }
-  armStop(t);
   save(); log(t, 'resumed'); setSt(t, {});
 }
 
@@ -1430,7 +1443,7 @@ $('editForm').onsubmit = e => {
   t.prio = $('e-prio').value === 'normal' ? undefined : $('e-prio').value;
   const st0 = startOf(t), st1 = $('e-start').value;
   if (t.mode === 'assist' && t.as) { t.as.start = st1; t.start = undefined; } else t.start = st1 || undefined;
-  t.stop = $('e-stop').value || undefined; armStop(t);
+  t.stop = $('e-stop').value || undefined;
   const mode = $('e-mode').value;
   if (mode === 'assist' && t.mode !== 'assist') { t.mode = 'assist'; t.as = t.as || { cookies: true, fillPay: true, fillLogin: true, watch: '', text: '', region: S.opts.region || '', start: '' }; }
   if (mode === 'manual' && t.mode === 'assist') { const r = rt[t.id]; t.mode = 'manual'; clearTimeout(r.kwT); r.kw = null; r.crawl = null; }
@@ -1658,7 +1671,7 @@ for (const [id, k] of [['optEvery', 'every'], ['optZoom', 'zoom']]) { $(id).valu
 let tick = 0;
 setInterval(() => {
   for (const t of S.tasks) { const r = rt[t.id]; if (r?.st.captcha && Date.now() - (r.capSeen || 0) > 8000) setSt(t, { captcha: '' }); }
-  checkTimeouts();
+  checkTimeouts(); checkSchedules();
   if (tick % 15 === 0 && API.proxyGet && PX) API.proxyGet().then(p => { PX = p; drawProxy(); }).catch(() => {});
   if (document.hasFocus() && document.activeElement?.tagName === 'WEBVIEW') lastAct = Date.now(); // typing or clicking inside a task
   if (S.opts.pin && +S.opts.lockAfter && !locked && Date.now() - lastAct > S.opts.lockAfter * 60000) lockApp();
