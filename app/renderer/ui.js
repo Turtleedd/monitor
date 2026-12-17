@@ -2047,13 +2047,19 @@ $('newForm').onsubmit = e => {
     made.push(t);
   }
   save(); draw();
-  if (!made.length) { $('newMsg').textContent = 'Not created: this site is at its task limit (see Activity).'; return; }
+  if (!made.length) {
+    // A strict site is full: offer to replace one of its tasks (for example one that stopped working) instead of exceeding the limit.
+    const site = host(url).replace(/^www\./, ''), on = S.tasks.filter(t => host(rt[t.id]?.st.live || t.url).replace(/^www\./, '').endsWith(STRICT_SITES.find(x => site.endsWith(x)) || '\u0000'));
+    $('newMsg').innerHTML = on.length ? `${esc(site)} already has ${STRICT_CAP} tasks, the most this site allows before it starts blocking. Replace one of them:<span class="acts" style="margin-top:6px;display:flex;flex-wrap:wrap">${on.map(t => `<button type="button" data-replace="${esc(t.id)}">Replace ${esc(t.name)} (${esc(label(t)[1])})</button>`).join('')}</span>` : 'Not created: this site is at its task limit (see Activity).';
+    return;
+  }
   $('newDlg').close();
   if (made.length < want) alert(`Added ${made.length} of ${want}: the app holds up to ${MAX} tasks, and some sites are limited.`);
   if (made.length > 1) log(null, `Added ${made.length} tasks, each with its own browser profile`);
   if (made[0].mode === 'assist') { asBatch = made; editAssist(made[0]); if (made.length > 1) $('asTitle').textContent = `Assisted settings for all ${made.length} new tasks`; }
 };
 document.addEventListener('click', e => { if (e.target.closest('[data-new]') || e.target.id === 'newTask') openNew(); });
+document.addEventListener('click', e => { const b = e.target.closest('[data-replace]'); if (!b) return; const t = S.tasks.find(x => x.id === b.dataset.replace); if (!t) return; removeMany([t]); $('newForm').requestSubmit($('newForm').querySelector('button[value=ok]')); });
 
 // ---------- templates ----------
 function saveTpl(name, cfg) {

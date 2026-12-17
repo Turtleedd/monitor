@@ -17,6 +17,8 @@
 
 **Shell 3.0.** Atomic task saves with a last-good backup and fallback on load; `metrics` IPC; UI crash reload.
 
+**Strict sites.** When Pokémon Center already has its 2 tasks, the New task form offers to replace one of them (for example one that stopped working) instead of refusing.
+
 **Security and input.** Only http and https addresses are accepted. A stuck screenshot could leave a hidden task drawn over the app and swallowing clicks; captures now time out and the overlay ignores the pointer.
 
 **Tests.** 50 automated tests (was 32): simulated retailer sites over HTTPS for every integration (readings, SKUs, restock, layout change, settings), plus sign-in and age holds, terms, cookie decline, country pick, crash recovery, network outage, notifications, dashboard, analytics, diagnostics redaction and damaged-file recovery. `npm run perf` for load and soak runs.

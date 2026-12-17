@@ -123,3 +123,14 @@ test('retailer settings: minimum interval and compatibility are shown and enforc
   assert.match(await win.locator('#newMsg').innerText(), /isn't a web address/);
   await win.click('#newForm button[value=cancel]');
 });
+
+test('strict site full: offers to replace one of its tasks instead of exceeding the limit', async () => {
+  await win.click('#nav [data-page=tasks]');
+  await add('PC2', 'https://www.pokemoncenter.com/product/2');
+  await win.click('#newTask'); await win.fill('#n-url', 'https://www.pokemoncenter.com/product/3'); await win.fill('#n-name', 'PC3');
+  await win.click('#newForm button[value=ok]');
+  assert.match(await win.locator('#newMsg').innerText(), /already has 2 tasks[\s\S]*Replace PC /);
+  await win.click('#newMsg [data-replace]:has-text("Replace PC2")');
+  await until(async () => task('PC3') && !task('PC2'), 5000, 'replaced');
+  assert.equal(saved().tasks.filter(t => /pokemoncenter/.test(t.url)).length, 2, 'still 2');
+});
