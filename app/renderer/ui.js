@@ -879,12 +879,12 @@ function taskForLink(item) {
 const clean = l => /^https?:\/\/t\.co\//.test(l.href) && /[a-z0-9-]+\.[a-z]/i.test(l.label) ? (/^https?:/.test(l.label) ? l.label : 'https://' + l.label).replace(/…$/, '') : l.href;
 function drawFeed() {
   if (!$('feedList')) return;
-  $('feedOn').checked = F.on; $('feedAccts').value = F.accounts.join(', '); $('feedEvery').value = String(F.every); $('feedWords').value = F.words; $('feedSites').value = F.sites; $('feedPer').value = String(F.perSite); $('feedAuto').checked = F.auto;
-  const opts = `<option value="">New task</option>` + S.tasks.map(t => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('');
+  $('feedOn').checked = F.on;
+  $('feedAcctList').innerHTML = F.accounts.length ? F.accounts.map((a, i) => `<span class="chip">@${esc(a.replace(/^https?:\/\/[^/]+\//, ''))}<button type="button" data-facct="${i}" title="Remove" aria-label="Remove ${esc(a)}">×</button></span>`).join('') : '<span class="sub">No accounts yet.</span>'; $('feedEvery').value = String(F.every); $('feedWords').value = F.words; $('feedSites').value = F.sites; $('feedPer').value = String(F.perSite); $('feedAuto').checked = F.auto;
   $('feedList').innerHTML = feedItems.length ? feedItems.map((i, n) => `<li class="${i.hit ? 'hit' : ''}" data-fi="${n}">
     <div class="fhead"><b>@${esc(i.acct.replace(/^https?:\/\/[^/]+\//, ''))}</b><time title="When the app saw it">${time(i.at)}</time>${i.posted ? `<span class="sub">posted ${time(Date.parse(i.posted))}</span>` : ''}${i.task ? `<span class="pill ok">Task: ${esc(i.task)}</span>` : ''}</div>
     <div class="ftext">${esc(i.text)}</div>
-    ${(i.links || []).map((l, k) => `<div class="flink"><input readonly value="${esc(clean(l))}" aria-label="Link" onclick="this.select()"><button data-fcopy="${k}">Copy</button><select data-fsel="${k}" aria-label="Send to which task">${opts}</select><button class="primary" data-fsend="${k}">Send to task</button></div>`).join('') || '<div class="sub">No link in this post.</div>'}
+    ${(i.links || []).map((l, k) => `<div class="flink"><input readonly value="${esc(clean(l))}" aria-label="Link" onclick="this.select()"><button data-fcopy="${k}">Copy</button><button class="primary" data-fsend="${k}">Send to tasks…</button></div>`).join('') || '<div class="sub">No link in this post.</div>'}
   </li>`).join('') : '<li class="empty">New posts from the accounts show up here once watching is on.</li>';
 }
 function sendToTask(item, url, taskId) {
@@ -898,16 +898,66 @@ document.addEventListener('click', async e => {
   const li = b.closest('[data-fi]'), item = feedItems[+li.dataset.fi]; if (!item) return;
   const k = +(b.dataset.fcopy ?? b.dataset.fsend), url = clean(item.links[k]);
   if (b.dataset.fcopy != null) { try { await navigator.clipboard.writeText(url); } catch (err) { const inp = li.querySelectorAll('.flink input')[k]; inp.select(); document.execCommand('copy'); } b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy'; }, 1500); }
-  else sendToTask(item, url, li.querySelector(`[data-fsel="${k}"]`).value);
+  else openSend(item, url);
 });
 function saveFeed() {
-  F.on = $('feedOn').checked; F.accounts = $('feedAccts').value.split(/[,\s]+/).map(a => a.trim()).filter(Boolean); F.every = +$('feedEvery').value || 60;
+  F.on = $('feedOn').checked; F.every = +$('feedEvery').value || 60;
   F.words = $('feedWords').value; F.sites = $('feedSites').value; F.perSite = +$('feedPer').value || 1; F.auto = $('feedAuto').checked;
   save(); feedView(); clearTimeout(feedTimer); if (F.on) pollFeed(); drawFeed();
   $('feedStatus').textContent = F.on ? 'Watching. The first check only notes the existing posts; alerts start with the next new post.' : 'Not watching.';
 }
 ['feedOn', 'feedEvery', 'feedPer', 'feedAuto'].forEach(id => $(id).onchange = saveFeed);
-['feedAccts', 'feedWords', 'feedSites'].forEach(id => $(id).onchange = saveFeed);
+['feedWords', 'feedSites'].forEach(id => $(id).onchange = saveFeed);
+// X accounts: add as many as you like, remove with ×
+const acctName = v => { v = v.trim(); const m = v.match(/(?:x|twitter)\.com\/@?([A-Za-z0-9_]{1,15})/i); return m ? m[1] : /^https?:\/\//.test(v) ? v : v.replace(/^@/, '').replace(/[^A-Za-z0-9_]/g, '').slice(0, 15); };
+$('feedAddForm').onsubmit = e => {
+  e.preventDefault();
+  const add = $('feedAdd').value.split(/[,\s]+/).map(acctName).filter(Boolean).filter(a => !F.accounts.some(x => x.toLowerCase() === a.toLowerCase()));
+  if (!add.length) return; F.accounts.push(...add); add.forEach(a => feedPrimed.delete(a)); $('feedAdd').value = ''; saveFeed();
+};
+document.addEventListener('click', e => { const b = e.target.closest('[data-facct]'); if (!b) return; F.accounts.splice(+b.dataset.facct, 1); saveFeed(); });
+// Send one link to several tasks at once
+const STRICT_SITES = ['pokemoncenter.com']; // stores that block people who open many sessions
+let sendCtx = null;
+function openSend(item, url) {
+  sendCtx = { item, url };
+  $('sendUrl').textContent = url;
+  const G = [...new Set(S.tasks.map(t => t.group))];
+  $('sendList').innerHTML = (S.tasks.length ? G.map(g => `<fieldset><legend><label><input type="checkbox" data-sg="${esc(g)}"> ${esc(g)}</label></legend>${S.tasks.filter(t => t.group === g).map(t => `<label class="sendrow"><input type="checkbox" data-st="${esc(t.id)}" data-group="${esc(g)}"> ${esc(t.name)} <span class="sub">${esc(host(rt[t.id]?.st.live || t.url))}${rt[t.id]?.st.stage === 'queue' ? ' · in queue' : ''}</span></label>`).join('')}</fieldset>`).join('') : '<p class="sub">No tasks yet.</p>');
+  $('sendNew').value = S.tasks.length ? '0' : '1';
+  sendWarn(); $('sendDlg').showModal();
+}
+function sendPlan() {
+  const ids = [...document.querySelectorAll('#sendList [data-st]:checked')].map(c => c.dataset.st);
+  const site = host(sendCtx.url).replace(/^www\./, ''), strict = STRICT_SITES.some(s => site.endsWith(s));
+  const cap = strict ? Math.max(1, Math.min(2, +F.perSite || 1)) : Infinity;
+  const others = S.tasks.filter(t => !ids.includes(t.id) && host(rt[t.id]?.st.live || t.url).endsWith(site)).length;
+  const room = Math.max(0, cap - others);
+  const fresh = Math.min(+$('sendNew').value || 0, MAX - S.tasks.length);
+  const total = ids.length + fresh, allowed = Math.min(total, room);
+  return { ids, fresh, site, strict, cap, others, total, allowed };
+}
+function sendWarn() {
+  const p = sendPlan();
+  $('sendMsg').textContent = !p.total ? 'Tick tasks or choose new tasks.' : p.strict && p.total > p.allowed
+    ? `${p.site} blocks people who open many sessions, so this link goes to at most ${p.cap} task${p.cap === 1 ? '' : 's'} there${p.others ? ` (you already have ${p.others} on that site)` : ''}. ${p.allowed ? `Only the first ${p.allowed} will get it.` : 'Close one first to send it here.'}`
+    : `Sends to ${p.total} task${p.total === 1 ? '' : 's'}. Each keeps its own profile.`;
+}
+$('sendList').addEventListener('change', e => {
+  const g = e.target.closest('[data-sg]'); if (g) document.querySelectorAll(`#sendList [data-st][data-group="${CSS.escape(g.dataset.sg)}"]`).forEach(c => { c.checked = g.checked; });
+  sendWarn();
+});
+$('sendNew').oninput = sendWarn;
+$('sendForm').onsubmit = e => {
+  if (e.submitter?.value === 'cancel' || !sendCtx) return;
+  const p = sendPlan(); let left = p.allowed; const names = [];
+  for (const id of p.ids) { if (!left) break; const t = S.tasks.find(x => x.id === id); if (!t) continue; t.url = sendCtx.url; load(t, true); names.push(t.name); left--; }
+  for (let i = 0; i < p.fresh && left; i++, left--) { const t = add((p.site || 'Drop') + ' alert', sendCtx.url, 0, 'Alerts'); if (t) names.push(t.name); }
+  save();
+  if (names.length) { sendCtx.item.task = names.length > 2 ? `${names.length} tasks` : names.join(', '); log(null, `Sent a drop link to ${names.length} task${names.length === 1 ? '' : 's'}`); }
+  if (p.total > p.allowed) log(null, `${p.site}: sent to ${p.allowed} of ${p.total} because of the per-site limit`, true);
+  drawFeed(); draw(); sendCtx = null;
+};
 
 $('content').addEventListener('scroll', placeFeed);
 if (F.on) setTimeout(() => { feedView(); pollFeed(); }, 4000);

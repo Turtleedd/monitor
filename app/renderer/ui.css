@@ -167,3 +167,15 @@ h2.sect{margin:18px 0 0;font-size:16px}
 .ftext{white-space:pre-wrap;color:var(--ink)}
 .flink{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 .flink input{flex:1;min-width:180px;font-size:12px}
+
+.acctbox{display:flex;flex-direction:column;gap:8px;margin:10px 0}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{display:inline-flex;align-items:center;gap:4px;padding:4px 6px 4px 10px;border-radius:999px;background:var(--raise);border:1px solid var(--line);font-size:13px}
+.chip button{border:0;background:none;color:var(--mute);padding:0 4px;height:auto;font-size:15px;cursor:pointer}
+.chip button:hover{color:var(--coral)}
+#sendDlg{width:min(560px,92vw)}
+.sendlist{max-height:50vh;overflow:auto;display:flex;flex-direction:column;gap:8px;margin:8px 0}
+.sendlist fieldset{border:1px solid var(--line);border-radius:8px;padding:6px 10px}
+.sendlist legend{padding:0 4px;font-weight:600}
+.sendrow{display:flex;gap:8px;align-items:center;padding:3px 0}
+.sendlist legend label{display:inline-flex;gap:6px;align-items:center}
