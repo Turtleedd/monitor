@@ -10,5 +10,9 @@ contextBridge.exposeInMainWorld('monitorApp', {
   version: () => ipcRenderer.invoke('app-version'),
   importCookies: (id, list) => ipcRenderer.invoke('cookies-import', id, list),
   secureLoad: () => ipcRenderer.invoke('secure-load'),
-  secureSave: text => ipcRenderer.invoke('secure-save', text)
+  secureSave: text => ipcRenderer.invoke('secure-save', text),
+  saveSession: id => ipcRenderer.invoke('session-save', id),
+  restoreSession: id => ipcRenderer.invoke('session-restore', id),
+  sessionInfo: id => ipcRenderer.invoke('session-info', id),
+  deleteSession: id => ipcRenderer.invoke('session-delete', id)
 });

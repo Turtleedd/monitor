@@ -91,7 +91,9 @@ ipcMain.handle('app-version', () => require('./package.json').version);
 // Import cookies the user supplies (from a browser export) into one task's profile.
 ipcMain.handle('cookies-import', async (e, id, list) => {
   if (!/^[\w-]+$/.test(String(id)) || !Array.isArray(list) || list.length > 5000) return { ok: 0, failed: 0 };
-  const s = session.fromPartition('persist:task-' + id);
+  return setCookies(session.fromPartition('persist:task-' + id), list);
+});
+async function setCookies(s, list) {
   const same = { no_restriction: 'no_restriction', none: 'no_restriction', lax: 'lax', strict: 'strict' };
   let ok = 0, failed = 0;
   for (const c of list) {
@@ -110,7 +112,35 @@ ipcMain.handle('cookies-import', async (e, id, list) => {
   }
   await s.cookies.flushStore().catch(() => {});
   return { ok, failed };
+}
+
+// Saved session states: a snapshot of one task's own cookies, encrypted with safeStorage in userData/sessions/<id>.bin.
+// Cookie values never pass through the UI. Restore puts them back into the same task's profile.
+const snapFile = id => path.join(app.getPath('userData'), 'sessions', id + '.bin');
+const okId = id => /^[\w-]+$/.test(String(id));
+ipcMain.handle('session-save', async (e, id) => {
+  try {
+    if (!okId(id) || !(await safeStorage.isAsyncEncryptionAvailable())) return { ok: false };
+    const cookies = await session.fromPartition('persist:task-' + id).cookies.get({});
+    fs.mkdirSync(path.dirname(snapFile(id)), { recursive: true });
+    fs.writeFileSync(snapFile(id), await safeStorage.encryptStringAsync(JSON.stringify({ at: Date.now(), cookies })));
+    return { ok: true, count: cookies.length, at: Date.now() };
+  } catch (err) { return { ok: false }; }
 });
+ipcMain.handle('session-restore', async (e, id) => {
+  try {
+    if (!okId(id) || !fs.existsSync(snapFile(id))) return { ok: false };
+    const { result } = await safeStorage.decryptStringAsync(fs.readFileSync(snapFile(id)));
+    const snap = JSON.parse(result), now = Date.now() / 1000;
+    const list = (snap.cookies || []).filter(c => !c.expirationDate || c.expirationDate > now);
+    const r = await setCookies(session.fromPartition('persist:task-' + id), list);
+    return { ok: true, count: r.ok, failed: r.failed, expired: (snap.cookies || []).length - list.length, at: snap.at };
+  } catch (err) { return { ok: false }; }
+});
+ipcMain.handle('session-info', (e, id) => {
+  try { if (!okId(id) || !fs.existsSync(snapFile(id))) return null; return { at: fs.statSync(snapFile(id)).mtimeMs }; } catch (err) { return null; }
+});
+ipcMain.handle('session-delete', (e, id) => { try { if (okId(id)) fs.rmSync(snapFile(id), { force: true }); return true; } catch (err) { return false; } });
 
 // Encrypted storage for checkout profiles (addresses, card details without CVV).
 // Encrypted with the operating system's keychain via safeStorage; never leaves this computer.

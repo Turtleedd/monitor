@@ -25,9 +25,9 @@ let S;
 try { S = JSON.parse((API.load && await API.load()) || localStorage.getItem(KEY)); } catch (e) {}
 if (!S || !Array.isArray(S.tasks)) S = { tasks: [], opts: {} };
 S.tasks.forEach(t => { t.group = t.group || 'Main'; });
-S.opts = Object.assign({ feed: { on: false, accounts: ['PokemonFindr', 'PokeTCGAlerts'], every: 60, words: 'queue, waiting room, live, drop, restock, in stock', sites: '', perSite: 1, auto: true }, retry: { base: 30, max: 600, limit: 8 }, lockAfter: 0, sound: false, notify: false, open: true, every: 0, zoom: 1, gridCols: 0, gridScale: 'fit', peekScale: 'fit' }, S.opts);
+S.opts = Object.assign({ feed: { on: false, accounts: ['PokemonFindr', 'PokeTCGAlerts'], every: 60, words: 'queue, waiting room, live, drop, restock, in stock', sites: '', perSite: 1, auto: true }, retry: { base: 30, max: 600, limit: 8 }, lockAfter: 0, concurrency: 0, timeout: 60, sound: false, notify: false, open: true, every: 0, zoom: 1, gridCols: 0, gridScale: 'fit', peekScale: 'fit' }, S.opts);
 const rt = {}; // runtime state per task id (not saved)
-const save = () => { const j = JSON.stringify({ tasks: S.tasks.map(({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio }) => ({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio })), opts: S.opts }); try { API.save ? API.save(j) : localStorage.setItem(KEY, j); } catch (e) {} };
+const save = () => { const j = JSON.stringify({ tasks: S.tasks.map(({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio, start, stop }) => ({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio, start, stop })), opts: S.opts }); try { API.save ? API.save(j) : localStorage.setItem(KEY, j); } catch (e) {} };
 const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return ''; } };
 const norm = v => { v = v.trim(); if (!v) return ''; if (!/^https?:\/\//i.test(v)) v = /\s/.test(v) || !/\./.test(v) ? 'https://www.bing.com/search?q=' + encodeURIComponent(v) : 'https://' + v; return v; };
 const time = t => t ? new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' }) : '';
@@ -36,8 +36,23 @@ const every = s => !+s ? 'Off' : s < 60 ? s + 's' : s / 60 + 'm';
 
 // ---------- activity log ----------
 const LOG = [];
+// Failure types for the Logs page. Alerts you asked for (stock, price, queue) are listed as "Alert", not errors.
+const CATS = ['Robot check', 'Blocked', 'Rate limit', 'Timeout', 'Network', 'Page error', 'Gave up', 'Alert'];
+function failCat(x) {
+  x = String(x).toLowerCase();
+  if (/gave up|stopped retrying/.test(x)) return 'Gave up';
+  if (/captcha|robot|recaptcha|hcaptcha|cloudflare check|puzzle check|check needs solving|held for you: .*(check|captcha)/.test(x)) return 'Robot check';
+  if (/rate limit|too many requests|\b429\b/.test(x)) return 'Rate limit';
+  if (/blocked|access denied|forbidden|unusual activity/.test(x)) return 'Blocked';
+  if (/timed out|timeout/.test(x)) return 'Timeout';
+  if (/name not resolved|connection|internet|network|refused|reset|unreachable|ssl|cert|proxy|dns|address/.test(x)) return 'Network';
+  if (/error|failed|not found|crash|didn'?t load/.test(x)) return 'Page error';
+  return 'Alert';
+}
+let ERRS = []; try { ERRS = JSON.parse(localStorage.getItem('msmErrors') || '[]'); } catch (e) {}
 function log(t, text, bad) {
   LOG.unshift({ at: Date.now(), text: (t ? t.name + ': ' : '') + text, bad }); LOG.length = Math.min(LOG.length, 400);
+  if (bad) { ERRS.unshift({ at: Date.now(), task: t?.name || '', id: t?.id || '', text, cat: failCat(text), url: t ? (rt[t.id]?.st.live || t.url) : '' }); ERRS.length = Math.min(ERRS.length, 300); try { localStorage.setItem('msmErrors', JSON.stringify(ERRS)); } catch (e) {} }
   const r = t && rt[t.id]; if (r) { (r.hist = r.hist || []).unshift({ at: Date.now(), text, bad }); r.hist.length = Math.min(r.hist.length, 150); if (histId === t.id) drawHist(); }
   draw();
 }
@@ -56,7 +71,8 @@ function label(t) {
   if (t.paused) return ['', 'Paused'];
   if (r?.retryAt > Date.now()) return ['warn', `${r.retryWhy || 'Error'}: retry ${r.fails}/${retryLimit() || '∞'} in ${M.dur((r.retryAt - Date.now()) / 1000)}`];
   if (s.need) return ['bad', s.need];
-  if (s.state === 'waiting') return ['warn', 'Starts ' + whenTxt(t.as?.start)];
+  if (s.state === 'waiting') return ['warn', 'Starts ' + whenTxt(startOf(t))];
+  if (Q.some(x => x.t === t)) return ['load', 'Waiting for a free loading slot'];
   if (s.err) return ['bad', 'Error: ' + s.err];
   if (s.stage && STAGES[s.stage]) return STAGES[s.stage];
   if (s.signin) return ['warn', 'Sign-in page'];
@@ -128,14 +144,14 @@ function build(t) {
   el.querySelector('.nm').onclick = () => { if (document.body.classList.contains('gridview')) openTask(t.id); };
   panes.appendChild(el);
   rt[t.id] = { el, st: {}, wv: null };
-  load(t);
-  arm(t);
+  gate(t, () => load(t));
+  arm(t); armStop(t);
 }
 function load(t, force) {
   const r = rt[t.id], st = r.el.querySelector('.stage');
   r.el.querySelector('.url').value = t.url;
-  if (!t.url) { st.innerHTML = '<div class="blank">Type an address above to start this task.</div>'; r.wv = null; setSt(t, { state: '' }); return; }
-  if (!r.wv && waitStart(t)) return;
+  if (!t.url) { st.innerHTML = '<div class="blank">Type an address above to start this task.</div>'; r.wv = null; setSt(t, { state: '' }); return false; }
+  if (!r.wv && waitStart(t)) return false;
   if (!r.wv) {
     st.innerHTML = '';
     const w = document.createElement('webview');
@@ -150,8 +166,8 @@ function load(t, force) {
       setSt(t, { live: u });
     };
     w.addEventListener('did-start-loading', () => { r.t0 = Date.now(); setSt(t, { state: 'loading', err: '' }); });
-    w.addEventListener('did-stop-loading', () => { classify(t).then(() => afterLoad(t)); const first = r.st.state !== 'loaded'; setSt(t, { state: 'loaded', at: Date.now() }); if (first && !r.st.err) log(t, 'loaded ' + host(r.st.live || t.url)); });
-    w.addEventListener('did-fail-load', e => { if (e.isMainFrame && e.errorCode !== -3) setSt(t, { err: (e.errorDescription || "page didn't load").replace(/^ERR_/, '').replace(/_/g, ' ').toLowerCase() }); });
+    w.addEventListener('did-stop-loading', () => { done(t); classify(t).then(() => afterLoad(t)); const first = r.st.state !== 'loaded'; setSt(t, { state: 'loaded', at: Date.now() }); if (first && !r.st.err) log(t, 'loaded ' + host(r.st.live || t.url)); });
+    w.addEventListener('did-fail-load', e => { if (e.isMainFrame && e.errorCode !== -3) done(t); if (e.isMainFrame && e.errorCode !== -3) setSt(t, { err: (e.errorDescription || "page didn't load").replace(/^ERR_/, '').replace(/_/g, ' ').toLowerCase() }); });
     w.addEventListener('did-navigate', e => { r.code = e.httpResponseCode; nav(e.url); });
     w.addEventListener('did-navigate-in-page', e => { if (e.isMainFrame) nav(e.url); });
     w.addEventListener('page-title-updated', e => setSt(t, { title: String(e.title || '').slice(0, 200) }));
@@ -165,9 +181,10 @@ function load(t, force) {
     });
     w.src = t.url; st.appendChild(w); r.wv = w;
     setSt(t, { state: 'loading', title: '', captcha: '', signin: false, err: '' });
-    return;
+    return true;
   }
-  if (force) { setSt(t, { state: 'loading', captcha: '', err: '' }); try { r.wv.loadURL(t.url); } catch (e) { r.wv.src = t.url; } }
+  if (force) { setSt(t, { state: 'loading', captcha: '', err: '' }); try { r.wv.loadURL(t.url); } catch (e) { r.wv.src = t.url; } return true; }
+  return false;
 }
 const timers = {};
 function arm(t) {
@@ -188,7 +205,7 @@ function arm(t) {
     if (['product', 'cart', 'checkout', 'filling', 'confirmed'].includes(s.stage) && !(s.stage === 'product' && monOn(t))) return;
     // Respect a recent block cool-down.
     if (r?.blockUntil && Date.now() < r.blockUntil) return;
-    try { w.reload(); } catch (e) {}
+    gate(t, () => { w.reload(); });
   }, Math.max(15000, interval));
 }
 // ---------- manual intervention ----------
@@ -237,6 +254,47 @@ async function shot(t, why) {
 }
 const PRIO = { high: 0, normal: 1, low: 2 }, byPrio = (a, b) => (PRIO[a.prio] ?? 1) - (PRIO[b.prio] ?? 1);
 
+// ---------- load slots: how many tasks load at once (Settings → Performance) ----------
+// Automatic loads (startup, auto-refresh, retries) wait for a free slot, high priority first. Loads you start go straight away.
+let Q = []; const inflight = new Map();
+function gate(t, fn) {
+  const q = Q.find(x => x.t === t); if (q) q.fn = fn; else Q.push({ t, fn, at: Date.now() });
+  pump();
+}
+function pump() {
+  const lim = +S.opts.concurrency || 0;
+  Q.sort((a, b) => byPrio(a.t, b.t) || a.at - b.at);
+  while (Q.length && (!lim || inflight.size < lim)) {
+    const { t, fn } = Q.shift(); if (!rt[t.id]) continue;
+    inflight.set(t.id, Date.now());
+    let started = false; try { started = fn() !== false; } catch (e) {}
+    if (!started) inflight.delete(t.id);
+  }
+  draw();
+}
+function done(t) { if (inflight.delete(t.id)) pump(); }
+window.msmDebug = () => ({ queued: Q.map(x => x.t.name), loading: [...inflight.keys()].map(id => S.tasks.find(t => t.id === id)?.name || id) }); // for tests and troubleshooting
+// Page-load timeout: a load still spinning after the limit is stopped and counted as a failure (then retried with backoff).
+function checkTimeouts() {
+  const lim = (+S.opts.timeout || 0) * 1000, now = Date.now();
+  for (const t of S.tasks) {
+    const r = rt[t.id]; if (!r?.wv) continue;
+    if (lim && r.st.state === 'loading' && r.t0 && now - r.t0 > lim && !inQueue(t)) {
+      r.t0 = 0; setSt(t, { err: `page took over ${S.opts.timeout}s to load (timed out)` }); try { r.wv.stop(); } catch (e) {}
+      done(t); scheduleRetry(t, `Page took over ${S.opts.timeout}s to load (timed out)`); // a stopped load doesn't always report back
+    }
+  }
+  for (const [id, at] of inflight) if (now - at > (lim || 60000) + 15000) { inflight.delete(id); pump(); } // never let a slot get stuck
+}
+// Scheduled stop: the task pauses itself at the time you set.
+const stopTimers = {};
+function armStop(t) {
+  clearTimeout(stopTimers[t.id]);
+  const at = t.stop ? new Date(t.stop).getTime() : 0;
+  if (!at || at <= Date.now() || t.paused) return;
+  stopTimers[t.id] = setTimeout(() => { log(t, 'stopped on schedule'); pauseTask(t); t.stop = undefined; save(); }, Math.min(at - Date.now(), 2 ** 31 - 1));
+}
+
 // A refresh you asked for: clears any retry count and loads the page again.
 function refresh(t) {
   const r = rt[t.id]; if (!r) return;
@@ -261,7 +319,7 @@ function scheduleRetry(t, why, minSec) {
   const sec = Math.max(minSec || 0, M.backoffDelay(r.fails, S.opts.retry));
   r.retryAt = Date.now() + sec * 1000;
   log(t, `${why.toLowerCase()}; retry ${r.fails}${retryLimit() ? '/' + retryLimit() : ''} in ${M.dur(sec)}`, true);
-  r.retryT = setTimeout(() => { r.retryAt = 0; if (!t.paused && !inQueue(t) && r.wv) { try { r.wv.reload(); } catch (e) { load(t, true); } } }, sec * 1000);
+  r.retryT = setTimeout(() => { r.retryAt = 0; if (!t.paused && !r.hold && !inQueue(t) && r.wv) gate(t, () => { try { r.wv.reload(); } catch (e) { return load(t, true); } }); }, sec * 1000);
   setSt(t, {});
 }
 // Runs after every page load: retry bookkeeping, then price / stock reading and alerts.
@@ -269,6 +327,7 @@ async function afterLoad(t) {
   const r = rt[t.id]; if (!r?.wv) return;
   if (r.t0) { stat(t, 'ms', Date.now() - r.t0); r.t0 = 0; }
   stat(t, 'checks');
+  if (r.retryAt > Date.now()) return; // a retry is already booked (for example after a timeout)
   const s = r.st, rateLimited = [429, 503].includes(r.code) || /too many requests|rate limit/i.test(s.title || '');
   if (s.err) return scheduleRetry(t, s.err[0].toUpperCase() + s.err.slice(1));
   // Rate limits: wait out the block cool-down at least, and back off further each time. Other blocks stay paused for you (see classify).
@@ -385,7 +444,7 @@ function add(name, url, ev, group, mode) {
 let undo;
 function remove(t) {
   const i = S.tasks.indexOf(t); if (i < 0) return;
-  clearInterval(timers[t.id]); rt[t.id].el.remove(); delete rt[t.id];
+  clearInterval(timers[t.id]); clearTimeout(stopTimers[t.id]); done(t); Q = Q.filter(x => x.t !== t); rt[t.id].el.remove(); delete rt[t.id];
   S.tasks.splice(i, 1); if (S.openId === t.id) S.openId = null;
   save(); log(t, 'task deleted'); draw();
   clearTimeout(undo?.timer);
@@ -477,13 +536,19 @@ function paint() {
   if (page === 'logs') {
     const f = $('logFilter').value, ft = $('logTask'), keepT = ft.value;
     ft.innerHTML = '<option value="">All tasks</option>' + T.map(t => `<option value="${esc(t.name)}">${esc(t.name)}</option>`).join(''); ft.value = T.some(t => t.name === keepT) ? keepT : '';
-    const rows = LOG.filter(l => (f !== 'bad' || l.bad) && (!ft.value || l.text.startsWith(ft.value + ': ')));
-    $('logAll').innerHTML = rows.length ? rows.map(l => `<li><time>${time(l.at)}</time><span class="${l.bad ? 'bad' : ''}">${esc(l.text)}</span></li>`).join('') : '<li class="empty">Nothing here yet.</li>';
+    const fc = $('logCat'); if (fc.options.length < 2) fc.innerHTML += CATS.map(c => `<option>${c}</option>`).join('');
+    fc.disabled = f !== 'bad';
+    const count = {}; ERRS.forEach(e => { count[e.cat] = (count[e.cat] || 0) + 1; });
+    $('catSum').innerHTML = CATS.filter(c => count[c]).map(c => `<span class="chip" data-cat="${esc(c)}">${esc(c)} <b>${count[c]}</b></span>`).join('') || '<span class="sub">No errors saved.</span>';
+    const day = d => new Date(d).toLocaleDateString([], { month: 'short', day: 'numeric' });
+    $('logAll').innerHTML = f === 'bad'
+      ? (ERRS.filter(e => (!fc.value || e.cat === fc.value) && (!ft.value || e.task === ft.value)).map(e => `<li><time>${day(e.at)} ${time(e.at)}</time><span class="pill ${e.cat === 'Alert' ? 'warn' : 'bad'}">${esc(e.cat)}</span><span class="${e.cat === 'Alert' ? '' : 'bad'}">${e.task ? `<b>${esc(e.task)}</b>: ` : ''}${esc(e.text)}${e.url ? ` <span class="sub">(${esc(host(e.url))})</span>` : ''}</span></li>`).join('') || '<li class="empty">Nothing matches.</li>')
+      : (LOG.filter(l => !ft.value || l.text.startsWith(ft.value + ': ')).map(l => `<li><time>${time(l.at)}</time><span class="${l.bad ? 'bad' : ''}">${esc(l.text)}</span></li>`).join('') || '<li class="empty">Nothing here yet.</li>');
     $('shotList').innerHTML = SHOTS.length ? SHOTS.map(shotHtml).join('') : '<p class="empty">A screenshot is saved automatically when a task fails to load, is held for a robot check, or is blocked. You can also take one from a task\'s History.</p>';
   }
   $('log').innerHTML = LOG.length ? LOG.map(l => `<li><time>${time(l.at)}</time><span class="${l.bad ? 'bad' : ''}">${esc(l.text)}</span></li>`).join('') : '<li class="empty">Activity shows up here as tasks load.</li>';
   $('capList').innerHTML = need.length ? need.map(t => `<div class="capitem"><span class="dot" style="background:${COLORS[t.c]}"></span><b>${esc(t.name)}</b><span>${esc(rt[t.id]?.hold ? label(t)[1] : st(t).need || st(t).captcha)} on ${esc(host(st(t).live || t.url))}</span><span class="acts"><button class="primary" data-id="${esc(t.id)}">${st(t).need || rt[t.id]?.hold ? 'Open' : 'Solve'}</button>${rt[t.id]?.hold ? `<button data-unhold="${esc(t.id)}">Resume</button>` : ''}<button data-g="grid" data-group="${esc(t.group)}" title="Show this group in Grid">Grid</button></span></div>`).join('') : '<p class="empty">Nothing needs you right now. CAPTCHAs, robot checks, and Assisted task alerts (in stock, through the queue, page changed, checkout ready) show up here.</p>';
-  $('profRows').innerHTML = T.length ? T.map(t => `<tr data-id="${esc(t.id)}"><td><span class="dot" style="background:${COLORS[t.c]}"></span></td><td><b>${esc(t.name)}</b><div class="sub">Own cookies, logins and storage</div></td><td>${esc(host(st(t).live || t.url) || '—')}</td><td class="sub">${st(t).signin ? 'Showing a sign-in page' : rt[t.id]?.cookies == null ? '…' : rt[t.id].cookies ? rt[t.id].cookies + ' cookies saved' : 'No cookies yet'}</td><td><span class="pill ${label(t)[0]}">${esc(label(t)[1])}</span></td><td class="sub">${ago(st(t).at)}</td><td><span class="acts"><button data-r="open">Open</button><button data-r="re">Reload</button><button class="x" data-r="wipe">Clear profile</button></span></td></tr>`).join('') : none;
+  $('profRows').innerHTML = T.length ? T.map(t => `<tr data-id="${esc(t.id)}"><td><span class="dot" style="background:${COLORS[t.c]}"></span></td><td><b>${esc(t.name)}</b><div class="sub">Own cookies, logins and storage</div></td><td>${esc(host(st(t).live || t.url) || '—')}</td><td class="sub">${st(t).signin ? 'Showing a sign-in page' : rt[t.id]?.cookies == null ? '…' : rt[t.id].cookies ? rt[t.id].cookies + ' cookies saved' : 'No cookies yet'}</td><td class="sub">${!API.saveSession ? 'Needs app 2.3' : rt[t.id]?.snap ? 'Saved ' + new Date(rt[t.id].snap.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'None'}</td><td><span class="pill ${label(t)[0]}">${esc(label(t)[1])}</span></td><td class="sub">${ago(st(t).at)}</td><td><span class="acts"><button data-r="open">Open</button><button data-r="re">Reload</button>${API.saveSession ? `<button data-r="ssave" title="Keep an encrypted copy of this task's cookies">Save state</button><button data-r="srestore" ${rt[t.id]?.snap ? '' : 'disabled'} title="Put the saved cookies back into this task">Restore</button>` : ''}<button class="x" data-r="wipe">Clear profile</button></span></td></tr>`).join('') : none;
   $('newTask').disabled = T.length >= MAX;
   for (const t of T) { const sel = rt[t.id]?.el.querySelector('.wsel'); if (sel && document.activeElement !== sel) sel.innerHTML = walletOpts(t.wallet); }
   drawWallets(); drawLogins();
@@ -493,6 +558,7 @@ async function profInfo() {
   for (const t of S.tasks) {
     const n = await API.profileInfo(t.id).catch(() => null);
     if (n && rt[t.id]) rt[t.id].cookies = n.cookies;
+    if (API.sessionInfo && rt[t.id]) rt[t.id].snap = await API.sessionInfo(t.id).catch(() => null);
   }
   draw();
 }
@@ -727,14 +793,16 @@ function assistSummary(t) {
   return bits.join(' · ');
 }
 const startTimers = {};
+const startOf = t => t.start || (t.mode === 'assist' ? t.as?.start : '') || '';
 function waitStart(t) {
-  const at = t.mode === 'assist' && t.as?.start ? new Date(t.as.start).getTime() : 0;
+  const at = startOf(t) ? new Date(startOf(t)).getTime() : 0;
   clearTimeout(startTimers[t.id]);
   if (!at || at <= Date.now()) return false;
   const r = rt[t.id];
+  done(t); // its browser is put away until the start time, so it gives back its loading slot
   r.el.querySelector('.stage').innerHTML = `<div class="blank">Starts ${esc(whenTxt(at))}. It opens the page at that moment.</div>`;
   setSt(t, { state: 'waiting', err: '', captcha: '', stage: '', need: '', title: '' });
-  startTimers[t.id] = setTimeout(() => { log(t, 'started on schedule'); setSt(t, { state: '' }); load(t); }, Math.min(at - Date.now(), 2 ** 31 - 1));
+  startTimers[t.id] = setTimeout(() => { log(t, 'started on schedule'); setSt(t, { state: '' }); gate(t, () => load(t)); }, Math.min(at - Date.now(), 2 ** 31 - 1));
   return true;
 }
 function need(t, why) {
@@ -1308,6 +1376,20 @@ $('cookieForm').onsubmit = async e => {
   log(null, `Imported ${list.length} cookies into ${ts.length} task${ts.length === 1 ? '' : 's'} in ${cookieGroup}${failed ? `, ${failed} skipped` : ''}`, !!failed);
 };
 
+// ---------- browser sessions: save and restore a task's own cookies (encrypted, handled by the app shell) ----------
+async function saveSess(t) {
+  const r = await API.saveSession(t.id).catch(() => null);
+  $('sessMsg').textContent = r?.ok ? `Saved ${r.count} cookie${r.count === 1 ? '' : 's'} for ${t.name}.` : `Couldn't save ${t.name}'s state securely on this computer.`;
+  if (r?.ok) { rt[t.id].snap = { at: r.at }; log(t, `session state saved (${r.count} cookies)`); }
+  draw();
+}
+async function restoreSess(t) {
+  const r = await API.restoreSession(t.id).catch(() => null);
+  if (!r?.ok) { $('sessMsg').textContent = `Couldn't restore ${t.name}'s saved state.`; return; }
+  $('sessMsg').textContent = `Restored ${r.count} cookie${r.count === 1 ? '' : 's'} into ${t.name}${r.expired ? ` (${r.expired} had expired and were skipped)` : ''}. Reloading it now.`;
+  log(t, `session state restored (${r.count} cookies)`); refresh(t); profInfo();
+}
+
 // ---------- pause / resume any task ----------
 function pauseTask(t) {
   const r = rt[t.id]; if (!r) return;
@@ -1318,6 +1400,7 @@ function pauseTask(t) {
 function resumeTask(t) {
   const r = rt[t.id]; if (!r) return;
   if (t.mode === 'assist') startAssist(t); else { t.paused = false; arm(t); refresh(t); }
+  armStop(t);
   save(); log(t, 'resumed'); setSt(t, {});
 }
 
@@ -1327,7 +1410,8 @@ const MON_KEYS = ['stock', 'drop', 'change', 'page'];
 function editTask(t) {
   editT = t; const m = t.mon || {};
   $('editTitle').textContent = 'Edit ' + t.name;
-  $('e-name').value = t.name; $('e-group').value = t.group; $('e-prio').value = t.prio || 'normal'; $('e-url').value = t.url; $('e-mode').value = t.mode === 'assist' ? 'assist' : 'manual';
+  $('e-name').value = t.name; $('e-group').value = t.group; $('e-prio').value = t.prio || 'normal';
+  $('e-start').value = startOf(t); $('e-stop').value = t.stop || ''; $('e-url').value = t.url; $('e-mode').value = t.mode === 'assist' ? 'assist' : 'manual';
   const ev = $('e-every'); ev.value = String(+t.every || 0); if (ev.value !== String(+t.every || 0)) { ev.add(new Option(every(t.every), String(t.every))); ev.value = String(t.every); }
   MON_KEYS.forEach(k => { $('m-' + k).checked = !!m[k]; });
   $('m-below').value = m.below ?? ''; $('m-size').value = m.size || ''; $('m-text').value = m.text || '';
@@ -1344,6 +1428,9 @@ $('editForm').onsubmit = e => {
   }
   t.name = $('e-name').value.trim() || t.name; t.group = $('e-group').value.trim() || 'Main';
   t.prio = $('e-prio').value === 'normal' ? undefined : $('e-prio').value;
+  const st0 = startOf(t), st1 = $('e-start').value;
+  if (t.mode === 'assist' && t.as) { t.as.start = st1; t.start = undefined; } else t.start = st1 || undefined;
+  t.stop = $('e-stop').value || undefined; armStop(t);
   const mode = $('e-mode').value;
   if (mode === 'assist' && t.mode !== 'assist') { t.mode = 'assist'; t.as = t.as || { cookies: true, fillPay: true, fillLogin: true, watch: '', text: '', region: S.opts.region || '', start: '' }; }
   if (mode === 'manual' && t.mode === 'assist') { const r = rt[t.id]; t.mode = 'manual'; clearTimeout(r.kwT); r.kw = null; r.crawl = null; }
@@ -1357,10 +1444,11 @@ $('editForm').onsubmit = e => {
   const r = rt[t.id];
   r.el.querySelector('.nm').textContent = t.name; r.el.querySelector('.pstat span').textContent = 'Profile: ' + t.name;
   r.el.querySelector('.every').value = String(t.every);
+  if (st1 !== st0) { const rr = rt[t.id]; clearTimeout(startTimers[t.id]); if (rr.wv && waitStart(t)) rr.wv = null; else if (!rr.wv && !waitStart(t)) gate(t, () => load(t)); }
   const moved = url && url !== t.url;
   if (moved) { t.url = url; t.last = null; }
   save(); arm(t);
-  if (moved) refresh(t); else if (monOn(t) && r.st.state === 'loaded') readProd(t);
+  if (moved) { clearTimeout(r.retryT); r.retryAt = 0; r.fails = 0; if (r.wv) load(t, true); } else if (monOn(t) && r.st.state === 'loaded') readProd(t);
   log(t, 'task settings saved' + (monOn(t) ? ' (alerts on)' : '')); draw();
 };
 $('e-hist').onclick = () => { const t = editT; $('editDlg').close(); if (t) openHist(t); };
@@ -1374,6 +1462,8 @@ function drawHist() {
   $('histNow').innerHTML = `<p class="sub">${esc(host(s.live || t.url))} · ${esc(label(t)[1])} · last check ${ago(s.at)}${t.paused ? ' · paused' : ''}</p>` + (p ? `<p><b>${esc(p.name || 'Product')}</b> <span class="pill ${stockTxt(t)[0]}">${esc(stockTxt(t)[1])}</span> ${esc(priceTxt(t))}</p>${p.sizes?.length ? `<div class="chips">${p.sizes.map(x => `<span class="chip ${x.in ? 'in' : 'out'}">${esc(x.v)}</span>`).join('')}</div>` : ''}` : '<p class="sub">No product reading yet.</p>');
   $('histNow').innerHTML += `<p class="sub">This session: ${esc(statTxt(t))}${r.stats?.alerts ? ` · ${r.stats.alerts} alert${r.stats.alerts === 1 ? '' : 's'}` : ''}${r.stats?.last ? ` · last load ${(r.stats.last / 1000).toFixed(1)}s` : ''}</p>`
     + (SHOTS.some(x => x.id === t.id) ? `<div class="shots">${SHOTS.filter(x => x.id === t.id).map(shotHtml).join('')}</div>` : '');
+  const tc = {}; ERRS.filter(e => e.id === t.id && e.cat !== 'Alert').forEach(e => { tc[e.cat] = (tc[e.cat] || 0) + 1; });
+  if (Object.keys(tc).length) $('histNow').innerHTML += `<p class="sub">Saved failures: ${Object.entries(tc).map(([c, n]) => esc(c) + ' ' + n).join(' · ')}</p>`;
   const H = r.hist || [];
   $('histList').innerHTML = H.length ? H.map(h => `<li><time>${time(h.at)}</time><span class="${h.bad ? 'bad' : ''}">${esc(h.text)}</span></li>`).join('') : '<li class="empty">Nothing yet this session.</li>';
 }
@@ -1382,7 +1472,10 @@ const shotHtml = x => `<figure class="shot"><img src="${x.url}" alt="Screenshot 
 document.addEventListener('click', e => { const i = e.target.closest('img[data-big]'); if (i) i.closest('.shot').classList.toggle('big'); });
 $('h-shot').onclick = () => { const t = S.tasks.find(x => x.id === histId); if (t) shot(t, 'taken by you'); };
 $('h-edit').onclick = () => { const t = S.tasks.find(x => x.id === histId); $('histDlg').close(); if (t) editTask(t); };
-$('logFilter').onchange = $('logTask').onchange = draw;
+$('logFilter').onchange = $('logTask').onchange = $('logCat').onchange = draw;
+$('errClear').onclick = () => { if (!confirm('Clear the saved error history?')) return; ERRS = []; localStorage.setItem('msmErrors', '[]'); draw(); };
+document.addEventListener('click', e => { const c = e.target.closest('#catSum [data-cat]'); if (!c) return; $('logFilter').value = 'bad'; $('logCat').value = c.dataset.cat; draw(); });
+for (const [id, k] of [['optConc', 'concurrency'], ['optTimeout', 'timeout']]) { $(id).value = String(S.opts[k]); $(id).onchange = () => { S.opts[k] = +$(id).value; save(); pump(); }; }
 $('notesClear').onclick = () => { NOTES = []; localStorage.setItem('msmNotes', '[]'); draw(); };
 document.addEventListener('click', e => { const n = e.target.closest('#notes [data-note]'); if (!n) return; const t = S.tasks.find(x => x.id === n.dataset.note); if (t) openHist(t); });
 
@@ -1475,6 +1568,8 @@ document.addEventListener('click', e => {
   if (a === 'hist') return openHist(t);
   if (a === 'pause') return pauseTask(t);
   if (a === 'unhold') return unhold(t);
+  if (a === 'ssave') return saveSess(t);
+  if (a === 'srestore') return restoreSess(t);
   if (a === 'resume') return resumeTask(t);
   if (a === 'open') openTask(t.id);
   if (a === 're') refresh(t);
@@ -1522,6 +1617,7 @@ for (const [id, k] of [['optEvery', 'every'], ['optZoom', 'zoom']]) { $(id).valu
 let tick = 0;
 setInterval(() => {
   for (const t of S.tasks) { const r = rt[t.id]; if (r?.st.captcha && Date.now() - (r.capSeen || 0) > 8000) setSt(t, { captcha: '' }); }
+  checkTimeouts();
   if (document.hasFocus() && document.activeElement?.tagName === 'WEBVIEW') lastAct = Date.now(); // typing or clicking inside a task
   if (S.opts.pin && +S.opts.lockAfter && !locked && Date.now() - lastAct > S.opts.lockAfter * 60000) lockApp();
   $('clock').textContent = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });

@@ -120,9 +120,9 @@
    <p class="sub" id="lMsg"></p>
    <div class="addrow" style="justify-content:flex-end"><button type="button" id="lCancel">Cancel</button><button class="primary">Save login</button></div>
   </form>
-  <h2 style="margin-top:6px">Browser profiles</h2>
-  <p class="lead">Every task has its own browser profile, like a separate Chrome user. Logins, cookies, saved data and cache never mix between tasks. Clearing a profile signs that task out of everything.</p>
-  <div class="box"><table class="tbl full"><thead><tr><th></th><th>Profile</th><th>Used by</th><th>Saved data</th><th>Status</th><th>Last loaded</th><th></th></tr></thead><tbody id="profRows"></tbody></table></div>
+  <h2 style="margin-top:6px">Browser sessions</h2>
+  <p class="lead">Every task has its own browser profile, like a separate Chrome user. Logins, cookies, saved data and cache never mix between tasks, and they stay signed in between restarts. <b>Save state</b> keeps an encrypted copy of that task's cookies on this computer, and <b>Restore</b> puts them back into the same task, for example after you clear it or a site signs you out. <b>Open</b> shows the live browser so you can use it yourself. Clearing a profile signs that task out of everything.</p>
+  <div class="box"><table class="tbl full"><thead><tr><th></th><th>Profile</th><th>Used by</th><th>Saved data</th><th>Saved state</th><th>Status</th><th>Last loaded</th><th></th></tr></thead><tbody id="profRows"></tbody></table><p class="sub" id="sessMsg"></p></div>
  </section>
 
  <section id="page-alerts" class="page">
@@ -157,9 +157,11 @@
 
  <section id="page-logs" class="page">
   <div class="box"><div class="boxh"><h2>Activity and errors</h2>
-   <select id="logFilter" aria-label="Which entries"><option value="">Everything</option><option value="bad">Errors and alerts only</option></select>
+   <select id="logFilter" aria-label="Which entries"><option value="">Everything (this session)</option><option value="bad">Errors and alerts (saved history)</option></select>
+   <select id="logCat" aria-label="Failure type"><option value="">Any type</option></select>
    <select id="logTask" aria-label="Which task"><option value="">All tasks</option></select></div>
-   <ol id="logAll" class="loglist tall"></ol></div>
+   <div id="catSum" class="chips"></div>
+   <ol id="logAll" class="loglist tall"></ol><div class="addrow" style="justify-content:flex-end"><button type="button" id="errClear">Clear saved error history</button></div></div>
   <div class="box"><div class="boxh"><h2>Screenshots</h2><span class="sub">Taken when a task fails, is blocked or is held for a robot check. Click one to enlarge. Kept until you close the app.</span></div><div id="shotList" class="shots"></div></div>
  </section>
 
@@ -173,6 +175,11 @@
    <label class="field">First retry after <select id="optRBase"><option value="15">15 seconds</option><option value="30">30 seconds</option><option value="60">1 minute</option><option value="120">2 minutes</option></select></label>
    <label class="field">Longest wait <select id="optRMax"><option value="120">2 minutes</option><option value="300">5 minutes</option><option value="600">10 minutes</option><option value="1800">30 minutes</option><option value="3600">1 hour</option></select></label>
    <label class="field">Stop retrying after <select id="optRLimit"><option value="3">3 tries</option><option value="5">5 tries</option><option value="8">8 tries</option><option value="12">12 tries</option><option value="0">Never stop</option></select></label>
+  </div>
+  <div class="box"><div class="boxh"><h2>Performance</h2></div>
+   <p class="lead">Limits how many tasks load a page at the same moment, which keeps the app light on slower computers. Automatic loads (opening the app, auto-refresh and retries) wait their turn, high-priority tasks first. A page that keeps loading past the timeout is stopped and retried like any other failure.</p>
+   <label class="field">Pages loading at once <select id="optConc"><option value="0">No limit</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="6">6</option><option value="8">8</option></select></label>
+   <label class="field">Page load timeout <select id="optTimeout"><option value="15">15 seconds</option><option value="30">30 seconds</option><option value="60">1 minute</option><option value="120">2 minutes</option><option value="0">No timeout</option></select></label>
   </div>
   <div class="box"><div class="boxh"><h2>Security</h2></div>
    <p class="lead">Checkout profiles and saved logins are encrypted with your computer's keychain, and the card security code (CVV) is never saved. A PIN adds a lock screen. While the app is locked, profiles and logins are not loaded at all, so nobody can view, change or fill them. Tasks keep running behind the lock.</p>
@@ -235,6 +242,8 @@
    <label style="grid-column:1/-1">Web address<input id="e-url" spellcheck="false" autocomplete="off"></label>
    <label>Check every<select id="e-every"><option value="0">Off</option><option value="15">15 seconds</option><option value="30">30 seconds</option><option value="60">1 minute</option><option value="300">5 minutes</option><option value="900">15 minutes</option></select></label>
    <label>Priority<select id="e-prio"><option value="high">High</option><option value="normal">Normal</option><option value="low">Low</option></select></label>
+   <label>Start at (optional)<input type="datetime-local" id="e-start" step="1"></label>
+   <label>Stop at (optional)<input type="datetime-local" id="e-stop" step="1"></label>
    <label>Type<select id="e-mode"><option value="manual">Manual</option><option value="assist">Assisted</option></select></label>
   </div>
   <h3>Alert me when</h3>

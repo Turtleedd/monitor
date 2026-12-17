@@ -24,6 +24,7 @@ test.before(async () => {
     env: { ...process.env, MSM_LOCAL_UI: '1', MSM_USER_DATA: dataDir }
   });
   win = await app.firstWindow();
+  win.on('dialog', d => d.accept()); // confirm() prompts, like "Clear profile?"
   if (process.env.MSM_TEST_DEBUG) { win.on('console', m => console.log('[ui]', m.text())); win.on('pageerror', e => console.log('[ui error]', e.message)); }
   await win.waitForSelector('#dashMon');
 });
@@ -112,7 +113,7 @@ test('rate limits (429) back off and recover', async () => {
 });
 
 test('network errors retry with backoff', async () => {
-  await addTask('Offline', 'http://127.0.0.1:9/');
+  await addTask('Offline', 'http://127.0.0.1:47999/');
   await until(async () => /retry 1\/8 in/.test(await text(row('Offline'))), 15000, 'retry label');
   await until(async () => /retry 2\/8 in (2\d|3\d)s/.test(await text(row('Offline'))), 40000, 'second retry waits about twice as long');
 });
@@ -164,4 +165,71 @@ test('priority puts high tasks first and sessions page lists every profile', asy
   await until(async () => /Cap/.test(await text(win.locator('#dashMon tr').first())), 5000, 'Cap first');
   await win.click('#nav [data-page=profiles]');
   assert.equal(await win.locator('#profRows tr').count(), 6);
+});
+
+const localTime = ms => { const d = new Date(Date.now() + ms); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 19); };
+const dashTask = name => win.locator('#dashTasks tr', { hasText: name });
+
+test('session manager: save state, clear the profile, restore it', async () => {
+  await addTask('Sess', S.url + '/login-set');
+  await until(async () => /Signed in now/.test(await text(dashTask('Sess'))), 15000, 'cookie set');
+  await win.click('#nav [data-page=profiles]');
+  const prow = win.locator('#profRows tr', { hasText: 'Sess' });
+  await prow.locator('[data-r=ssave]').click();
+  await until(async () => /Saved 1 cookie/.test(await text(win.locator('#sessMsg'))), 10000, 'saved');
+  assert.ok(fs.readdirSync(path.join(dataDir, 'sessions')).length === 1, 'encrypted snapshot on disk');
+  assert.ok(!fs.readFileSync(path.join(dataDir, 'sessions', fs.readdirSync(path.join(dataDir, 'sessions'))[0])).includes('abc123'), 'not plain text');
+  await win.click('#nav [data-page=dashboard]');
+  await row('Sess').locator('[data-r=edit]').click();
+  await win.fill('#e-url', S.url + '/whoami');
+  await win.click('#editForm button[value=ok]');
+  await until(async () => /Hello again/.test(await text(dashTask('Sess'))), 15000, 'signed in');
+  await win.click('#nav [data-page=profiles]');
+  await win.locator('#profRows tr', { hasText: 'Sess' }).locator('[data-r=wipe]').click();
+  await win.click('#nav [data-page=dashboard]');
+  await until(async () => /Not signed in/.test(await text(dashTask('Sess'))), 15000, 'signed out after clear');
+  await win.click('#nav [data-page=profiles]');
+  await win.locator('#profRows tr', { hasText: 'Sess' }).locator('[data-r=srestore]').click();
+  await until(async () => /Restored 1 cookie/.test(await text(win.locator('#sessMsg'))), 10000, 'restored');
+  await win.click('#nav [data-page=dashboard]');
+  await until(async () => /Hello again/.test(await text(dashTask('Sess'))), 15000, 'signed in again');
+});
+
+test('scheduling: start at and stop at work for manual tasks', async () => {
+  await addTask('Later', S.url + '/product/cap');
+  await row('Later').locator('[data-r=edit]').click();
+  await win.fill('#e-start', localTime(8000));
+  await win.fill('#e-stop', localTime(16000));
+  await win.click('#editForm button[value=ok]');
+  await until(async () => /Starts/.test(await text(row('Later'))), 5000, 'waiting to start');
+  await until(async () => /On product page/.test(await text(row('Later'))), 20000, 'started on schedule');
+  await until(async () => /Paused/.test(await text(row('Later'))), 20000, 'stopped on schedule');
+});
+
+test('performance: load slots queue automatic loads, and slow pages time out', async () => {
+  await win.click('#nav [data-page=settings]');
+  await win.selectOption('#optConc', '1');
+  await win.selectOption('#optTimeout', '15');
+  for (const n of ['Slow A', 'Slow B', 'Slow C']) {
+    await addTask(n, S.url + '/slow');
+    const r = row(n); await r.locator('[data-r=edit]').click();
+    await win.fill('#e-start', localTime(4000)); await win.click('#editForm button[value=ok]');
+  }
+  await until(async () => /Waiting for a free loading slot/.test(await text(win.locator('#dashMon'))), 15000, 'a queued load');
+  if (process.env.MSM_TEST_DEBUG) setTimeout(async () => console.log('slots', await win.evaluate(() => window.msmDebug())), 12000);
+  for (const n of ['Slow A', 'Slow B', 'Slow C']) await until(async () => /Slow page/.test(await text(dashTask(n))), 30000, n + ' loaded in turn');
+  await win.click('#nav [data-page=settings]');
+  await win.selectOption('#optConc', '0');
+  await addTask('Hang', S.url + '/hang');
+  await until(async () => /timed out\): retry 1/i.test(await text(row('Hang'))), 30000, 'timeout then retry');
+});
+
+test('logs: failures are sorted into types and kept', async () => {
+  await win.click('#nav [data-page=logs]');
+  await win.selectOption('#logFilter', 'bad');
+  const sum = await text(win.locator('#catSum'));
+  for (const c of ['Network', 'Timeout', 'Rate limit', 'Robot check']) assert.match(sum, new RegExp(c));
+  await win.selectOption('#logCat', 'Timeout');
+  await until(async () => !/Offline/.test(await text(win.locator('#logAll'))), 5000, 'filtered list');
+  assert.match(await text(win.locator('#logAll')), /Hang/);
 });

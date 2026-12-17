@@ -25,6 +25,10 @@ function start(port = 0) {
     }
     // A stand-in robot check that goes away by itself after a few seconds, the way it would once you solved it.
     if (p === '/check') return page(s, `<title>Checkout | Test Shop</title><h1>One moment</h1><div class="g-recaptcha" style="width:300px;height:80px;background:#ddd">robot check</div><script>setTimeout(() => document.querySelector('.g-recaptcha').remove(), ${+state.checkMs || 6000})</script>`);
+    if (p === '/login-set') { s.setHeader('set-cookie', 'sid=abc123; Path=/; Max-Age=86400'); return page(s, '<title>Signed in now</title>ok'); }
+    if (p === '/whoami') return page(s, /sid=abc123/.test(q.headers.cookie || '') ? '<title>Hello again</title>' : '<title>Not signed in</title>');
+    if (p === '/slow') return setTimeout(() => page(s, '<title>Slow page</title>slow'), 2500);
+    if (p === '/hang') return; // never answers
     if (p === '/denied') return page(s, '<title>Access Denied</title>Access denied', 403);
     page(s, '<title>Not found</title>nf', 404);
   });
