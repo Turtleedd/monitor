@@ -132,8 +132,9 @@
 <dialog id="asDlg">
  <form method="dialog" id="asForm">
   <h2 id="asTitle">Assisted settings</h2>
-  <p class="sub">Assisted tasks do the waiting and typing. They stop and alert you for robot checks, and you add to cart and place every order yourself.</p>
+  <p class="sub">Assisted tasks do the waiting and typing. With keywords, the task searches the site, opens the best match and highlights Add to cart for you to click. It stops and alerts you for robot checks, and you add to cart and place every order yourself.</p>
   <div class="wgrid">
+   <label style="grid-column:1/-1">Find a product by keywords (optional)<input id="asKw" placeholder="for example: dunk low panda -kids   (put - before words to skip)" spellcheck="false"></label>
    <label>Start at (optional)<input type="datetime-local" id="asStart" step="1"></label>
    <label>Watch the page for<select id="asWatch"><option value="">Nothing</option><option value="stock">Back in stock</option><option value="change">Any page change</option><option value="text">Text appears…</option></select></label>
    <label>Refresh while watching<select id="asEvery"><option value="0">Off</option><option value="15">Every 15s</option><option value="30">Every 30s</option><option value="60">Every 1m</option><option value="300">Every 5m</option></select></label>

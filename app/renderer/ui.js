@@ -471,6 +471,7 @@ const WATCH = { '': 'Not watching', stock: 'Back in stock', change: 'Any page ch
 function assistSummary(t) {
   const a = t.as || {}, bits = ['Assisted'];
   if (a.start && new Date(a.start) > Date.now()) bits.push('starts ' + whenTxt(a.start));
+  if (a.keywords) bits.push('finding: ' + a.keywords);
   if (a.watch) bits.push('watching: ' + (a.watch === 'text' ? `"${a.text}"` : WATCH[a.watch].toLowerCase()));
   return bits.join(' · ');
 }
@@ -524,6 +525,7 @@ async function helpers(t) {
 async function assistAfterLoad(t, prev, stage) {
   const a = t.as || {}, r = rt[t.id], page = r.st.live || t.url;
   if (prev === 'queue' && stage !== 'queue') need(t, 'Through the queue');
+  if (a.keywords && stage !== 'queue' && r.kw !== 'found') return kwStep(t);
   if (stage === 'queue' && prev !== 'queue') log(t, 'waiting in the queue; auto-refresh is paused so it keeps its place');
   if (stage === 'filling' && a.fillPay && t.wallet && r.filled !== 'pay|' + page) { r.filled = 'pay|' + page; await autofill(t); need(t, 'Checkout ready for you'); }
   if ((r.st.signin || r.st.loginForm) && a.fillLogin && r.filled !== 'login|' + page) { const m = loginsFor(t); if (m.length === 1) { r.filled = 'login|' + page; fillLogin(t, m[0]); } }
@@ -532,7 +534,7 @@ async function assistAfterLoad(t, prev, stage) {
     const low = tx.toLowerCase();
     if (a.watch === 'stock') {
       const out = /sold out|out of stock|currently unavailable|notify me when|coming soon/.test(low), buy = /add to (cart|bag|basket)|buy now|in stock/.test(low);
-      if (buy && !out) need(t, 'Back in stock');
+      if (buy && !out) { need(t, 'Back in stock'); highlightCart(t); }
     } else if (a.watch === 'text' && a.text && low.includes(a.text.toLowerCase())) need(t, `Found "${a.text}"`);
     else if (a.watch === 'change') {
       const sig = tx.replace(/\d{1,2}:\d{2}(:\d{2})?|\s+/g, ' ').trim();
@@ -545,7 +547,7 @@ let asEditing = null;
 function editAssist(t) {
   asEditing = t; const a = t.as || {};
   $('asTitle').textContent = 'Assisted settings: ' + t.name;
-  $('asStart').value = a.start || ''; $('asWatch').value = a.watch || ''; $('asText').value = a.text || ''; $('asEvery').value = String(t.every || 0);
+  $('asKw').value = a.keywords || ''; $('asStart').value = a.start || ''; $('asWatch').value = a.watch || ''; $('asText').value = a.text || ''; $('asEvery').value = String(t.every || 0);
   $('asCookies').checked = a.cookies !== false; $('asRegion').value = a.region || ''; $('asPay').checked = a.fillPay !== false; $('asLogin').checked = a.fillLogin !== false;
   $('asWallet').innerHTML = walletOpts(t.wallet); $('asText').hidden = $('asWatch').value !== 'text';
   $('asDlg').showModal();
@@ -553,15 +555,80 @@ function editAssist(t) {
 $('asWatch').onchange = () => { $('asText').hidden = $('asWatch').value !== 'text'; if ($('asWatch').value && !+$('asEvery').value) $('asEvery').value = '30'; };
 $('asForm').onsubmit = e => {
   const t = asEditing; if (!t || e.submitter?.value === 'cancel') return;
-  t.as = { start: $('asStart').value, watch: $('asWatch').value, text: $('asText').value.trim(), cookies: $('asCookies').checked, region: $('asRegion').value.trim(), fillPay: $('asPay').checked, fillLogin: $('asLogin').checked };
+  t.as = { keywords: $('asKw').value.trim(), start: $('asStart').value, watch: $('asWatch').value, text: $('asText').value.trim(), cookies: $('asCookies').checked, region: $('asRegion').value.trim(), fillPay: $('asPay').checked, fillLogin: $('asLogin').checked };
   if (t.as.region) S.opts.region = t.as.region;
   t.every = +$('asEvery').value; t.wallet = $('asWallet').value || undefined;
-  rt[t.id].base = null; rt[t.id].st.need = '';
+  rt[t.id].base = null; rt[t.id].st.need = ''; rt[t.id].kw = null; rt[t.id].kwMiss = null;
   save(); arm(t);
   const ev = rt[t.id].el.querySelector('.every'); if (ev) ev.value = String(t.every);
   if (rt[t.id].wv) { if (waitStart(t)) { rt[t.id].wv = null; } } else { clearTimeout(startTimers[t.id]); if (!waitStart(t)) load(t); }
+  if (t.as.keywords && rt[t.id].wv && rt[t.id].st.state === 'loaded') kwStep(t);
   log(t, 'assisted settings saved'); draw();
 };
+
+// ---------- keyword product finder (Assisted) ----------
+// Searches the site, opens the best-matching product page, then points at Add to cart. You click it.
+function siteSearch(q) {
+  const vis = el => { const b = el.getBoundingClientRect(); return b.width > 0 && b.height > 0 && !el.disabled; };
+  const box = [...document.querySelectorAll('input[type=search],input[name=q],input[name=query],input[name=search],input[name=keyword],input[name=keywords],input[name=k],input[name=searchTerm],input[role=combobox],input[placeholder*=search i],input[aria-label*=search i]')].find(vis);
+  if (!box) return false;
+  box.focus(); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(box, q);
+  box.dispatchEvent(new Event('input', { bubbles: true })); box.dispatchEvent(new Event('change', { bubbles: true }));
+  const f = box.form;
+  if (f) { const b = f.querySelector('button[type=submit],input[type=submit],button:not([type])'); if (b && vis(b)) b.click(); else if (f.requestSubmit) f.requestSubmit(); else f.submit(); }
+  else ['keydown', 'keypress', 'keyup'].forEach(k => box.dispatchEvent(new KeyboardEvent(k, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true })));
+  return true;
+}
+function pickProduct(q) {
+  const words = q.toLowerCase().split(/[\s,]+/).filter(Boolean), pos = words.filter(w => !w.startsWith('-')).map(w => w.replace(/^\+/, '')), neg = words.filter(w => w.startsWith('-') && w.length > 1).map(w => w.slice(1));
+  const vis = el => { const b = el.getBoundingClientRect(); return b.width > 0 && b.height > 0; };
+  let best = null;
+  for (const a of document.querySelectorAll('a[href]')) {
+    if (!vis(a) || /^(javascript:|#|mailto:)/.test(a.getAttribute('href')) || a.href === location.href) continue;
+    if (a.closest('header,nav,footer,[role=navigation]')) continue;
+    const card = a.closest('li,article,[class*=product i],[class*=item i],[class*=card i],[class*=tile i]') || a;
+    const txt = (a.innerText + ' ' + (a.title || '') + ' ' + (a.getAttribute('aria-label') || '') + ' ' + [...a.querySelectorAll('img')].map(i => i.alt).join(' ') + ' ' + (card !== a ? card.innerText.slice(0, 300) : '')).toLowerCase();
+    if (neg.some(w => txt.includes(w))) continue;
+    const hit = pos.filter(w => txt.includes(w)).length;
+    if (!hit) continue;
+    const score = hit / pos.length + (/\/(product|products|p|dp|item|itm|ip|t)\/|\/sku\/|[?&](pid|sku)=/.test(a.href) ? 0.2 : 0) + (a.querySelector('img') ? 0.05 : 0);
+    if (!best || score > best.score) best = { score, href: a.href, text: (a.innerText || a.title || '').trim().slice(0, 80), all: hit === pos.length };
+  }
+  return best && (best.all || best.score >= 0.6) ? best : null;
+}
+function pointAtCart() {
+  const vis = el => { const b = el.getBoundingClientRect(); return b.width > 0 && b.height > 0; };
+  const b = [...document.querySelectorAll('button,input[type=submit],a,[role=button]')].find(el => vis(el) && /add to (cart|bag|basket)|buy now|add to order/i.test(el.innerText || el.value || el.getAttribute('aria-label') || ''));
+  if (!b) return false;
+  b.scrollIntoView({ block: 'center' });
+  b.style.outline = '4px solid #2bd4b4'; b.style.outlineOffset = '3px'; b.style.boxShadow = '0 0 0 9px rgba(43,212,180,.35)';
+  return true;
+}
+async function highlightCart(t) { let ok = false; try { ok = await rt[t.id].wv.executeJavaScript(`(${pointAtCart.toString()})()`); } catch (e) {} if (ok) log(t, 'Add to cart is highlighted for you'); }
+async function kwStep(t) {
+  const r = rt[t.id], a = t.as || {}, q = a.keywords; if (!r?.wv || !q) return;
+  const js = (fn, arg) => r.wv.executeJavaScript(`(${fn.toString()})(${JSON.stringify(arg)})`).catch(() => null);
+  if (!r.kw) {
+    r.kw = 'searching'; log(t, `searching the site for "${q}"`);
+    const ok = await js(siteSearch, q.split(/\s+/).filter(w => !w.startsWith('-')).map(w => w.replace(/^\+/, '')).join(' '));
+    if (!ok) { const u = new URL(r.st.live || t.url); r.wv.loadURL(`${u.origin}/search?q=${encodeURIComponent(q.replace(/(^|\s)-\S+/g, '').trim())}`); }
+    // Some sites update results without loading a new page, so look again shortly.
+    setTimeout(() => { if (r.kw === 'searching') { r.kw = 'results'; kwStep(t); } }, 5000);
+    return;
+  }
+  if (r.kw === 'searching') r.kw = 'results';
+  if (r.kw === 'results') {
+    const best = await js(pickProduct, q);
+    if (best?.href) { r.kw = 'opening'; log(t, `opening best match: ${best.text || best.href}`); r.wv.loadURL(best.href); }
+    else if (r.kwMiss !== (r.st.live || t.url)) { r.kwMiss = r.st.live || t.url; log(t, `no product matching "${q}" yet${+t.every ? '; checking again on each refresh' : ''}`); }
+    return;
+  }
+  if (r.kw === 'opening') {
+    r.kw = 'found';
+    need(t, 'Found product: ' + (r.st.title || 'match'));
+    await highlightCart(t);
+  }
+}
 
 // ---------- grid view ----------
 function place() {
