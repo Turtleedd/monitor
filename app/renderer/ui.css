@@ -269,3 +269,24 @@ dt{color:var(--mute)}dd{margin:0}
 .stats{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))!important}
 @media(max-width:1100px){.tbl.mon th:nth-child(3),.tbl.mon td:nth-child(3),.tbl.mon th:nth-child(6),.tbl.mon td:nth-child(6){display:none}.tbl.mon td:nth-child(2){min-width:150px}.tbl.mon td:nth-child(7){min-width:90px}}
 @media(max-width:900px){.tbl.mon th:nth-child(5),.tbl.mon td:nth-child(5){display:none}}
+/* ---------- 3.0 ---------- */
+#top{gap:16px}
+#subnav{display:flex;gap:4px;margin-right:auto}
+#subnav button{border:0;background:none;color:var(--mute);min-height:32px;padding:0 12px;border-radius:8px;font-weight:500;display:inline-flex;gap:6px;align-items:center}
+#subnav button:hover{color:var(--ink);background:var(--card)}
+#subnav button.on{color:var(--ink);background:var(--raise)}
+#subnav .badge:empty{display:none}
+.stat small{font-size:12px;margin-top:2px}
+.stat.paused{--c:var(--mute)}
+.health{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.health .pill{font-size:12px}
+#notes li.unread span b,#notesRecent li.unread,#changes li.unread{font-weight:600}
+#notes li.read,#notesRecent li.read,#changes li.read{opacity:.7}
+.loglist li .pill{flex:none}
+.steps{display:flex;gap:0;list-style:none;padding:0;margin:12px 0 0;font-size:12px}
+.steps li{flex:1;padding:6px 8px;background:var(--raise);color:var(--mute);border-right:2px solid var(--bg);text-align:center}
+.steps li:first-child{border-radius:8px 0 0 8px}.steps li:last-child{border-radius:0 8px 8px 0;border:0}
+.steps li.done{color:var(--ink)}.steps li.now{background:#16304f;color:var(--ink);font-weight:600}
+#grpBox>summary{font-weight:600;color:var(--ink)}
+#n-compat{display:block;margin-top:4px}
+.pane.snap{pointer-events:none}

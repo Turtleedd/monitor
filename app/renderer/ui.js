@@ -27,11 +27,21 @@ try { S = JSON.parse((API.load && await API.load()) || 'null'); } catch (e) { S 
 if (!S || !Array.isArray(S.tasks)) { try { const b = JSON.parse(localStorage.getItem(KEY)); if (b && Array.isArray(b.tasks)) { S = b; console.warn('tasks.json unreadable; restored from backup'); } } catch (e) {} }
 if (!S || !Array.isArray(S.tasks)) S = { tasks: [], opts: {} };
 S.tasks.forEach(t => { t.group = t.group || 'Main'; });
-S.opts = Object.assign({ feed: { on: false, accounts: ['PokemonFindr', 'PokeTCGAlerts'], every: 60, words: 'queue, waiting room, live, drop, restock, in stock', sites: '', perSite: 1, auto: true }, retry: { base: 30, max: 600, limit: 8 }, lockAfter: 0, concurrency: 0, timeout: 60, templates: [], view: { sort: 'prio', group: false }, sound: false, notify: false, open: true, every: 0, zoom: 1, gridCols: 0, gridScale: 'fit', peekScale: 'fit' }, S.opts);
+S.opts = Object.assign({ feed: { on: false, accounts: ['PokemonFindr', 'PokeTCGAlerts'], every: 60, words: 'queue, waiting room, live, drop, restock, in stock', sites: '', perSite: 1, auto: true }, retry: { base: 30, max: 600, limit: 8 }, lockAfter: 0, concurrency: 0, timeout: 60, templates: [], view: { sort: 'prio', group: false }, rset: {}, nk: {}, shop: null, debug: false, sound: false, notify: false, open: true, every: 0, zoom: 1, gridCols: 0, gridScale: 'fit', peekScale: 'fit' }, S.opts);
 const rt = {}; // runtime state per task id (not saved)
-const save = () => { const j = JSON.stringify({ tasks: S.tasks.map(({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio, start, stop, retailer, variant, autoName, okAt }) => ({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio, start, stop, retailer, variant, autoName, okAt })), opts: S.opts }); try { if (API.save) API.save(j); localStorage.setItem(KEY, j); } catch (e) {} };
+const save = () => { const j = JSON.stringify({ tasks: S.tasks.map(({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio, start, stop, retailer, variant, autoName, okAt, hint, mute }) => ({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio, start, stop, retailer, variant, autoName, okAt, hint, mute })), opts: S.opts }); try { if (API.save) API.save(j); localStorage.setItem(KEY, j); } catch (e) {} };
 const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return ''; } };
-const norm = v => { v = v.trim(); if (!v) return ''; if (!/^https?:\/\//i.test(v)) v = /\s/.test(v) || !/\./.test(v) ? 'https://www.bing.com/search?q=' + encodeURIComponent(v) : 'https://' + v; return v; };
+if (!S.opts.shop) S.opts.shop = { country: typeof S.opts.region === 'string' ? S.opts.region : '', zip: '', cur: '' }; // 3.0: one place for country, postcode, currency
+const NK = { stock: 'Restock and availability', price: 'Price changes', need: 'Needs you (robot checks, sign-in, holds)', fail: 'Task failures', network: 'Network problems', crash: 'Browser crashes', integration: 'Retailer integration problems' };
+const nkOn = k => S.opts.nk[k] !== false && !(k === 'integration' && S.opts.nk[k] == null); // integration notices are quiet unless switched on
+// Keeps sign-in tokens, emails and card-like numbers out of logs, notifications and reports.
+function redact(x) {
+  return String(x == null ? '' : x)
+    .replace(/([?&#](?:[^=&#\s]*(?:token|key|secret|session|sid|auth|code|password|pass|pwd|email|signature|sig)[^=&#\s]*)=)[^&#\s]+/gi, '$1[removed]')
+    .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, '[email]')
+    .replace(/\b(?:\d[ -]?){15,19}\b/g, '[number]');
+}
+const norm = v => { v = v.trim(); if (!v) return ''; if (/^(javascript|file|data|vbscript|about|chrome|blob|view-source):/i.test(v)) return ''; /* only web addresses */ if (!/^https?:\/\//i.test(v)) v = /\s/.test(v) || !/\./.test(v) ? 'https://www.bing.com/search?q=' + encodeURIComponent(v) : 'https://' + v; return v; };
 const time = t => t ? new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' }) : '';
 function ago(t) { if (!t) return '—'; const s = Math.round((Date.now() - t) / 1000); return s < 60 ? 'just now' : s < 3600 ? Math.floor(s / 60) + ' min ago' : Math.floor(s / 3600) + ' h ago'; }
 const every = s => !+s ? 'Off' : s < 60 ? s + 's' : s / 60 + 'm';
@@ -53,14 +63,28 @@ function failCat(x) {
 }
 let ERRS = []; try { ERRS = JSON.parse(localStorage.getItem('msmErrors') || '[]'); } catch (e) {}
 function log(t, text, bad) {
+  text = redact(text); tr(t, bad ? 'error' : 'log', text);
   LOG.unshift({ at: Date.now(), text: (t ? t.name + ': ' : '') + text, bad }); LOG.length = Math.min(LOG.length, 400);
   if (bad) { ERRS.unshift({ at: Date.now(), task: t?.name || '', id: t?.id || '', text, cat: failCat(text), url: t ? (rt[t.id]?.st.live || t.url) : '' }); ERRS.length = Math.min(ERRS.length, 300); try { localStorage.setItem('msmErrors', JSON.stringify(ERRS)); } catch (e) {} }
   const r = t && rt[t.id]; if (r) { r.lastAct = Date.now(); (r.hist = r.hist || []).unshift({ at: Date.now(), text, bad }); r.hist.length = Math.min(r.hist.length, 150); if (histId === t.id) drawHist(); }
   draw();
 }
+// Debug trace: with Debug mode on, each task keeps its last 200 steps (loads, codes, timings, readings, retries).
+function tr(t, ev, d) { if (!S.opts.debug || !t) return; const r = rt[t.id]; if (!r) return; (r.trace = r.trace || []).unshift({ at: Date.now(), ev, d: typeof d === 'string' ? d : JSON.stringify(d) }); r.trace.length = Math.min(r.trace.length, 200); }
+// Interventions: every time a task stopped for you, why, and when you resumed it. Kept between restarts.
+let IVH = []; try { IVH = JSON.parse(localStorage.getItem('msmIvh') || '[]'); } catch (e) {}
+const saveIvh = () => { IVH.length = Math.min(IVH.length, 200); try { localStorage.setItem('msmIvh', JSON.stringify(IVH)); } catch (e) {} };
 // Notifications: every alert that needed you (stock, price, size, queue, robot checks, blocks). Kept between restarts.
 let NOTES = []; try { NOTES = JSON.parse(localStorage.getItem('msmNotes') || '[]'); } catch (e) {}
-function note(t, text, kind) { NOTES.unshift({ at: Date.now(), id: t?.id || '', task: t?.name || '', text, kind: kind || '' }); NOTES.length = Math.min(NOTES.length, 100); try { localStorage.setItem('msmNotes', JSON.stringify(NOTES)); } catch (e) {} draw(); }
+const saveNotes = () => { try { localStorage.setItem('msmNotes', JSON.stringify(NOTES)); } catch (e) {} };
+// Returns false when the same unread notification went out in the last 10 minutes (it's counted, not repeated).
+function note(t, text, kind) {
+  kind = { captcha: 'need', cleared: 'need', error: 'fail' }[kind] || kind || 'need'; text = redact(text);
+  const id = t?.id || '', dup = NOTES.find(n => n.id === id && n.text === text && !n.read && Date.now() - n.at < 600000);
+  if (dup) { dup.n = (dup.n || 1) + 1; dup.last = Date.now(); saveNotes(); draw(); return false; }
+  NOTES.unshift({ at: Date.now(), id, task: t?.name || '', text, kind, read: false }); NOTES.length = Math.min(NOTES.length, 300);
+  stat0('notes'); saveNotes(); draw(); return true;
+}
 let histId = null;
 
 // ---------- status ----------
@@ -87,7 +111,7 @@ function setSt(t, o) {
   const s = r.st, wasCap = !!s.captcha, wasErr = s.err;
   Object.assign(s, o);
   r.el.classList.toggle('alert', !!s.captcha);
-  if (s.captcha && !wasCap) { log(t, s.captcha + ' needs solving', true); note(t, s.captcha + ' needs solving', 'captcha'); hold(t, s.captcha + ' on the page', 'captcha'); alarm(t); }
+  if (s.captcha && !wasCap) { log(t, s.captcha + ' needs solving', true); hold(t, s.captcha + ' on the page', 'captcha'); if (note(t, s.captcha + ' needs solving', 'need')) alarm(t, 'need'); }
   if (!s.captcha && wasCap) { log(t, 'check cleared'); if (r.hold?.kind === 'captcha') holdCleared(t); }
   if (s.err && s.err !== wasErr) log(t, 'error, ' + s.err, true);
   r.el.querySelector('.pst').textContent = label(t)[1] + (s.title ? ' · ' + s.title : '');
@@ -95,8 +119,10 @@ function setSt(t, o) {
   draw();
 }
 let actx;
-function alarm(t) {
-  if (S.opts.open && page !== 'grid') openTask(t.id);
+function alarm(t, kind) {
+  kind = kind || 'need'; if (t.mute || !nkOn(kind)) return;
+  stat0('delivered');
+  if (S.opts.open && page !== 'grid' && (kind === 'need' || kind === 'stock')) openTask(t.id);
   if (S.opts.sound) { try { actx = actx || new AudioContext(); const o = actx.createOscillator(), g = actx.createGain(); o.frequency.value = 880; g.gain.value = .08; o.connect(g).connect(actx.destination); o.start(); o.stop(actx.currentTime + .25); } catch (e) {} }
   if (S.opts.notify) { try { new Notification(t.name + ' needs you', { body: rt[t.id].st.need || ((rt[t.id].st.captcha || 'A robot check') + ' is waiting to be solved.') }); } catch (e) {} }
 }
@@ -167,10 +193,13 @@ function load(t, force) {
       try { r.el.querySelector('[data-a=back]').disabled = !w.canGoBack(); r.el.querySelector('[data-a=fwd]').disabled = !w.canGoForward(); } catch (e) {}
       setSt(t, { live: u });
     };
-    w.addEventListener('did-start-loading', () => { r.t0 = Date.now(); setSt(t, { state: 'loading', err: '' }); });
+    w.addEventListener('did-start-loading', () => { r.t0 = Date.now(); tr(t, 'load start', r.st.live || t.url); setSt(t, { state: 'loading', err: '' }); });
+    const gone = reason => crashed(t, w, reason);
+    w.addEventListener('render-process-gone', e => gone(e.details?.reason || e.reason || 'crashed'));
+    w.addEventListener('crashed', () => gone('crashed'));
     w.addEventListener('did-stop-loading', () => { done(t); classify(t).then(() => afterLoad(t)); const first = r.st.state !== 'loaded'; setSt(t, { state: 'loaded', at: Date.now() }); if (first && !r.st.err) log(t, 'loaded ' + host(r.st.live || t.url)); });
     w.addEventListener('did-fail-load', e => { if (e.isMainFrame && e.errorCode !== -3) done(t); if (e.isMainFrame && e.errorCode !== -3) setSt(t, { err: (e.errorDescription || "page didn't load").replace(/^ERR_/, '').replace(/_/g, ' ').toLowerCase() }); });
-    w.addEventListener('did-navigate', e => { r.code = e.httpResponseCode; nav(e.url); });
+    w.addEventListener('did-navigate', e => { r.code = e.httpResponseCode; tr(t, 'navigate', { code: e.httpResponseCode, url: redact(e.url) }); nav(e.url); });
     w.addEventListener('did-navigate-in-page', e => { if (e.isMainFrame) nav(e.url); });
     w.addEventListener('page-title-updated', e => setSt(t, { title: String(e.title || '').slice(0, 200) }));
     w.addEventListener('dom-ready', () => { applyZoom(t); if (t.mode === 'assist') helpers(t); });
@@ -188,12 +217,27 @@ function load(t, force) {
   if (force) { setSt(t, { state: 'loading', captcha: '', err: '' }); try { r.wv.loadURL(t.url); } catch (e) { r.wv.src = t.url; } return true; }
   return false;
 }
+// ---------- browser crash recovery ----------
+// A task's browser process can die (out of memory, a page bug). The task's page is rebuilt in the same profile, so
+// sign-ins survive. Three crashes within 10 minutes hold the task for you instead of looping.
+function crashed(t, w, reason) {
+  const r = rt[t.id]; if (!r || r.wv !== w || reason === 'clean-exit') return;
+  const now = Date.now(); r.crashes = (r.crashes || []).filter(x => now - x < 600000); r.crashes.push(now);
+  stat(t, 'crashes'); stat0('crashes'); done(t); tr(t, 'crash', reason);
+  log(t, `browser crashed (${reason})`, true);
+  if (note(t, `Browser crashed (${reason}). ${r.crashes.length >= 3 ? 'It keeps crashing, so the task is held for you.' : 'Reopening it in the same profile.'}`, 'crash')) alarm(t, 'crash');
+  try { w.remove(); } catch (e) {}
+  r.wv = null;
+  if (r.crashes.length >= 3) { r.el.querySelector('.stage').innerHTML = '<div class="blank">This task\'s browser crashed 3 times in 10 minutes. Press Resume to open it again.</div>'; hold(t, 'its browser keeps crashing', 'crash'); setSt(t, { state: '', err: 'browser crashed' }); return; }
+  setSt(t, { state: 'loading', err: '' });
+  setTimeout(() => { if (rt[t.id] && !r.wv && !t.paused) gate(t, () => { const ok = load(t, true); if (ok) { stat0('recovered'); log(t, 'browser reopened after a crash'); } return ok; }); }, 1500);
+}
 const timers = {};
 function arm(t) {
   clearInterval(timers[t.id]); if (rt[t.id]) rt[t.id].nextAt = 0;
   if (!+t.every) return;
   // Jitter the interval slightly so multiple tasks don't fire in lockstep.
-  const base = t.every * 1000;
+  const base = Math.max(+t.every, minEveryOf(t)) * 1000; // a retailer's minimum interval wins over a faster setting
   const jitter = Math.floor(base * 0.15);
   const interval = base + Math.floor(Math.random() * jitter) - Math.floor(jitter / 2);
   if (rt[t.id]) rt[t.id].nextAt = Date.now() + Math.max(15000, interval);
@@ -218,6 +262,7 @@ function arm(t) {
 function hold(t, why, kind) {
   const r = rt[t.id]; if (!r || (r.hold && !r.hold.cleared && r.hold.kind === kind)) return;
   r.hold = { why, kind, at: Date.now() };
+  IVH.unshift({ at: Date.now(), id: t.id, task: t.name, kind, why: redact(why) }); saveIvh();
   clearTimeout(r.retryT); r.retryAt = 0; clearTimeout(r.kwT);
   log(t, 'held for you: ' + why + '. The page stays open; nothing refreshes until you press Resume', true);
   shot(t, why); setSt(t, {});
@@ -225,20 +270,26 @@ function hold(t, why, kind) {
 function holdCleared(t) {
   const r = rt[t.id]; if (!r?.hold || r.hold.cleared) return;
   r.hold.cleared = Date.now();
+  const iv = IVH.find(x => x.id === t.id && !x.done); if (iv) { iv.cleared = Date.now(); saveIvh(); }
   log(t, 'the step looks done. Press Resume to carry on'); note(t, 'Step cleared. Press Resume to carry on', 'cleared');
   setSt(t, {});
 }
 function unhold(t) {
   const r = rt[t.id]; if (!r?.hold) return;
+  const iv = IVH.find(x => x.id === t.id && !x.done); if (iv) { iv.done = Date.now(); saveIvh(); }
   r.hold = null; r.st.need = ''; r.el.classList.remove('alert');
   log(t, 'resumed after you stepped in'); arm(t); setSt(t, {});
+  if (!r.wv && t.url && !t.paused) { r.crashes = []; gate(t, () => load(t, true)); }
   if (t.mode === 'assist' && !t.paused && r.st.state === 'loaded') assistAfterLoad(t, '', r.st.stage || '');
 }
 
 // ---------- per-task stats (this session) and screenshots for debugging ----------
+// App-wide counters for Analytics (this session): notifications recorded and delivered, crashes, recoveries.
+const ST0 = { since: Date.now(), notes: 0, delivered: 0, crashes: 0, recovered: 0 };
+const stat0 = k => { ST0[k] = (ST0[k] || 0) + 1; };
 function stat(t, k, v) {
   const r = rt[t.id]; if (!r) return;
-  const s = r.stats = r.stats || { checks: 0, fails: 0, alerts: 0, ms: 0, timed: 0, since: Date.now() };
+  const s = r.stats = r.stats || { checks: 0, fails: 0, alerts: 0, ms: 0, timed: 0, crashes: 0, since: Date.now(), upMs: 0, upAt: 0 };
   if (k === 'ms') { s.ms += v; s.timed++; s.last = v; } else s[k]++;
 }
 const statTxt = t => { const s = rt[t.id]?.stats; return s ? `${s.checks} check${s.checks === 1 ? '' : 's'}${s.fails ? ` · ${s.fails} failed` : ''}${s.timed ? ` · ${(s.ms / s.timed / 1000).toFixed(1)}s avg` : ''}` : '—'; };
@@ -249,7 +300,7 @@ async function shot(t, why) {
     // Hidden (minimized) tasks don't draw, so let this one draw off-screen for a moment while the picture is taken.
     const hidden = getComputedStyle(r.el).visibility === 'hidden';
     if (hidden) { r.el.classList.add('snap'); await new Promise(res => setTimeout(res, 400)); }
-    let img; try { img = await r.wv.capturePage(); } finally { r.el.classList.remove('snap'); }
+    let img; try { img = await Promise.race([r.wv.capturePage(), new Promise(res => setTimeout(res, 3000))]); } finally { r.el.classList.remove('snap'); } // a capture can hang mid-navigation: never leave the task drawn over the app
     if (!img || img.isEmpty?.()) return;
     const sz = img.getSize(); if (sz.width > 900) img = img.resize({ width: 900 });
     SHOTS.unshift({ id: t.id, task: t.name, at: Date.now(), why, url: img.toDataURL() }); SHOTS.length = Math.min(SHOTS.length, 12);
@@ -262,6 +313,7 @@ const PRIO = { high: 0, normal: 1, low: 2 }, byPrio = (a, b) => (PRIO[a.prio] ??
 // Automatic loads (startup, auto-refresh, retries) wait for a free slot, high priority first. Loads you start go straight away.
 let Q = []; const inflight = new Map();
 function gate(t, fn) {
+  if (inflight.has(t.id)) { DUPS++; return; } // this task's page is already loading: a second request would only repeat it
   const q = Q.find(x => x.t === t); if (q) q.fn = fn; else Q.push({ t, fn, at: Date.now() });
   pump();
 }
@@ -276,8 +328,9 @@ function pump() {
   }
   draw();
 }
+let DUPS = 0; // automatic loads skipped because one was already running (Analytics)
 function done(t) { if (inflight.delete(t.id)) pump(); }
-window.msmDebug = () => ({ queued: Q.map(x => x.t.name), loading: [...inflight.keys()].map(id => S.tasks.find(t => t.id === id)?.name || id) }); // for tests and troubleshooting
+window.msmDebug = () => ({ queued: Q.map(x => x.t.name), loading: [...inflight.keys()].map(id => S.tasks.find(t => t.id === id)?.name || id), counters: { ...ST0, dups: DUPS } }); // for tests and troubleshooting
 // Page-load timeout: a load still spinning after the limit is stopped and counted as a failure (then retried with backoff).
 function checkTimeouts() {
   const lim = (+S.opts.timeout || 0) * 1000, now = Date.now();
@@ -317,11 +370,12 @@ function scheduleRetry(t, why, minSec) {
   const r = rt[t.id]; if (!r || t.paused || r.hold) return;
   clearTimeout(r.retryT);
   r.fails = (r.fails || 0) + 1; r.retryWhy = why; stat(t, 'fails');
-  if (r.fails === 1) shot(t, why);
+  if (r.fails === 1) { shot(t, why); if (failCat(why) === 'Network' && note(t, 'Network problem: ' + why + '. Retrying with backoff.', 'network')) alarm(t, 'network'); }
+  tr(t, 'retry', { n: r.fails, why });
   if (retryLimit() && r.fails > retryLimit()) {
     r.retryAt = 0;
     log(t, `stopped retrying after ${retryLimit()} tries (${why.toLowerCase()}); press Refresh to try again`, true);
-    note(t, `Stopped retrying after ${retryLimit()} tries: ${why}`, 'error');
+    if (note(t, `Stopped retrying after ${retryLimit()} tries: ${why}`, 'fail')) alarm(t, 'fail');
     setSt(t, { err: `${why.toLowerCase()} (gave up after ${retryLimit()} tries)` });
     return;
   }
@@ -343,9 +397,12 @@ async function afterLoad(t) {
   if (rateLimited) return scheduleRetry(t, 'Rate limited by the site', BLOCK_COOLDOWN / 1000);
   if (s.stage === 'blocked') { hold(t, 'the site blocked this page', 'blocked'); return; }
   if (r.hold?.kind === 'blocked' && !r.hold.cleared) holdCleared(t);
+  tr(t, 'loaded', { ms: r.stats?.last, code: r.code, stage: s.stage || '' });
   if (r.fails) log(t, 'loaded again after ' + r.fails + ' retr' + (r.fails === 1 ? 'y' : 'ies'));
   r.fails = 0; r.retryAt = 0; clearTimeout(r.retryT); t.okAt = Date.now();
   if (s.stage === 'queue') return;
+  await siteNeeds(t);
+  if (r.hold && !r.hold.cleared) return;
   await readProd(t);
 }
 
@@ -353,8 +410,12 @@ async function afterLoad(t) {
 const monOn = t => { const m = t.mon || {}; return !!(m.stock || m.drop || m.change || m.size || m.text || m.page || (m.below !== '' && m.below != null)); };
 async function readProd(t, again) {
   const r = rt[t.id]; if (!r?.wv) return;
-  let p = null; try { p = await r.wv.executeJavaScript(`(${M.readProduct.toString()})()`); } catch (e) {}
+  const spec = retailerSpec(t);
+  const t0 = performance.now();
+  let p = null; try { p = await r.wv.executeJavaScript(`(${MSR.readRetailer.toString()})(${JSON.stringify(spec)}, ${M.readProduct.toString()})`); } catch (e) {}
   if (!p) return;
+  if (p.hint && p.hint !== t.hint) { t.hint = p.hint; if (spec.id === 'generic' && MSR.retailerFor(t.url, p.hint).id !== 'generic') { save(); return readProd(t, again); } }
+  noteHealth(t, spec, p, performance.now() - t0, again);
   const found = p.price != null || p.avail || p.sizes.length || p.src === 'json-ld';
   const page = r.st.live || t.url;
   if (!found || (p.price == null && !again)) { // prices often draw in after load
@@ -382,12 +443,24 @@ async function readProd(t, again) {
   if (prev && prev.price != null && p.price != null && p.price !== prev.price) log(t, `price ${M.money(prev.price, prev.currency)} → ${M.money(p.price, p.currency)}`);
   if (prev && prev.avail && p.avail && p.avail !== prev.avail) log(t, p.avail === 'in' ? 'now in stock' : 'now sold out', p.avail !== 'in');
   if (t.autoName && p.name && p.name !== t.name) { t.name = p.name.slice(0, 60); r.el.querySelector('.nm').textContent = t.name; r.el.querySelector('.pstat span').textContent = 'Profile: ' + t.name; }
-  t.last = { url: page, name: p.name, price: p.price, currency: p.currency, avail: p.avail, sizes: p.sizes, at: Date.now(), textHit: p.textHit, sig: p.sig ?? was.sig };
+  t.last = { url: page, name: p.name, price: p.price, currency: p.currency, avail: p.avail, sizes: p.sizes, sku: p.sku || undefined, via: spec.id, at: Date.now(), textHit: p.textHit, sig: p.sig ?? was.sig };
   save(); draw();
+}
+// ---------- retailer integrations (retailers.js) ----------
+// Per-retailer settings the user can change: S.opts.rset[id] = { minEvery, off }. "off" means: use the generic reader.
+const retailerSpec = t => { const x = MSR.retailerFor(t.url, t.hint); return S.opts.rset?.[x.id]?.off ? MSR.GENERIC : x; };
+const minEveryOf = t => { const x = MSR.retailerFor(t.url, t.hint); return +(S.opts.rset?.[x.id]?.minEvery ?? x.minEvery) || 0; };
+const RH = {}; // integration health this session: { [id]: { ok, fallback, none, ms, at, warned } }
+function noteHealth(t, spec, p, ms, again) {
+  const h = MSR.health(spec, p); if (h === 'none' && !again) return; // the reader tries once more after 3s
+  const x = RH[spec.id] = RH[spec.id] || { ok: 0, fallback: 0, none: 0, ms: 0, n: 0 };
+  x[h]++; x.ms += ms; x.n++; x.at = Date.now(); x.last = h;
+  if (h === 'fallback' && !x.warned) { x.warned = true; const m = `${spec.name}: the page didn't match the ${spec.name} integration (its layout may have changed). Readings come from the generic reader until it's updated.`; log(t, m, true); note(t, m, 'integration'); }
+  if (h === 'ok') x.warned = false;
 }
 function alertMon(t, msg, kind) {
   stat(t, 'alerts');
-  need(t, msg);
+  need(t, msg, kind === 'stock' || kind === 'size' || kind === 'text' || kind === 'page' ? 'stock' : 'price');
   if (kind === 'stock' || kind === 'size') highlightCart(t);
 }
 function stockTxt(t) {
@@ -546,9 +619,11 @@ function paint() {
   const rets = [...new Set(T.map(retailerOf).filter(Boolean))].sort(), fr = $('fRetailer'), keepR = fr.value;
   fr.innerHTML = '<option value="">All retailers</option>' + rets.map(x => `<option>${esc(x)}</option>`).join(''); fr.value = rets.includes(keepR) ? keepR : '';
   $('retailerList').innerHTML = rets.map(x => `<option value="${esc(x)}">`).join('');
-  $('notes').innerHTML = NOTES.length ? NOTES.slice(0, 40).map(n => `<li data-note="${esc(n.id)}"><time>${time(n.at)}</time><span>${n.task ? `<b>${esc(n.task)}</b> ` : ''}${esc(n.text)}</span></li>`).join('') : '<li class="empty">Alerts show up here: in stock, price drops, sizes, queues, robot checks and blocks.</li>';
-  $('sRun').textContent = run.length; $('sNeed').textContent = need.length; $('sErr').textContent = errs.length; $('sProf').textContent = T.length;
-  $('capBadge').textContent = need.length || '';
+  drawNotes(); drawDash(T, need, errs);
+  const unread = NOTES.filter(n => !n.read).length;
+  $('capBadge').textContent = need.length || ''; if ($('needBadge')) $('needBadge').textContent = need.length || ''; if ($('unreadBadge')) $('unreadBadge').textContent = unread || '';
+  if (page === 'stats') drawStats();
+  if (page === 'settings') drawRetailers();
   document.title = need.length ? `(${need.length}) Needs you - Multi-site Monitor` : 'Multi-site Monitor';
   // Strict-site occupancy note on Dashboard
   const sn = $('strictNote');
@@ -611,7 +686,8 @@ function paint() {
       : (LOG.filter(l => !ft.value || l.text.startsWith(ft.value + ': ')).map(l => `<li><time>${time(l.at)}</time><span class="${l.bad ? 'bad' : ''}">${esc(l.text)}</span></li>`).join('') || '<li class="empty">Nothing here yet.</li>');
     $('shotList').innerHTML = SHOTS.length ? SHOTS.map(shotHtml).join('') : '<p class="empty">A screenshot is saved automatically when a task fails to load, is held for a robot check, or is blocked. You can also take one from a task\'s History.</p>';
   }
-  $('log').innerHTML = LOG.length ? LOG.map(l => `<li><time>${time(l.at)}</time><span class="${l.bad ? 'bad' : ''}">${esc(l.text)}</span></li>`).join('') : '<li class="empty">Activity shows up here as tasks load.</li>';
+  if ($('log')) $('log').innerHTML = LOG.length ? LOG.map(l => `<li><time>${time(l.at)}</time><span class="${l.bad ? 'bad' : ''}">${esc(l.text)}</span></li>`).join('') : '<li class="empty">Activity shows up here as tasks load.</li>';
+  if (page === 'captcha') $('ivList').innerHTML = IVH.length ? IVH.slice(0, 50).map(x => `<li><time>${new Date(x.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</time><span class="pill warn">${esc(IVK[x.kind] || x.kind)}</span><span><b>${esc(x.task)}</b> ${esc(x.why)}${x.done ? ` · resumed after ${M.dur((x.done - x.at) / 1000)}` : x.cleared ? ' · done, waiting for Resume' : ' · waiting for you'}</span></li>`).join('') : '<li class="empty">No interventions yet.</li>';
   $('capList').innerHTML = need.length ? need.map(t => `<div class="capitem"><span class="dot" style="background:${COLORS[t.c]}"></span><b>${esc(t.name)}</b><span>${esc(rt[t.id]?.hold ? label(t)[1] : st(t).need || st(t).captcha)} on ${esc(host(st(t).live || t.url))}</span><span class="acts"><button class="primary" data-id="${esc(t.id)}">${st(t).need || rt[t.id]?.hold ? 'Open' : 'Solve'}</button>${rt[t.id]?.hold ? `<button data-unhold="${esc(t.id)}">Resume</button>` : ''}<button data-g="grid" data-group="${esc(t.group)}" title="Show this group in Grid">Grid</button></span></div>`).join('') : '<p class="empty">Nothing needs you right now. CAPTCHAs, robot checks, and Assisted task alerts (in stock, through the queue, page changed, checkout ready) show up here.</p>';
   $('profRows').innerHTML = T.length ? T.map(t => `<tr data-id="${esc(t.id)}"><td><span class="dot" style="background:${COLORS[t.c]}"></span></td><td><b>${esc(t.name)}</b><div class="sub">Own cookies, logins and storage</div></td><td>${esc(host(st(t).live || t.url) || '—')}</td><td class="sub">${st(t).signin ? 'Showing a sign-in page' : rt[t.id]?.cookies == null ? '…' : rt[t.id].cookies ? rt[t.id].cookies + (rt[t.id].cookies === 1 ? ' cookie saved' : ' cookies saved') : 'No cookies yet'}</td><td class="sub">${!API.saveSession ? 'Needs app 2.3' : rt[t.id]?.snap ? 'Saved ' + new Date(rt[t.id].snap.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'None'}</td><td><span class="pill ${label(t)[0]}">${esc(label(t)[1])}</span></td><td class="sub">${ago(st(t).at)}</td><td><span class="acts"><button data-r="open">Open</button><button data-r="re">Reload</button>${API.saveSession ? `<button data-r="ssave" title="Keep an encrypted copy of this task's cookies">Save state</button><button data-r="srestore" ${rt[t.id]?.snap ? '' : 'disabled'} title="Put the saved cookies back into this task">Restore</button>` : ''}<button class="x" data-r="wipe">Clear profile</button></span></td></tr>`).join('') : none;
   $('newTask').disabled = T.length >= MAX; if (!tplRen) drawTpl();
@@ -627,6 +703,107 @@ async function profInfo() {
   }
   draw();
 }
+
+// ---------- dashboard ----------
+const NOTE_ICON = { stock: 'ok', price: 'ok', need: 'warn', fail: 'bad', network: 'bad', crash: 'bad', integration: 'warn' };
+const noteLi = n => `<li data-note="${esc(n.id)}" data-at="${n.at}" class="${n.read ? 'read' : 'unread'}"><time>${time(n.last || n.at)}</time><span class="pill ${NOTE_ICON[n.kind] || ''}">${esc((NK[n.kind] || n.kind || '').split(' ')[0])}</span><span>${n.task ? `<b>${esc(n.task)}</b> ` : ''}${esc(n.text)}${n.n > 1 ? ` <span class="sub">×${n.n}</span>` : ''}</span></li>`;
+function drawNotes() {
+  const k = $('noteKind').value, u = $('noteUnread').checked;
+  const L = NOTES.filter(n => (!k || n.kind === k) && (!u || !n.read));
+  $('notes').innerHTML = L.length ? L.slice(0, 200).map(noteLi).join('') : `<li class="empty">${NOTES.length ? 'Nothing matches.' : 'Notifications show up here: restocks, price changes, robot checks, sign-ins, failures, network problems and crashes.'}</li>`;
+}
+function drawDash(T, need, errs) {
+  const st = t => rt[t.id]?.st || {};
+  const active = T.filter(t => t.url && !t.paused && !rt[t.id]?.hold && st(t).state !== 'waiting');
+  $('sTotal').textContent = T.length; $('sRun').textContent = active.length; $('sPaused').textContent = T.filter(t => t.paused).length; $('sNeed').textContent = need.length;
+  $('attnBox').hidden = !need.length;
+  $('attn').innerHTML = need.slice(0, 6).map(t => `<div class="capitem"><span class="dot" style="background:${COLORS[t.c]}"></span><b>${esc(t.name)}</b><span>${esc(rt[t.id]?.hold ? label(t)[1] : st(t).need || st(t).captcha)}</span><span class="acts"><button class="primary" data-attn="${esc(t.id)}">Open</button>${rt[t.id]?.hold ? `<button data-unhold="${esc(t.id)}">Resume</button>` : ''}</span></div>`).join('');
+  const ch = NOTES.filter(n => n.kind === 'stock' || n.kind === 'price').slice(0, 8);
+  $('changes').innerHTML = ch.length ? ch.map(noteLi).join('') : '<li class="empty">Restocks and price changes show up here.</li>';
+  $('notesRecent').innerHTML = NOTES.length ? NOTES.slice(0, 8).map(noteLi).join('') : '<li class="empty">No notifications yet.</li>';
+  const hourErr = ERRS.filter(e => e.cat !== 'Alert' && Date.now() - e.at < 3600000).length;
+  const px = PX?.config.on ? { ok: ['ok', 'Proxy connected'], fail: ['bad', 'Proxy failing'], unknown: ['warn', 'Proxy not tested'] }[PX.status.state] || ['', 'Proxy on'] : ['ok', 'Direct connection'];
+  const lay = Object.values(RH).filter(x => x.last === 'fallback').length;
+  const lim = +S.opts.concurrency || 0;
+  const bits = [px,
+    [hourErr ? 'warn' : 'ok', `${hourErr} error${hourErr === 1 ? '' : 's'} in the last hour`],
+    ['', `${inflight.size}${lim ? '/' + lim : ''} loading${Q.length ? `, ${Q.length} waiting` : ''}`],
+    [lay ? 'warn' : 'ok', lay ? `${lay} retailer integration${lay === 1 ? '' : 's'} need an update` : 'Retailer integrations OK'],
+    MX ? ['', `App memory ${MX.totalMem} MB · CPU ${MX.totalCpu}%`] : null].filter(Boolean);
+  const worst = bits.some(b => b[0] === 'bad') ? 'bad' : bits.some(b => b[0] === 'warn') ? 'warn' : 'ok';
+  $('health').innerHTML = `<b class="pill ${worst}">${worst === 'ok' ? 'All systems normal' : worst === 'warn' ? 'Needs a look' : 'Problem'}</b>` + bits.map(([k, l]) => `<span class="pill ${k}">${esc(l)}</span>`).join('');
+}
+document.addEventListener('click', e => {
+  const a = e.target.closest('[data-attn]'); if (a) return openTask(a.dataset.attn);
+  const n = e.target.closest('[data-note]'); if (!n) return;
+  const x = NOTES.find(y => String(y.at) === n.dataset.at && y.id === n.dataset.note); if (x && !x.read) { x.read = true; saveNotes(); }
+  const t = S.tasks.find(y => y.id === n.dataset.note); if (t) openHist(t); else draw();
+});
+$('noteKind').onchange = $('noteUnread').onchange = draw;
+$('notesRead').onclick = () => { NOTES.forEach(n => { n.read = true; }); saveNotes(); draw(); };
+
+// ---------- analytics (measured, this session) ----------
+function drawStats() {
+  const T = S.tasks, ss = T.map(t => rt[t.id]?.stats).filter(Boolean);
+  const sum = k => ss.reduce((a, s) => a + (s[k] || 0), 0), timed = sum('timed');
+  const up = sum('up'), alive = sum('alive');
+  const nets = ERRS.filter(e => e.cat === 'Network' && e.at >= ST0.since).length;
+  const ui = UIMEM.length ? UIMEM[UIMEM.length - 1].mb : null;
+  const card = (l, v, sub) => `<div class="stat"><span>${l}</span><b>${v}</b>${sub ? `<small class="sub">${sub}</small>` : ''}</div>`;
+  $('statSince').textContent = 'Since ' + new Date(ST0.since).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  $('statTop').innerHTML = card('Avg response', timed ? (sum('ms') / timed / 1000).toFixed(2) + 's' : '—', 'page load to ready')
+    + card('Successful checks', sum('checks') - sum('fails') < 0 ? 0 : sum('checks') - sum('fails'), `${sum('fails')} failed`)
+    + card('Uptime', alive ? Math.round(up / alive * 100) + '%' : '—', 'time tasks were loading normally')
+    + card('Network errors', nets, `${DUPS} duplicate loads skipped`)
+    + card('Memory', MX ? MX.totalMem + ' MB' : '—', MX ? `${MX.procs} processes · CPU ${MX.totalCpu}%` : (ui != null ? `UI ${ui} MB (app 3.0 shows all)` : ''))
+    + card('Notifications', ST0.notes, `${ST0.delivered} delivered · ${ST0.crashes} crashes, ${ST0.recovered} recovered`);
+  $('statRows').innerHTML = T.map(t => { const r = rt[t.id] || {}, s = r.stats || {}; return `<tr><td><b>${esc(t.name)}</b></td><td>${s.checks || 0}</td><td>${s.fails || 0}</td><td>${s.timed ? (s.ms / s.timed / 1000).toFixed(2) + 's' : '—'}</td><td>${s.alive ? Math.round((s.up || 0) / s.alive * 100) + '%' : '—'}</td><td>${r.mem != null ? r.mem + ' MB' : '—'}</td><td>${r.cpu != null ? r.cpu + '%' : '—'}</td><td>${s.crashes || 0}</td></tr>`; }).join('') || '<tr><td colspan="8" class="empty">No tasks.</td></tr>';
+  $('rhRows').innerHTML = [...MSR.RETAILERS, MSR.GENERIC].map(x => { const h = RH[x.id]; return `<tr><td><b>${esc(x.name)}</b></td><td class="sub">${x.id === 'generic' ? 'Generic reader' : 'Dedicated'}</td><td>${h ? h.n : 0}</td><td>${h ? `<span class="pill ${h.last === 'ok' ? 'ok' : h.last === 'fallback' ? 'warn' : 'bad'}">${h.last === 'ok' ? 'Working' : h.last === 'fallback' ? 'Layout changed' : 'No product found'}</span> <span class="sub">${h.ok} ok · ${h.fallback} fallback · ${h.none} none</span>` : '<span class="sub">not used yet</span>'}</td><td>${h?.n ? (h.ms / h.n).toFixed(0) + ' ms' : '—'}</td></tr>`; }).join('');
+}
+$('statReset').onclick = () => { for (const t of S.tasks) if (rt[t.id]) rt[t.id].stats = null; Object.assign(ST0, { since: Date.now(), notes: 0, delivered: 0, crashes: 0, recovered: 0 }); DUPS = 0; for (const k in RH) delete RH[k]; draw(); };
+
+// ---------- settings: retailers, notifications, shopping preferences, diagnostics ----------
+function drawRetailers() {
+  if (document.activeElement?.closest('#rsRows')) return;
+  $('rsRows').innerHTML = MSR.RETAILERS.map(x => { const o = S.opts.rset[x.id] || {}, h = RH[x.id], me = +(o.minEvery ?? x.minEvery);
+    return `<tr data-rs="${esc(x.id)}"><td><b>${esc(x.name)}</b><div class="sub">${esc(x.hosts.join(', ') || 'detected from the page')}</div></td><td class="sub">Dedicated · tested on simulated pages</td>
+    <td><select data-rsk="minEvery" aria-label="Minimum interval for ${esc(x.name)}">${[[x.minEvery, every(x.minEvery) + ' (default)'], [15, '15s'], [30, '30s'], [60, '1m'], [120, '2m'], [300, '5m']].filter((v, i, a) => a.findIndex(y => y[0] === v[0]) === i && v[0] >= x.minEvery).map(([v, l]) => `<option value="${v}" ${me === v ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
+    <td class="sub">${x.strict ? STRICT_CAP + ' tasks' : '—'}</td>
+    <td>${h ? `<span class="pill ${h.last === 'ok' ? 'ok' : h.last === 'fallback' ? 'warn' : 'bad'}">${h.last === 'ok' ? 'Working' : h.last === 'fallback' ? 'Layout changed' : 'No product found'}</span>` : '<span class="sub">not used yet</span>'}</td>
+    <td><label class="toggle"><input type="checkbox" data-rsk="on" ${o.off ? '' : 'checked'}> On</label></td></tr>`; }).join('');
+}
+document.addEventListener('change', e => {
+  const c = e.target.closest('[data-rsk]'); if (!c) return;
+  const id = c.closest('[data-rs]').dataset.rs, o = S.opts.rset[id] = S.opts.rset[id] || {};
+  if (c.dataset.rsk === 'on') o.off = !c.checked || undefined; else o.minEvery = +c.value;
+  save(); S.tasks.forEach(arm); log(null, `${MSR.byId(id).name} integration settings changed`);
+});
+$('nkinds').innerHTML = Object.entries(NK).map(([k, l]) => `<label class="toggle"><input type="checkbox" data-nk="${k}" ${nkOn(k) ? 'checked' : ''}> ${l}</label>`).join('');
+document.addEventListener('change', e => { const c = e.target.closest('[data-nk]'); if (c) { S.opts.nk[c.dataset.nk] = c.checked; save(); } });
+for (const [id, k] of [['rg-country', 'country'], ['rg-zip', 'zip'], ['rg-cur', 'cur']]) {
+  $(id).value = S.opts.shop[k] || '';
+  $(id).onchange = () => { S.opts.shop[k] = $(id).value.trim(); if (k === 'country') S.opts.region = S.opts.shop.country; save(); $('rgMsg').textContent = 'Saved.'; };
+}
+$('optDebug').checked = !!S.opts.debug; $('optDebug').onchange = () => { S.opts.debug = $('optDebug').checked; save(); log(null, 'debug mode ' + (S.opts.debug ? 'on' : 'off')); };
+// Diagnostic report: one JSON file, with secrets removed (no passwords, cards, cookies, PIN, proxy login; tokens in addresses removed).
+async function diagReport() {
+  const shell = API.version ? await API.version().catch(() => '') : '';
+  const strip = o => typeof o === 'string' ? redact(o) : Array.isArray(o) ? o.map(strip) : o && typeof o === 'object' ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, /pass|secret|cookie|cvv|card|number/i.test(k) && typeof v === 'string' ? '[removed]' : strip(v)])) : o;
+  const opts = { ...S.opts }; delete opts.pin; opts.shop = opts.shop ? { country: opts.shop.country, cur: opts.shop.cur, zip: opts.shop.zip ? '[set]' : '' } : null;
+  return strip({
+    report: 'Multi-site Monitor diagnostic report', at: new Date().toISOString(), ui: '3.0.0', shell, platform: navigator.userAgent.replace(/\s(Electron|multi-site-monitor)\/\S+/g, ''),
+    settings: opts, proxy: PX ? { on: PX.config.on, type: PX.config.type, fallback: PX.config.fallback, status: PX.status.state, msg: PX.status.msg } : null,
+    tasks: S.tasks.map(t => { const r = rt[t.id] || {}; return { id: t.id, name: t.name, url: t.url, retailer: MSR.retailerFor(t.url, t.hint).id, every: t.every, prio: t.prio, paused: !!t.paused, mode: t.mode, alerts: t.mon, status: label(t)[1], stage: r.st?.stage, http: r.code, fails: r.fails || 0, hold: r.hold ? { kind: r.hold.kind, why: r.hold.why } : null, needs: r.reqs, stats: r.stats, memMB: r.mem, cpu: r.cpu, last: t.last ? { avail: t.last.avail, price: t.last.price, currency: t.last.currency, via: t.last.via, at: t.last.at } : null, trace: (r.trace || []).slice(0, 100) }; }),
+    metrics: { session: ST0, duplicateLoadsSkipped: DUPS, app: MX, uiHeapMB: UIMEM.slice(-60) }, retailers: RH,
+    errors: ERRS.slice(0, 300), interventions: IVH.slice(0, 200), notifications: NOTES.slice(0, 100).map(n => ({ at: n.at, kind: n.kind, task: n.task, text: n.text, read: n.read })), log: LOG.slice(0, 200)
+  });
+}
+$('diagExport').onclick = async () => {
+  const rep = await diagReport(), blob = new Blob([JSON.stringify(rep, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `monitor-diagnostics-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.json`; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000); $('diagMsg').textContent = 'Report created. Choose where to save it.';
+};
+window.msmDiag = diagReport; // for tests
 
 // ---------- page stages (read from the address, title, status code and page text) ----------
 const STAGES = {
@@ -870,20 +1047,20 @@ function waitStart(t) {
   // The start itself is checked every second in the main tick (accurate after sleep, and for dates weeks away).
   return true;
 }
-function need(t, why) {
+function need(t, why, kind) {
   const r = rt[t.id]; if (!r || r.st.need === why) return;
-  log(t, why.toLowerCase(), true); note(t, why, 'need'); setSt(t, { need: why }); r.el.classList.add('alert'); alarm(t);
+  log(t, why.toLowerCase(), true); const fresh = note(t, why, kind || 'need'); setSt(t, { need: why }); r.el.classList.add('alert'); if (fresh) alarm(t, kind || 'need');
 }
 // Runs inside the page: closes cookie-consent banners and picks the saved country on region pop-ups.
 function pageHelpers(o) {
   const vis = el => { const b = el.getBoundingClientRect(); return b.width > 0 && b.height > 0 && getComputedStyle(el).visibility !== 'hidden'; };
   const done = [];
-  if (o.cookies) {
-    const known = ['#onetrust-accept-btn-handler', '#truste-consent-button', '#didomi-notice-agree-button', '.cc-allow', '.cc-accept', '[data-testid="uc-accept-all-button"]', '#accept-recommended-btn-handler', '.fc-cta-consent', '#CybotCookiebotDialogBodyLevelButtonLevelOptinAllowAll', '#L2AGLb'];
+  if (o.cookies) { // declines optional cookies; never accepts them on your behalf
+    const known = ['#onetrust-reject-all-handler', '#CybotCookiebotDialogBodyButtonDecline', '#didomi-notice-disagree-button', '.cc-deny', '[data-testid="uc-deny-all-button"]', '#truste-consent-required', '.fc-cta-do-not-consent', '#L2AGLb+button'];
     let b = known.map(q => document.querySelector(q)).find(el => el && vis(el));
     if (!b) b = [...document.querySelectorAll('[id*=cookie i],[class*=cookie i],[id*=consent i],[class*=consent i],[aria-label*=cookie i]')].flatMap(box => [...box.querySelectorAll('button,a,[role=button]')])
-      .find(el => vis(el) && /^(accept( all)?( cookies)?|allow( all)?( cookies)?|i agree|agree|ok|got it)$/i.test(el.textContent.trim()));
-    if (b) { b.click(); done.push('closed cookie banner'); }
+      .find(el => vis(el) && /^(reject( all)?( optional)?( cookies)?|decline( all)?( optional)?( cookies)?|deny( all)?|refuse( all)?|(use )?(only )?(strictly )?(necessary|essential)( cookies)?( only)?|necessary only|essential only)$/i.test(el.textContent.trim()));
+    if (b) { b.click(); done.push('declined optional cookies'); }
   }
   if (o.region) {
     const want = o.region.trim().toLowerCase();
@@ -897,6 +1074,51 @@ function pageHelpers(o) {
     }
   }
   return done;
+}
+// ---------- website setup and eligibility (runs inside the page) ----------
+// Finds what a site needs from you: a sign-in, an age confirmation, terms to accept, a country choice.
+// The app may pick your saved country; it never confirms age, accepts terms or picks a location that isn't yours.
+function needsPage() {
+  const vis = el => { if (!el) return false; const b = el.getBoundingClientRect(); return b.width > 0 && b.height > 0 && getComputedStyle(el).visibility !== 'hidden'; };
+  const dlg = [...document.querySelectorAll('[role=dialog],[role=alertdialog],dialog[open],[class*=modal i],[class*=overlay i],[class*=gate i],[id*=age i],[class*=age-verif i],[id*=country i],[class*=country i],[class*=region i],[class*=locale i]')].filter(vis);
+  const dt = dlg.map(d => (d.innerText || '').toLowerCase()).join(' ').slice(0, 6000);
+  const age = /(are you|you must be|confirm (that )?you are|i am) (at least |over |of legal age|older than )?(13|16|17|18|19|21)\b|confirm your age|verify your age|age verification|enter your (date of )?birth/.test(dt);
+  const region = /(choose|select|pick|change) (your )?(country|region|location|shipping destination)|where (are you|do you) (shopping|ship)|ship(ping)? to|deliver(ing)? to/.test(dt) && dlg.some(d => d.querySelector('select,a,button'));
+  const lab = c => ((c.labels && c.labels[0] && c.labels[0].innerText) || '') + ' ' + ((c.closest('label,div,li') || {}).innerText || '').slice(0, 300);
+  const terms = [...document.querySelectorAll('input[type=checkbox]')].some(c => !c.checked && (vis(c) || (c.labels && vis(c.labels[0]))) && /terms|conditions|i agree|i accept|privacy policy|eligib|purchase (limit|policy)/i.test(lab(c)));
+  const signin = [...document.querySelectorAll('input[type=password]')].some(vis);
+  return { age, region, terms, signin };
+}
+async function siteNeeds(t) {
+  const r = rt[t.id]; if (!r?.wv) return;
+  let n = null; try { n = await r.wv.executeJavaScript(`(${needsPage.toString()})()`); } catch (e) {} if (!n) return;
+  tr(t, 'site needs', n);
+  const page = r.st.live || t.url, reqs = [], shop = S.opts.shop || {};
+  if (['product', 'cart', 'checkout', 'filling'].includes(r.st.stage)) r.wasShop = true;
+  if (n.signin && (monOn(t) || t.mode === 'assist' || r.wasShop)) {
+    reqs.push('Sign in to your account');
+    if (!r.hold) { hold(t, 'the site wants you to sign in', 'auth'); need(t, 'Sign in needed: sign in yourself on the page, then press Resume'); }
+  } else if (r.hold?.kind === 'auth' && !r.hold.cleared) holdCleared(t);
+  if (n.age) {
+    reqs.push('Confirm your age (yourself)');
+    if (!r.hold) { hold(t, 'the site asks you to confirm your age', 'gate'); need(t, 'Age confirmation needed: confirm it yourself on the page, then press Resume'); }
+  } else if (r.hold?.kind === 'gate' && !r.hold.cleared) holdCleared(t);
+  if (n.region) {
+    const want = (t.as?.region || shop.country || '').trim();
+    if (want) { let done = []; try { done = await r.wv.executeJavaScript(`(${pageHelpers.toString()})(${JSON.stringify({ region: want })})`); } catch (e) {} done.forEach(d => log(t, d)); if (!done.length) reqs.push(`Pick your country (${want} wasn't offered)`); }
+    else { reqs.push('Pick your country'); if (r.regionAsked !== page) { r.regionAsked = page; need(t, 'The site asks for your country: pick it on the page (or save it in Settings → Shopping preferences)'); } }
+  }
+  if (n.terms) { reqs.push('Terms to accept: review and tick them yourself'); if (r.termsAsked !== page) { r.termsAsked = page; if (note(t, 'This page has terms or conditions to accept. The app never ticks them: review and accept them yourself.', 'need')) alarm(t, 'need'); } }
+  if (shop.cur && t.last?.currency && t.last.currency !== shop.cur) reqs.push(`Prices are in ${t.last.currency}, not your ${shop.cur}: check the site's country or currency`);
+  r.reqs = reqs;
+}
+// Held for a sign-in or age check: notice when you've done it, even if the page doesn't reload.
+async function recheckHolds() {
+  for (const t of S.tasks) {
+    const r = rt[t.id]; if (!r?.wv || !r.hold || r.hold.cleared || !['auth', 'gate'].includes(r.hold.kind)) continue;
+    let n = null; try { n = await r.wv.executeJavaScript(`(${needsPage.toString()})()`); } catch (e) {}
+    if (n && !(r.hold.kind === 'auth' ? n.signin : n.age)) holdCleared(t);
+  }
 }
 async function helpers(t) {
   const a = t.as || {}, r = rt[t.id]; if (!r?.wv || (!a.cookies && !a.region) || inQueue(t) || t.paused) return;
@@ -1484,7 +1706,7 @@ function editTask(t) {
   $('e-start').value = startOf(t); $('e-stop').value = t.stop || ''; $('e-url').value = t.url; $('e-mode').value = t.mode === 'assist' ? 'assist' : 'manual';
   const ev = $('e-every'); ev.value = String(+t.every || 0); if (ev.value !== String(+t.every || 0)) { ev.add(new Option(every(t.every), String(t.every))); ev.value = String(t.every); }
   MON_KEYS.forEach(k => { $('m-' + k).checked = !!m[k]; });
-  $('m-below').value = m.below ?? ''; $('m-size').value = m.size || ''; $('m-text').value = m.text || '';
+  $('m-below').value = m.below ?? ''; $('m-size').value = m.size || ''; $('m-text').value = m.text || ''; $('e-mute').checked = !!t.mute;
   const p = t.last;
   $('e-now').textContent = p ? `Last reading: ${p.name ? p.name + ', ' : ''}${stockTxt(t)[1]}, ${priceTxt(t)}${p.sizes?.length ? ', sizes ' + p.sizes.map(x => x.v + (x.in ? '' : ' (sold out)')).join(', ') : ''}.` : 'No product reading yet. It appears once the task loads a product page.';
   $('editMsg').textContent = '';
@@ -1509,7 +1731,7 @@ $('editForm').onsubmit = e => {
   const below = $('m-below').value.trim(); if (below !== '' && isFinite(+below)) m.below = +below;
   if ($('m-size').value.trim()) m.size = $('m-size').value.trim();
   if ($('m-text').value.trim()) m.text = $('m-text').value.trim();
-  t.mon = Object.keys(m).length ? m : undefined;
+  t.mon = Object.keys(m).length ? m : undefined; t.mute = $('e-mute').checked || undefined;
   t.every = +$('e-every').value || 0;
   if (monOn(t) && !t.every) { t.every = 60; log(t, 'checks set to every 1m so the alerts can see changes'); }
   const r = rt[t.id];
@@ -1551,27 +1773,55 @@ function drawHist() {
       <dt>Last successful check</dt><dd>${when(t.okAt)}</dd>
       <dt>Next check</dt><dd>${esc(next)}</dd>
       <dt>Attempts this session</dt><dd>${st.checks || 0} checks · ${st.fails || 0} failed · ${st.alerts || 0} alerts</dd>
-      <dt>Schedule</dt><dd>${startOf(t) ? 'starts ' + when(startOf(t)) : 'no start time'}${t.stop ? ' · stops ' + when(t.stop) : ''}</dd></dl></section></div>`;
+      <dt>Schedule</dt><dd>${startOf(t) ? 'starts ' + when(startOf(t)) : 'no start time'}${t.stop ? ' · stops ' + when(t.stop) : ''}</dd>
+      <dt>Integration</dt><dd>${esc(compat(t))}</dd>
+      <dt>Site setup</dt><dd>${r.reqs?.length ? r.reqs.map(esc).join('<br>') : 'nothing needed'}</dd></dl></section></div>
+    ${steps(t)}`;
   const E = ERRS.filter(e => e.id === t.id && e.cat !== 'Alert').slice(0, 5);
+  const I = IVH.filter(x => x.id === t.id).slice(0, 5);
+  $('histIv').innerHTML = I.length ? I.map(x => `<li><time>${when(x.at)}</time><span class="pill warn">${esc(IVK[x.kind] || x.kind)}</span><span>${esc(x.why)}${x.done ? ` · resumed after ${M.dur((x.done - x.at) / 1000)}` : x.cleared ? ' · done, waiting for Resume' : ' · waiting for you'}</span></li>`).join('') : '<li class="empty">None.</li>';
   $('histErr').innerHTML = E.length ? E.map(e => `<li><time>${when(e.at)}</time><span class="pill bad">${esc(e.cat)}</span><span>${esc(e.text)}</span></li>`).join('') : '<li class="empty">No errors.</li>';
   const H = r.hist || [];
   $('histList').innerHTML = H.length ? H.map(h => `<li><time>${time(h.at)}</time><span class="${h.bad ? 'bad' : ''}">${esc(h.text)}</span></li>`).join('') : '<li class="empty">Nothing yet this session.</li>';
   const tc = {}; ERRS.filter(e => e.id === t.id && e.cat !== 'Alert').forEach(e => { tc[e.cat] = (tc[e.cat] || 0) + 1; });
   $('histTechBody').innerHTML = `<dl class="tech"><dt>Task id / profile</dt><dd>${esc(t.id)} (persist:task-${esc(t.id)})</dd>
     <dt>Page stage</dt><dd>${esc(s.stage || 'none')} · HTTP ${esc(r.code ?? '—')} · ${esc(s.state || '—')}</dd>
-    <dt>Reading source</dt><dd>${esc(r.prod?.src || '—')}</dd>
+    <dt>Reading source</dt><dd>${esc(r.prod?.src || '—')}${r.prod?.got?.length ? ' (from the integration: ' + esc(r.prod.got.join(', ')) + ')' : ''}</dd>
+    <dt>SKU</dt><dd>${esc(t.last?.sku || '—')}${p?.sizes?.some(x => x.sku) ? ' · variants: ' + esc(p.sizes.filter(x => x.sku).map(x => x.v + ' ' + x.sku).join(', ')) : ''}</dd>
+    <dt>Browser</dt><dd>${r.mem != null ? r.mem + ' MB, CPU ' + r.cpu + '%' : 'measured by app 3.0'} · ${st.crashes || 0} crash${st.crashes === 1 ? '' : 'es'}</dd>
     <dt>Load time</dt><dd>${st.timed ? `${(st.ms / st.timed / 1000).toFixed(2)}s average, ${(st.last / 1000).toFixed(2)}s last` : '—'}</dd>
     <dt>Retries</dt><dd>${r.fails || 0} in a row${r.retryAt > now ? ', next ' + when(r.retryAt) : ''}</dd>
     <dt>Loading slot</dt><dd>${inflight.has(t.id) ? 'loading' : Q.some(x => x.t === t) ? 'queued' : 'idle'}</dd>
     <dt>Saved failures</dt><dd>${Object.entries(tc).map(([c, n]) => esc(c) + ' ' + n).join(' · ') || 'none'}</dd></dl>
-    <div class="addrow"><button type="button" id="h-shot">Take screenshot</button></div>
+    <div class="addrow"><button type="button" id="h-shot">Take screenshot</button>${t.variant && r.wv ? `<button type="button" id="h-var">Select ${esc(t.variant)} on the page</button>` : ''}</div>
+    ${S.opts.debug ? `<h3>Trace</h3><ol class="loglist short">${(r.trace || []).map(x => `<li><time>${time(x.at)}</time><span><b>${esc(x.ev)}</b> ${esc(x.d || '')}</span></li>`).join('') || '<li class="empty">No steps yet. Reload the task.</li>'}</ol>` : '<p class="sub">Turn on Debug mode in Settings to keep a step-by-step trace here.</p>'}
     ${SHOTS.some(x => x.id === t.id) ? `<div class="shots">${SHOTS.filter(x => x.id === t.id).map(shotHtml).join('')}</div>` : ''}`;
 }
 $('histDlg').addEventListener('close', () => { histId = null; });
+const IVK = { captcha: 'Robot check', blocked: 'Blocked', auth: 'Sign-in', gate: 'Age check', crash: 'Crashes' };
+const compat = t => { const x = MSR.retailerFor(t.url, t.hint), o = S.opts.rset[x.id] || {}, h = RH[x.id]; return x.id === 'generic' ? 'Generic reader (works on most product pages with structured data)' : `${x.name} integration${o.off ? ' (switched off: generic reader)' : ''}${h?.last === 'fallback' ? ', layout changed: generic reader standing in' : h?.last === 'ok' ? ', working' : ''}${x.strict ? ` · strict site, ${STRICT_CAP} tasks max` : ''} · checks at least every ${every(minEveryOf(t))}`; };
+// Checkout progress from the page stage. The last step is always yours.
+function steps(t) {
+  const s = rt[t.id]?.st || {}, order = ['product', 'cart', 'checkout', 'filling', 'confirmed'], i = order.indexOf(s.stage);
+  if (i < 0) return '';
+  const names = ['Product', 'Cart', 'Checkout', 'Details', 'Order placed (by you)'];
+  return `<ol class="steps">${names.map((n, k) => `<li class="${k < i ? 'done' : k === i ? 'now' : ''}">${n}</li>`).join('')}</ol>`;
+}
+// Selects the task's variant in the page's size or option menu, when you press the button. It never adds to cart.
+function pickVariant(v) {
+  const want = String(v).trim().toLowerCase(), vis = el => { const b = el.getBoundingClientRect(); return b.width > 0 && b.height > 0; };
+  for (const s of document.querySelectorAll('select')) { const o = [...s.options].find(o => o.text.trim().toLowerCase() === want || o.text.trim().toLowerCase().startsWith(want + ' ')); if (o && !o.disabled) { s.value = o.value; s.dispatchEvent(new Event('change', { bubbles: true })); s.scrollIntoView({ block: 'center' }); return 'selected'; } if (o) return 'sold out'; }
+  const b = [...document.querySelectorAll('button,[role=radio],label')].find(x => vis(x) && x.innerText.trim().toLowerCase() === want && !x.closest('nav,header,footer'));
+  if (b) { if (b.disabled || b.getAttribute('aria-disabled') === 'true') return 'sold out'; b.click(); b.scrollIntoView({ block: 'center' }); return 'selected'; }
+  return 'not found';
+}
 const shotHtml = x => `<figure class="shot"><img src="${x.url}" alt="Screenshot of ${esc(x.task)}" data-big><figcaption><b>${esc(x.task)}</b> ${time(x.at)} · ${esc(x.why)}</figcaption></figure>`;
 document.addEventListener('click', e => { const i = e.target.closest('img[data-big]'); if (i) i.closest('.shot').classList.toggle('big'); });
 const histT = () => S.tasks.find(x => x.id === histId);
-document.addEventListener('click', e => { if (e.target.id === 'h-shot') { const t = histT(); if (t) shot(t, 'taken by you'); } });
+document.addEventListener('click', async e => {
+  if (e.target.id === 'h-shot') { const t = histT(); if (t) shot(t, 'taken by you'); }
+  if (e.target.id === 'h-var') { const t = histT(), w = t && rt[t.id]?.wv; if (!w) return; let r = ''; try { r = await w.executeJavaScript(`(${pickVariant.toString()})(${JSON.stringify(t.variant)})`); } catch (err) {} log(t, `variant ${t.variant}: ${r || 'not found'} on the page (you add it to cart)`); $('histPill').textContent = `${t.variant}: ${r || 'not found'}`; }
+});
 $('h-open').onclick = () => { const t = histT(); $('histDlg').close(); if (t) openTask(t.id); };
 $('h-pause').onclick = () => { const t = histT(); if (!t) return; if (rt[t.id]?.hold) unhold(t); else if (t.paused) resumeTask(t); else pauseTask(t); drawHist(); };
 $('h-dup').onclick = () => { const t = histT(); if (!t) return; const n = dupTask(t); if (n) openHist(n); };
@@ -1582,7 +1832,6 @@ $('errClear').onclick = () => { if (!confirm('Clear the saved error history?')) 
 document.addEventListener('click', e => { const c = e.target.closest('#catSum [data-cat]'); if (!c) return; $('logFilter').value = 'bad'; $('logCat').value = c.dataset.cat; draw(); });
 for (const [id, k] of [['optConc', 'concurrency'], ['optTimeout', 'timeout']]) { $(id).value = String(S.opts[k]); $(id).onchange = () => { S.opts[k] = +$(id).value; save(); pump(); }; }
 $('notesClear').onclick = () => { NOTES = []; localStorage.setItem('msmNotes', '[]'); draw(); };
-document.addEventListener('click', e => { const n = e.target.closest('#notes [data-note]'); if (!n) return; const t = S.tasks.find(x => x.id === n.dataset.note); if (t) openHist(t); });
 
 // ---------- retry settings ----------
 for (const [id, k] of [['optRBase', 'base'], ['optRMax', 'max'], ['optRLimit', 'limit']]) {
@@ -1601,9 +1850,14 @@ async function loadProxy() {
   $('px-bypass').value = c.bypass; $('px-fallback').checked = c.fallback;
   drawProxy();
 }
+let pxWas = '';
 function drawProxy() {
   if (!PX) return;
-  const st = PX.config.on ? PX.status.state : 'off', bad = S.tasks.filter(t => /proxy|tunnel|socks/i.test(rt[t.id]?.st.err || '')).length;
+  const st = PX.config.on ? PX.status.state : 'off';
+  if (st === 'fail' && pxWas !== 'fail' && pxWas) { const m = 'Network proxy is failing: ' + (PX.status.msg || 'it can\'t be reached') + (PX.config.fallback ? '. Tasks connect directly meanwhile.' : '. Tasks can\'t load until it\'s back or switched off.'); log(null, m, true); note(null, m, 'network'); }
+  if (st === 'ok' && pxWas === 'fail') { log(null, 'network proxy is working again'); note(null, 'Network proxy is working again', 'network'); }
+  pxWas = st;
+  const bad = S.tasks.filter(t => /proxy|tunnel|socks/i.test(rt[t.id]?.st.err || '')).length;
   const [k, l] = { off: ['', 'Off'], unknown: ['warn', 'On, not tested'], ok: ['ok', 'Connected'], fail: ['bad', 'Failing'] }[st] || ['', st];
   $('pxState').className = 'pill ' + k; $('pxState').textContent = l + (bad ? ` · ${bad} task${bad === 1 ? '' : 's'} with proxy errors` : '');
   const b = $('proxyBadge'); b.hidden = !PX.config.on; b.className = 'live px ' + k; b.textContent = 'Proxy ' + l.toLowerCase();
@@ -1680,17 +1934,24 @@ drawPin();
 
 // ---------- events ----------
 let page = 'dashboard';
+// Five sections; Tasks and Activity have tabs.
+const SECTIONS = { tasks: [['tasks', 'List'], ['grid', 'Grid'], ['alerts', 'Drop alerts']], activity: [['activity', 'Notifications'], ['captcha', 'Needs you'], ['logs', 'Logs'], ['stats', 'Analytics']] };
+const parentOf = p => Object.keys(SECTIONS).find(k => SECTIONS[k].some(x => x[0] === p)) || p;
 function go(p) {
+  if (p === 'notes') p = 'activity';
   page = p; S.peekId = null; openTask(null);
-  document.querySelectorAll('#nav [data-page]').forEach(b => b.classList.toggle('on', b.dataset.page === p));
+  const par = parentOf(p);
+  document.querySelectorAll('#nav [data-page]').forEach(b => b.classList.toggle('on', b.dataset.page === par));
   document.querySelectorAll('.page').forEach(s => s.classList.toggle('on', s.id === 'page-' + p));
-  $('pageTitle').textContent = p === 'captcha' ? 'Needs you' : p === 'alerts' ? 'Drop alerts' : p === 'logs' ? 'Logs and errors' : p[0].toUpperCase() + p.slice(1);
+  $('pageTitle').textContent = par[0].toUpperCase() + par.slice(1);
+  $('subnav').innerHTML = (SECTIONS[par] || []).map(([k, l]) => `<button data-page="${k}" class="${k === p ? 'on' : ''}">${l}${k === 'activity' ? '<span id="unreadBadge" class="badge"></span>' : k === 'captcha' ? '<span id="needBadge" class="badge"></span>' : ''}</button>`).join('');
+  if (p === 'activity') setTimeout(() => { const n = NOTES.filter(x => !x.read).length; if (n) draw(); }, 0);
   document.body.classList.toggle('gridview', p === 'grid'); place();
   draw();
   if (p === 'profiles') setTimeout(profInfo, 50);
   if (p === 'alerts') { feedView(); drawFeed(); } placeFeed();
 }
-document.querySelectorAll('#nav [data-page]').forEach(b => b.onclick = () => go(b.dataset.page));
+document.addEventListener('click', e => { const b = e.target.closest('#nav [data-page], #subnav [data-page]'); if (b) go(b.dataset.page); });
 document.addEventListener('click', e => {
   const g = e.target.closest('[data-go]'); if (g) return go(g.dataset.go);
   const gb = e.target.closest('[data-g]');
@@ -1751,6 +2012,7 @@ function applyTpl(x) {
   if (c.group || c.mode === 'assist') $('n-more').open = true;
 }
 $('n-tpl').onchange = () => { const x = S.opts.templates.find(y => y.id === $('n-tpl').value); if (x) applyTpl(x); };
+$('n-url').addEventListener('input', () => { const u = norm($('n-url').value); $('n-compat').textContent = !$('n-url').value.trim() ? '' : !u ? 'Use a web address that starts with http:// or https://.' : compat({ url: u }); });
 $('n-url').oninput = () => { const h = host(norm($('n-url').value)); if (h && (!$('n-retailer').value || $('n-retailer').dataset.auto === '1')) { $('n-retailer').value = h; $('n-retailer').dataset.auto = '1'; } };
 $('n-retailer').oninput = () => { $('n-retailer').dataset.auto = ''; };
 $('n-variant').oninput = () => { $('n-varhint').textContent = $('n-variant').value.trim() ? ` (and when ${$('n-variant').value.trim()} is available)` : ''; };
@@ -1772,7 +2034,7 @@ function setup(t, c) {
 $('newForm').onsubmit = e => {
   if (e.submitter?.value === 'cancel') return;
   e.preventDefault();
-  const url = norm($('n-url').value); if (!url) { $('newMsg').textContent = 'Paste the product link first.'; $('n-url').focus(); return; }
+  const url = norm($('n-url').value); if (!url) { $('newMsg').textContent = $('n-url').value.trim() ? 'That isn\'t a web address. Paste a link that starts with http:// or https://.' : 'Paste the product link first.'; $('n-url').focus(); return; }
   const c = formCfg(), want = Math.max(1, Math.min(MAX, +$('n-qty').value || 1)), n = Math.min(want, MAX - S.tasks.length);
   if (n < 1) { $('newMsg').textContent = `You already have ${MAX} tasks. Close some first.`; return; }
   const base = $('n-name').value.trim(), made = [];
@@ -1843,10 +2105,22 @@ if (capToGrid) capToGrid.onclick = () => {
   draw(); place();
 };
 for (const [id, k] of [['optEvery', 'every'], ['optZoom', 'zoom']]) { $(id).value = String(S.opts[k]); $(id).onchange = () => { S.opts[k] = +$(id).value; save(); }; }
+// ---------- measurements (shell 3.0: memory and CPU per task browser) ----------
+let MX = null; const UIMEM = [];
+async function pollMetrics() {
+  try { UIMEM.push({ at: Date.now(), mb: Math.round(performance.memory.usedJSHeapSize / 1048576) }); if (UIMEM.length > 720) UIMEM.shift(); } catch (e) {}
+  if (!API.metrics) return;
+  const m = await API.metrics().catch(() => null); if (!m) return;
+  const by = new Map(m.pages.map(x => [x.wc, x]));
+  for (const t of S.tasks) { const r = rt[t.id]; if (!r?.wv) continue; let id = null; try { id = r.wv.getWebContentsId(); } catch (e) {} const x = id != null && by.get(id); if (x) { r.mem = x.mem; r.cpu = x.cpu; r.memPeak = Math.max(r.memPeak || 0, x.mem || 0); } }
+  MX = m; if (page === 'stats' || page === 'dashboard') draw();
+}
 let tick = 0;
 setInterval(() => {
   for (const t of S.tasks) { const r = rt[t.id]; if (r?.st.captcha && Date.now() - (r.capSeen || 0) > 8000) setSt(t, { captcha: '' }); }
   checkTimeouts(); checkSchedules();
+  for (const t of S.tasks) { const r = rt[t.id]; if (!r?.stats || t.paused) continue; r.stats.alive = (r.stats.alive || 0) + 1; if (r.wv && !r.hold && !r.st.err && !r.retryAt && r.st.state !== 'waiting') r.stats.up = (r.stats.up || 0) + 1; } // uptime, in seconds
+  if (tick % 5 === 0) { recheckHolds(); pollMetrics(); }
   if (tick % 15 === 0 && API.proxyGet && PX) API.proxyGet().then(p => { PX = p; drawProxy(); }).catch(() => {});
   if (document.hasFocus() && document.activeElement?.tagName === 'WEBVIEW') lastAct = Date.now(); // typing or clicking inside a task
   if (S.opts.pin && +S.opts.lockAfter && !locked && Date.now() - lastAct > S.opts.lockAfter * 60000) lockApp();

@@ -2,6 +2,25 @@
 
 ## Desktop app
 
+### 3.0.0 (shell and renderer; download the new app for memory/CPU measurements and atomic saves)
+**Retailer integrations.** New `retailers.js`: one description per retailer (Pokémon Center, Target, Walmart, Best Buy, GameStop, any Shopify store) read by one page-side reader, with the generic reader filling gaps. Reads SKU and variant SKUs. Detects a changed site layout (the integration finds nothing, the generic reader stands in) and notifies once. Per-retailer minimum check interval and on/off in Settings → Retailers; compatibility shown in the New task form and task details. Guide: docs/RETAILERS.md.
+
+**Monitoring engine.** Automatic loads are skipped while the same task is already loading. Browser crashes are recovered in the same profile (held after 3 in 10 minutes); the app window reloads itself if the UI crashes. Retailer minimum intervals apply to auto-refresh. Existing: load slots, priorities, timeout, exponential backoff, per-task timing spread for load distribution.
+
+**Manual intervention and website setup.** Sign-in pages (for monitoring tasks) and age checks now hold the task, notify, notice when you've finished without a reload, and wait for Resume. Terms checkboxes are flagged and never ticked. Your country (Settings → Shopping preferences, with postcode and currency) is picked when a site asks; currency mismatches are shown. **Changed:** Assisted cookie-banner handling now declines optional cookies and never accepts them. Every intervention is recorded (Needs you → Intervention history, and per task).
+
+**Notifications.** Kinds (restock, price, needs you, failures, network, crashes, integrations), read/unread with a badge, filters, mark all read, per-kind delivery settings, per-task mute, and duplicate suppression. New notifications for network problems, proxy failure and recovery, retries giving up and browser crashes.
+
+**Interface.** Five sections: Dashboard (totals, paused, attention, health line, availability changes, recent notifications), Tasks (list, Grid and Drop alerts tabs; the task list moved here from the Dashboard), Profiles, Activity (Notifications, Needs you, Logs, Analytics), Settings (Notifications, Shopping preferences, Retailers and Diagnostics added; the alert toggles moved here). Task details add checkout progress, SKU, site setup needs, interventions, integration status and **Select <variant> on the page**.
+
+**Analytics and diagnostics.** Analytics page from measured data: average response, successful and failed checks, uptime, network errors, memory and CPU per task browser, notifications recorded and delivered, crashes and recoveries, integration health. Export diagnostic report (secrets removed), debug mode with a per-task trace, redaction of tokens, emails and card-like numbers in logs and notifications.
+
+**Shell 3.0.** Atomic task saves with a last-good backup and fallback on load; `metrics` IPC; UI crash reload.
+
+**Security and input.** Only http and https addresses are accepted. A stuck screenshot could leave a hidden task drawn over the app and swallowing clicks; captures now time out and the overlay ignores the pointer.
+
+**Tests.** 50 automated tests (was 32): simulated retailer sites over HTTPS for every integration (readings, SKUs, restock, layout change, settings), plus sign-in and age holds, terms, cookie decline, country pick, crash recovery, network outage, notifications, dashboard, analytics, diagnostics redaction and damaged-file recovery. `npm run perf` for load and soak runs.
+
 ### 2.4.0 (renderer only, live, no reinstall; needs shell 2.3.0 for sessions and the proxy)
 **Reliability audit.** Checked session save/restore and persistence across restarts, proxy failure and fallback, schedule accuracy, load-slot limits, duplicate notifications and memory during long runs. Fixed:
 - **Schedules** were long timers: they drifted after the computer slept and broke for times more than about 24.8 days ahead. Start and stop are now checked every second.

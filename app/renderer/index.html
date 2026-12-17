@@ -14,25 +14,32 @@
  <div class="status"><b>All systems running</b><span id="ver">Desktop app</span><span class="live">Profiles isolated</span><span id="proxyBadge" hidden></span></div>
  <button data-page="dashboard" class="on"><svg viewBox="0 0 24 24"><path d="M4 13h7V4H4zM13 20h7v-9h-7zM4 20h7v-5H4zM13 4v5h7V4z"/></svg>Dashboard</button>
  <button data-page="tasks"><svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>Tasks</button>
- <button data-page="grid"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/></svg>Grid</button>
  <button data-page="profiles"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>Profiles</button>
- <button data-page="alerts"><svg viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>Drop alerts</button>
- <button data-page="captcha"><svg viewBox="0 0 24 24"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"/><path d="M9 12l2 2 4-4"/></svg>Needs you<span id="capBadge" class="badge"></span></button>
- <button data-page="logs"><svg viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></svg>Logs</button>
+ <button data-page="activity"><svg viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></svg>Activity<span id="capBadge" class="badge"></span></button>
  <button data-page="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 0 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 0 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 0 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 0 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>Settings</button>
 </nav>
 <div id="content">
- <header id="top"><h1 id="pageTitle">Dashboard</h1><span id="clock"></span><button id="newTask" class="primary">+ New task</button></header>
+ <header id="top"><h1 id="pageTitle">Dashboard</h1><nav id="subnav" aria-label="Section"></nav><span id="clock"></span><button id="newTask" class="primary">+ New task</button></header>
 
  <section id="page-dashboard" class="page on">
   <div class="stats">
-   <div class="stat run"><span>Running</span><b id="sRun">0</b></div>
-   <div class="stat need"><span>Needs you</span><b id="sNeed">0</b></div>
-   <div class="stat err"><span>Errors</span><b id="sErr">0</b></div>
-   <div class="stat prof"><span>Separate profiles</span><b id="sProf">0</b></div>
+   <div class="stat prof"><span>Total tasks</span><b id="sTotal">0</b></div>
+   <div class="stat run"><span>Monitoring</span><b id="sRun">0</b></div>
+   <div class="stat paused"><span>Paused</span><b id="sPaused">0</b></div>
+   <div class="stat need"><span>Need attention</span><b id="sNeed">0</b></div>
    <div class="stat stock"><span>In stock</span><b id="sStock">0</b></div>
   </div>
-  <p class="lead" id="strictNote" style="margin:8px 0 0"></p>
+  <div class="health" id="health"></div>
+  <p class="lead" id="strictNote" style="margin:0"></p>
+  <div class="box" id="attnBox"><div class="boxh"><h2>Needs your attention</h2><button data-go="captcha">Open all</button></div><div id="attn"></div></div>
+  <div class="cols even">
+   <div class="box"><div class="boxh"><h2>Availability changes</h2><button data-go="tasks">All tasks</button></div><ol id="changes" class="loglist"></ol></div>
+   <div class="box"><div class="boxh"><h2>Recent notifications</h2><button data-go="activity">All</button></div><ol id="notesRecent" class="loglist"></ol></div>
+  </div>
+ </section>
+
+ <section id="page-tasks" class="page">
+  <datalist id="groupList"></datalist>
   <div class="box mainlist">
    <div class="toolbar">
     <input id="fSearch" type="search" placeholder="Search products" aria-label="Search products" spellcheck="false">
@@ -44,17 +51,9 @@
    <div class="bulkbar" id="bulkBar" hidden><b id="bulkN"></b><button data-bulk="pause">Pause</button><button data-bulk="resume">Resume</button><button data-bulk="delete" class="x">Delete…</button><button data-bulk="none">Clear selection</button></div>
    <div class="tblwrap"><table class="tbl full mon"><thead><tr><th><input type="checkbox" id="selAll" aria-label="Select all shown"></th><th>Task</th><th>Retailer</th><th>Stock</th><th>Price</th><th>Last check</th><th>Status</th><th></th></tr></thead><tbody id="dashMon"></tbody></table></div>
   </div>
-  <div class="cols even">
-   <div class="box"><div class="boxh"><h2>Notifications</h2><button id="notesClear">Clear</button></div><ol id="notes" class="loglist"></ol></div>
-   <div class="box"><div class="boxh"><h2>Activity</h2></div><ol id="log"></ol></div>
-  </div>
- </section>
-
- <section id="page-tasks" class="page">
-  <datalist id="groupList"></datalist>
-  <div id="groups"></div>
+  <details class="box" id="grpBox"><summary>Groups, Assisted controls and preview</summary><div id="groups"></div>
+   <form id="allForm" class="addrow"><input id="allUrl" placeholder="Open one address in every task" aria-label="Open one address in every task" spellcheck="false"><button>Open in all</button><button type="button" id="reloadAll">Reload all</button></form></details>
   <div class="box" id="tplBox"><div class="boxh"><h2>Templates</h2><span class="sub">Saved settings for new tasks. Make one from the New task form or from a task's details.</span></div><div id="tplList"></div></div>
-  <form id="allForm" class="addrow"><input id="allUrl" placeholder="Open one address in every task" aria-label="Open one address in every task" spellcheck="false"><button>Open in all</button><button type="button" id="reloadAll">Reload all</button></form>
  </section>
 
  <section id="page-grid" class="page">
@@ -143,15 +142,23 @@
   <div class="cols"><div class="box"><div class="boxh"><h2>Recent posts</h2></div><ol id="feedList" class="feedlist"></ol></div>
   <div class="box"><div class="boxh"><h2>X window</h2></div><div id="feedHost"></div></div></div>
  </section>
+ <section id="page-activity" class="page">
+  <div class="box"><div class="boxh"><h2>Notifications</h2>
+   <select id="noteKind" aria-label="Kind"><option value="">All kinds</option><option value="stock">Restock and availability</option><option value="price">Price</option><option value="need">Needs you</option><option value="fail">Failures</option><option value="network">Network</option><option value="crash">Browser crashes</option><option value="integration">Retailer integrations</option></select>
+   <label class="toggle"><input type="checkbox" id="noteUnread"> Unread only</label>
+   <button id="notesRead">Mark all read</button><button id="notesClear">Clear</button></div>
+   <ol id="notes" class="loglist tall"></ol></div>
+ </section>
+ <section id="page-stats" class="page">
+  <div class="box"><div class="boxh"><h2>Performance</h2><span class="sub" id="statSince"></span><button id="statReset">Reset counters</button></div><div id="statTop" class="stats"></div></div>
+  <div class="box"><div class="boxh"><h2>Per task</h2></div><div class="tblwrap"><table class="tbl full"><thead><tr><th>Task</th><th>Checks</th><th>Failed</th><th>Avg response</th><th>Uptime</th><th>Memory</th><th>CPU</th><th>Crashes</th></tr></thead><tbody id="statRows"></tbody></table></div></div>
+  <div class="box"><div class="boxh"><h2>Retailer integrations</h2></div><div class="tblwrap"><table class="tbl full"><thead><tr><th>Retailer</th><th>Integration</th><th>Readings</th><th>Health</th><th>Avg read time</th></tr></thead><tbody id="rhRows"></tbody></table></div></div>
+ </section>
  <section id="page-captcha" class="page">
   <div class="box"><div class="boxh"><h2>Waiting for you</h2>
    <button id="capToGrid" title="Open Grid filtered to only tasks that need you">Show in Grid</button>
   </div><div id="capList"></div></div>
-  <div class="box"><div class="boxh"><h2>Alerts</h2></div>
-   <label class="toggle"><input type="checkbox" id="optSound"> Play a sound when a task needs you</label>
-   <label class="toggle"><input type="checkbox" id="optNotify"> Show a desktop notification</label>
-   <label class="toggle"><input type="checkbox" id="optOpen" checked> Open the task automatically</label>
-  </div>
+  <div class="box"><div class="boxh"><h2>Intervention history</h2><span class="sub">Every time a task stopped for you: robot checks, blocks, sign-ins, age checks and repeated crashes.</span></div><ol id="ivList" class="loglist"></ol></div>
  </section>
 
  <section id="page-logs" class="page">
@@ -168,6 +175,26 @@
   <div class="box"><div class="boxh"><h2>Defaults</h2></div>
    <label class="field">Auto-refresh for new tasks <select id="optEvery"><option value="0">No refresh</option><option value="30">Every 30s</option><option value="60">Every 1m</option><option value="300">Every 5m</option><option value="900">Every 15m</option></select></label>
    <label class="field">Zoom for new tasks <select id="optZoom"><option value="1">100%</option><option value="0.9">90%</option><option value="0.75">75%</option><option value="0.6">60%</option></select></label>
+  </div>
+  <div class="box"><div class="boxh"><h2>Notifications</h2></div>
+   <p class="lead">Every notification is kept in Activity. These choose which ones also play a sound, show a desktop notification and open the task. A task can be muted in its Edit dialog.</p>
+   <label class="toggle"><input type="checkbox" id="optSound"> Play a sound</label>
+   <label class="toggle"><input type="checkbox" id="optNotify"> Show a desktop notification</label>
+   <label class="toggle"><input type="checkbox" id="optOpen" checked> Open the task when it needs you</label>
+   <div class="checks" id="nkinds"></div>
+  </div>
+  <div class="box"><div class="boxh"><h2>Shopping preferences</h2></div>
+   <p class="lead">Your real country, delivery postcode and currency. When a site asks you to pick a country or region, the app selects this one for you and shows the other things the site needs. It never accepts terms, confirms your age or picks a location that isn't yours: those stay your clicks.</p>
+   <div class="wgrid">
+    <label>Country<input id="rg-country" placeholder="United States" spellcheck="false"></label>
+    <label>ZIP or postal code<input id="rg-zip" spellcheck="false" autocomplete="off"></label>
+    <label>Currency<select id="rg-cur"><option value="">Any</option><option>USD</option><option>CAD</option><option>GBP</option><option>EUR</option><option>AUD</option><option>JPY</option></select></label>
+   </div>
+   <p class="sub" id="rgMsg"></p>
+  </div>
+  <div class="box"><div class="boxh"><h2>Retailers</h2></div>
+   <p class="lead">Each supported retailer has its own integration that reads that site's product data. Other sites use the generic reader (structured product data, then the visible page). A retailer's minimum check interval slows down any faster task on that site.</p>
+   <div class="tblwrap"><table class="tbl full"><thead><tr><th>Retailer</th><th>Integration</th><th>Minimum interval</th><th>Task limit</th><th>Health</th><th>Use</th></tr></thead><tbody id="rsRows"></tbody></table></div>
   </div>
   <div class="box"><div class="boxh"><h2>Retries</h2></div>
    <p class="lead">When a page fails to load or the site says to slow down (a rate limit, HTTP 429), the task waits and tries again, doubling the wait each time up to the longest wait. Pages that block you (access denied, robot checks) are not retried; they alert you instead.</p>
@@ -204,6 +231,11 @@
    <label class="field">Lock automatically after <select id="optLock"><option value="0">Never</option><option value="5">5 minutes away</option><option value="15">15 minutes away</option><option value="30">30 minutes away</option><option value="60">1 hour away</option></select></label>
    <p class="sub" id="pinMsg"></p>
   </div>
+  <div class="box"><div class="boxh"><h2>Diagnostics</h2></div>
+   <p class="lead">A diagnostic report is one file with versions, settings, task states, error history, interventions, retailer health and measurements. Passwords, card details, cookies, emails and sign-in tokens in addresses are removed first.</p>
+   <label class="toggle"><input type="checkbox" id="optDebug"> Debug mode: keep a step-by-step trace of every page load (shown in each task's technical details)</label>
+   <div class="addrow"><button id="diagExport" class="primary">Export diagnostic report</button><span class="sub" id="diagMsg"></span></div>
+  </div>
   <div class="box"><div class="boxh"><h2>About</h2></div><p class="lead">Tasks keep running in the background while minimized. Links and pop-ups stay inside their task. Up to 16 tasks.</p></div>
  </section>
 </div>
@@ -233,7 +265,7 @@
    <label>Country for region pop-ups<input id="asRegion" placeholder="United States"></label>
    <label>Checkout profile<select id="asWallet"></select></label>
   </div>
-  <label class="toggle"><input type="checkbox" id="asCookies"> Close cookie banners automatically</label>
+  <label class="toggle"><input type="checkbox" id="asCookies"> Close cookie banners by declining optional cookies (never accepts them)</label>
   <label class="toggle"><input type="checkbox" id="asPay"> Fill checkout forms when they appear</label>
   <label class="toggle"><input type="checkbox" id="asLogin"> Fill my saved login on sign-in pages</label>
   <p class="sub">Queues: when the task lands in an online queue or waiting room, refreshing pauses so it keeps its place, and you get an alert the moment it's through.</p>
@@ -253,7 +285,7 @@
  <form method="dialog" id="newForm">
   <div class="dlgh"><h2>New task</h2><label class="inline">Template <select id="n-tpl" aria-label="Template"><option value="">None</option></select></label></div>
   <div class="wgrid">
-   <label style="grid-column:1/-1">Product link<input id="n-url" placeholder="https://store.example.com/product/…" spellcheck="false" autocomplete="off"></label>
+   <label style="grid-column:1/-1">Product link<input id="n-url" placeholder="https://store.example.com/product/…" spellcheck="false" autocomplete="off"><span class="sub" id="n-compat"></span></label>
    <label>Product name<input id="n-name" placeholder="Read from the page if left empty" autocomplete="off"></label>
    <label>Retailer<input id="n-retailer" placeholder="From the link" autocomplete="off" list="retailerList"></label>
    <label>Variant (size or color)<input id="n-variant" placeholder="for example 10, or Black" autocomplete="off"></label>
@@ -298,16 +330,18 @@
    <label>The price is at or under<input id="m-below" type="number" min="0" step="0.01" placeholder="for example 49.99"></label>
    <label>These sizes are available<input id="m-size" placeholder="for example 10, 10.5" spellcheck="false"></label>
    <label style="grid-column:1/-1">This text appears on the page<input id="m-text" placeholder="for example Add to cart" spellcheck="false"></label>
+   <label class="toggle" style="grid-column:1/-1"><input type="checkbox" id="e-mute"> Mute this task: keep its notifications in Activity, but no sound, desktop notification or opening the task</label>
   </div>
   <p class="sub" id="e-now"></p>
   <p class="sub" id="editMsg"></p>
-  <div class="addrow" style="justify-content:flex-end"><button type="button" id="e-hist">History</button><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">Save</button></div>
+  <div class="addrow" style="justify-content:flex-end"><button type="button" id="e-hist">Details</button><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">Save</button></div>
  </form>
 </dialog>
 <dialog id="histDlg">
  <form method="dialog">
   <div class="dlgh"><h2 id="histTitle">Task</h2><span id="histPill" class="pill"></span></div>
   <div id="histNow"></div>
+  <h3>Interventions</h3><ol id="histIv" class="loglist short"></ol>
   <h3>Recent errors</h3><ol id="histErr" class="loglist short"></ol>
   <h3>Activity</h3><ol id="histList" class="loglist"></ol>
   <details id="histTech"><summary>Technical details</summary><div id="histTechBody"></div></details>
@@ -326,6 +360,7 @@
 </div>
 <div id="toast" role="status"><span id="toastText"></span><button id="toastBtn">Undo</button></div>
 <script src="lib.js?v=3"></script>
+<script src="retailers.js?v=3"></script>
 <script src="ui.js?v=3"></script>
 </body>
 </html>

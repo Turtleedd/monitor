@@ -31,7 +31,7 @@ async function launch() {
   win = await app.firstWindow();
   win.on('dialog', d => d.accept()); // confirm() prompts, like "Clear profile?"
   if (process.env.MSM_TEST_DEBUG) { win.on('console', m => console.log('[ui]', m.text())); win.on('pageerror', e => console.log('[ui error]', e.message)); }
-  await win.waitForSelector('#dashMon');
+  await win.waitForSelector('#dashMon', { state: 'attached' }); await win.waitForSelector('#sTotal'); await win.waitForFunction(() => window.msmDebug && window.msmDiag); // the UI script has started
 }
 test.after(async () => {
   await app?.close().catch(() => {});
@@ -39,6 +39,7 @@ test.after(async () => {
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
+const nav = async p => { const par = { logs: 'activity', captcha: 'activity', stats: 'activity', grid: 'tasks', alerts: 'tasks' }[p]; await win.click('#nav [data-page=' + (par || p) + ']'); if (par) await win.click('#subnav [data-page=' + p + ']'); };
 const row = name => win.locator('#dashMon tr', { hasText: name });
 async function addTask(name, url, every = '0') {
   await win.click('#newTask');
@@ -49,7 +50,7 @@ async function addTask(name, url, every = '0') {
   await win.uncheck('#n-stock'); await win.uncheck('#n-drop'); // alerts are tested through Edit
   await win.click('#newForm button[value=ok]');
   await until(async () => !(await win.isVisible('#newDlg')), 5000, 'form closed');
-  await win.click('#nav [data-page=dashboard]');
+  await win.click('#nav [data-page=tasks]');
 }
 const notesFor = name => win.evaluate(n => JSON.parse(localStorage.getItem('msmNotes') || '[]').filter(x => x.task === n).length, name);
 const saved = () => { // the app may be mid-write; read again until the file parses
@@ -96,7 +97,7 @@ test('edit a task: alerts for price drop, target price and a size', async () => 
 
 test('history dialog shows the reading and the log', async () => {
   await win.keyboard.press('Escape'); // close the task the alert may have opened
-  await win.click('#nav [data-page=dashboard]');
+  await win.click('#nav [data-page=tasks]');
   await row('Runner 3').locator('td').nth(1).click();
   await win.waitForSelector('#histDlg[open]');
   const h = await text(win.locator('#histDlg'));
@@ -119,7 +120,7 @@ test('rate limits (429) back off and recover', async () => {
   // A rate limit waits out the 5-minute block cool-down before the first retry.
   await until(async () => /Rate limited by the site: retry 1\/8 in 5m/.test(await text(row('Busy'))), 15000, 'first retry');
   await win.keyboard.press('Escape');
-  await win.click('#nav [data-page=dashboard]');
+  await win.click('#nav [data-page=tasks]');
   await fetch(S.url + '/set?rateFails=0');
   await row('Busy').locator('[data-r=re]').click(); // a refresh you ask for goes ahead and clears the retry count
   await until(async () => /\$10\.00/.test(await text(row('Busy'))), 15000, 'recovered');
@@ -148,7 +149,7 @@ test('PIN lock hides the app and checkout profiles until unlocked', async () => 
 
 test('auto-refresh still reloads product pages that have alerts on', async () => {
   // Runner 3 is on a product page with alerts on; set checks to every 15s and count page loads.
-  await win.click('#nav [data-page=dashboard]');
+  await win.click('#nav [data-page=tasks]');
   await row('Runner 3').locator('[data-r=edit]').click();
   await win.selectOption('#e-every', '15');
   await win.click('#editForm button[value=ok]');
@@ -163,7 +164,7 @@ test('robot check: task is held, step is detected as cleared, Resume carries on,
   await until(async () => /Step cleared: press Resume/.test(await text(row('Checker'))), 20000, 'cleared');
   await row('Checker').locator('[data-r=unhold]').click();
   await until(async () => !/Paused for you|Step cleared/.test(await text(row('Checker'))), 5000, 'resumed');
-  await win.click('#nav [data-page=logs]');
+  await nav('logs');
   await until(async () => (await win.locator('#shotList img').count()) > 0, 10000, 'a screenshot');
   assert.match(await text(win.locator('#shotList')), /Checker/);
   await win.selectOption('#logFilter', 'bad');
@@ -171,7 +172,7 @@ test('robot check: task is held, step is detected as cleared, Resume carries on,
 });
 
 test('priority puts high tasks first and sessions page lists every profile', async () => {
-  await win.click('#nav [data-page=dashboard]');
+  await win.click('#nav [data-page=tasks]');
   await row('Cap').locator('[data-r=edit]').click();
   await win.selectOption('#e-prio', 'high');
   await win.click('#editForm button[value=ok]');
@@ -192,19 +193,19 @@ test('session manager: save state, clear the profile, restore it', async () => {
   await until(async () => /Saved 1 cookie/.test(await text(win.locator('#sessMsg'))), 10000, 'saved');
   assert.ok(fs.readdirSync(path.join(dataDir, 'sessions')).length === 1, 'encrypted snapshot on disk');
   assert.ok(!fs.readFileSync(path.join(dataDir, 'sessions', fs.readdirSync(path.join(dataDir, 'sessions'))[0])).includes('abc123'), 'not plain text');
-  await win.click('#nav [data-page=dashboard]');
+  await win.click('#nav [data-page=tasks]');
   await row('Sess').locator('[data-r=edit]').click();
   await win.fill('#e-url', S.url + '/whoami');
   await win.click('#editForm button[value=ok]');
   await until(async () => /Hello again/.test(await text(dashTask('Sess'))), 15000, 'signed in');
   await win.click('#nav [data-page=profiles]');
   await win.locator('#profRows tr', { hasText: 'Sess' }).locator('[data-r=wipe]').click();
-  await win.click('#nav [data-page=dashboard]');
+  await win.click('#nav [data-page=tasks]');
   await until(async () => /Not signed in/.test(await text(dashTask('Sess'))), 15000, 'signed out after clear');
   await win.click('#nav [data-page=profiles]');
   await win.locator('#profRows tr', { hasText: 'Sess' }).locator('[data-r=srestore]').click();
   await until(async () => /Restored 1 cookie/.test(await text(win.locator('#sessMsg'))), 10000, 'restored');
-  await win.click('#nav [data-page=dashboard]');
+  await win.click('#nav [data-page=tasks]');
   await until(async () => /Hello again/.test(await text(dashTask('Sess'))), 15000, 'signed in again');
 });
 
@@ -238,7 +239,7 @@ test('performance: load slots queue automatic loads, and slow pages time out', a
 });
 
 test('logs: failures are sorted into types and kept', async () => {
-  await win.click('#nav [data-page=logs]');
+  await nav('logs');
   await win.selectOption('#logFilter', 'bad');
   const sum = await text(win.locator('#catSum'));
   for (const c of ['Network', 'Timeout', 'Rate limit', 'Robot check']) assert.match(sum, new RegExp(c));
@@ -278,7 +279,7 @@ test('proxy: switching on routes task traffic, switching off goes direct, sessio
   await until(async () => /Connected/.test(await text(win.locator('#pxState'))), 20000, 'status connected');
   const enc = fs.readFileSync(path.join(dataDir, 'proxy.bin'));
   assert.ok(!enc.includes('s3cret-pw') && !enc.includes('tester'), 'proxy login stored encrypted');
-  await win.click('#nav [data-page=dashboard]');
+  await win.click('#nav [data-page=tasks]');
   const before = P.stats.requests;
   await row('Sess').locator('[data-r=re]').click();
   await until(async () => P.stats.requests > before, 10000, 'request through proxy');
@@ -286,7 +287,7 @@ test('proxy: switching on routes task traffic, switching off goes direct, sessio
   await win.click('#nav [data-page=settings]');
   await win.uncheck('#px-on');
   await until(async () => /Tasks connect directly/.test(await pxMsg()), 10000, 'off');
-  await win.click('#nav [data-page=dashboard]');
+  await win.click('#nav [data-page=tasks]');
   const mid = P.stats.requests;
   await row('Sess').locator('[data-r=re]').click();
   await until(async () => /Hello again/.test(await text(dashTask('Sess'))), 10000, 'still signed in, direct');
@@ -298,7 +299,7 @@ test('proxy: direct fallback keeps tasks working when the proxy is down', async 
   await proxyForm({ port: 1, fallback: true });
   await win.check('#px-on');
   await until(async () => /Saved and switched on|Failed/.test(await pxMsg()), 10000, 'saved');
-  await win.click('#nav [data-page=dashboard]');
+  await win.click('#nav [data-page=tasks]');
   const n = (await hits())['/whoami'] || 0;
   await row('Sess').locator('[data-r=re]').click();
   await until(async () => ((await hits())['/whoami'] || 0) > n, 15000, 'loaded directly');
@@ -325,10 +326,10 @@ test('restart: tasks, settings, proxy, sessions and error history persist', asyn
   assert.match(await win.getAttribute('#px-pass', 'placeholder'), /Saved/);
   assert.equal(await win.inputValue('#optConc'), '0');
   assert.equal(await win.inputValue('#optTimeout'), '15');
-  await win.click('#nav [data-page=dashboard]');
+  await win.click('#nav [data-page=tasks]');
   await until(async () => /Hello again/.test(await text(dashTask('Sess'))), 20000, 'session survived a restart, through the proxy');
   assert.match(await text(row('Runner 3')), /\$94\.50/);
-  await win.click('#nav [data-page=logs]');
+  await nav('logs');
   await win.selectOption('#logFilter', 'bad');
   assert.match(await text(win.locator('#catSum')), /Timeout/);
   await win.click('#nav [data-page=settings]');
@@ -339,13 +340,13 @@ test('restart: tasks, settings, proxy, sessions and error history persist', asyn
 const exact = name => win.locator('#dashMon tr.row').filter({ has: win.locator('td:nth-child(2) > b', { hasText: new RegExp('^' + name.replace(/[()]/g, '\\$&') + '$') }) });
 const task = name => saved().tasks.find(t => t.name === name);
 const settle = () => win.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))); // the list redraws on the next frame
-const clearFilters = async () => { await win.click('#nav [data-page=dashboard]'); await win.fill('#fSearch', ''); await win.selectOption('#fRetailer', ''); await win.selectOption('#fStatus', ''); };
+const clearFilters = async () => { await win.click('#nav [data-page=tasks]'); await win.fill('#fSearch', ''); await win.selectOption('#fRetailer', ''); await win.selectOption('#fStatus', ''); };
 const shownNames = async () => { await settle(); return win.locator('#dashMon tr.row td:nth-child(2) > b').allInnerTexts(); };
 
 test('new task form: sensible defaults, retailer from the link, name from the product', async () => {
   await win.click('#nav [data-page=settings]');
   await win.evaluate(() => { const c = document.getElementById('optOpen'); c.checked = false; c.dispatchEvent(new Event('change')); }); // alerts would otherwise open the task over the dashboard
-  await win.click('#nav [data-page=dashboard]');
+  await win.click('#nav [data-page=tasks]');
   await win.click('#newTask');
   await win.waitForSelector('#newDlg[open]');
   assert.equal(await win.inputValue('#n-every'), '60');
@@ -396,7 +397,7 @@ test('templates: save from the form, rename, create a task from one, delete', as
 });
 
 test('duplicate: same settings, its own profile, status and history', async () => {
-  await win.click('#nav [data-page=dashboard]');
+  await win.click('#nav [data-page=tasks]');
   await exact('Fleece Hoodie').locator('td').nth(1).click();
   await win.waitForSelector('#histDlg[open]');
   await win.click('#h-dup');

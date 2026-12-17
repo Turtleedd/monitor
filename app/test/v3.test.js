@@ -1,0 +1,171 @@
+// 3.0 workflows in the real app: website setup and manual intervention, crash recovery, network interruption,
+// notifications, diagnostics, measurements and safe saving.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { _electron } = require('playwright-core');
+const shop = require('./shop');
+
+let app, win, S, dataDir;
+const flags = [];
+if (process.platform === 'linux') flags.push('--password-store=basic');
+if (process.getuid && process.getuid() === 0) flags.push('--no-sandbox');
+const until = async (fn, ms = 20000, what = 'condition') => {
+  const end = Date.now() + ms;
+  for (;;) { const v = await fn().catch(() => null); if (v) return v; if (Date.now() > end) throw new Error('timed out waiting for ' + what); await new Promise(r => setTimeout(r, 300)); }
+};
+const saved = () => { for (let i = 0; ; i++) { try { return JSON.parse(fs.readFileSync(path.join(dataDir, 'tasks.json'), 'utf8')); } catch (e) { if (i > 50) throw e; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); } } };
+const task = name => saved().tasks.find(t => t.name === name);
+const notes = () => win.evaluate(() => JSON.parse(localStorage.getItem('msmNotes') || '[]'));
+const row = name => win.locator('#dashMon tr.row').filter({ has: win.locator('td:nth-child(2) > b', { hasText: new RegExp('^' + name + '$') }) });
+const status = async name => (await row(name).innerText()).replace(/\s+/g, ' ');
+const inPage = (name, js) => win.evaluate(([id, js]) => document.querySelector(`#pane-${id} webview`).executeJavaScript(js), [task(name).id, js]);
+
+async function launch() {
+  app = await _electron.launch({ executablePath: require('electron'), args: [path.join(__dirname, '..', 'main.js'), ...flags, '--proxy-bypass-list=127.0.0.1'], env: { ...process.env, MSM_LOCAL_UI: '1', MSM_USER_DATA: dataDir } });
+  win = await app.firstWindow();
+  win.on('dialog', d => d.accept());
+  await win.waitForSelector('#sTotal'); await win.waitForFunction(() => window.msmDebug && window.msmDiag); // the UI script has started
+}
+test.before(async () => {
+  S = await shop.start();
+  dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'msm-v3-'));
+  await launch();
+  await win.evaluate(() => { const c = document.getElementById('optOpen'); c.checked = false; c.dispatchEvent(new Event('change')); });
+});
+test.after(async () => { await app?.close().catch(() => {}); S?.close(); fs.rmSync(dataDir, { recursive: true, force: true }); });
+
+async function add(name, url, o = {}) {
+  await win.click('#newTask');
+  await win.fill('#n-url', url); await win.fill('#n-name', name);
+  await win.selectOption('#n-every', o.every || '0');
+  if (o.assist) { await win.click('#n-more summary'); await win.selectOption('#n-mode', 'assist'); }
+  await win.click('#newForm button[value=ok]');
+  if (o.assist) { await win.waitForSelector('#asDlg[open]'); await win.check('#asCookies'); await win.click('#asForm .primary'); }
+  await until(async () => task(name), 5000, name + ' saved');
+  await win.click('#nav [data-page=tasks]');
+}
+
+test('sign-in needed: the task holds, you sign in yourself, it notices and Resume carries on', async () => {
+  await add('Members', S.url + '/product/members');
+  await until(async () => /Paused for you: the site wants you to sign in/.test(await status('Members')), 20000, 'held for sign-in');
+  assert.ok((await notes()).some(n => n.task === 'Members' && /Sign in needed/.test(n.text)));
+  await inPage('Members', "document.querySelector('form').submit()"); // you signing in
+  await until(async () => /Step cleared: press Resume/.test(await status('Members')), 20000, 'noticed');
+  await row('Members').locator('[data-r=unhold]').click();
+  await until(async () => task('Members').last?.price === 30, 20000, 'reading after sign-in');
+});
+
+test('age gate: held until you confirm it yourself; the app never clicks it', async () => {
+  await add('Wine', S.url + '/product/wine');
+  await until(async () => /Paused for you: the site asks you to confirm your age/.test(await status('Wine')), 20000, 'held for age');
+  await new Promise(r => setTimeout(r, 6000));
+  assert.equal(await inPage('Wine', "!!document.getElementById('agegate')"), true, 'gate left for you');
+  await inPage('Wine', "document.getElementById('yes').click()");
+  await until(async () => /Step cleared/.test(await status('Wine')), 15000, 'noticed without a reload');
+  const iv = await win.evaluate(() => JSON.parse(localStorage.getItem('msmIvh')));
+  assert.ok(iv.some(x => x.task === 'Wine' && x.kind === 'gate' && x.cleared));
+  await row('Wine').locator('[data-r=unhold]').click();
+  assert.ok((await win.evaluate(() => JSON.parse(localStorage.getItem('msmIvh')))).some(x => x.task === 'Wine' && x.done), 'resume recorded');
+});
+
+test('terms at checkout are flagged and never ticked', async () => {
+  await add('Terms', S.url + '/checkout/terms');
+  await until(async () => (await notes()).some(n => n.task === 'Terms' && /terms or conditions to accept/.test(n.text)), 20000, 'flagged');
+  assert.equal(await inPage('Terms', "document.getElementById('tos').checked"), false);
+});
+
+test('cookie banners are declined, never accepted; your country is picked from Shopping preferences', async () => {
+  await win.click('#nav [data-page=settings]');
+  await win.fill('#rg-country', 'Canada'); await win.press('#rg-country', 'Tab');
+  await add('Region', S.url + '/product/region');
+  await until(async () => /Country: ca/.test(await inPage('Region', 'document.title')), 20000, 'country picked');
+  await add('Cookies', S.url + '/product/cookies', { assist: true });
+  await until(async () => (await inPage('Cookies', 'document.title')) === 'REJECTED', 20000, 'declined');
+});
+
+test('browser crash: the task reopens in the same profile and you are told', async () => {
+  const wc = await win.evaluate(id => document.querySelector(`#pane-${id} webview`).getWebContentsId(), task('Region').id);
+  await app.evaluate(({ webContents }, id) => webContents.fromId(id).forcefullyCrashRenderer(), wc);
+  await until(async () => (await notes()).some(n => n.task === 'Region' && n.kind === 'crash'), 15000, 'crash notified');
+  await until(async () => (await win.evaluate(() => window.msmDebug().counters.recovered)) >= 1, 15000, 'recovered');
+  await until(async () => /On product page|Loaded|In stock/.test(await status('Region')), 20000, 'loaded again');
+  const wc2 = await win.evaluate(id => document.querySelector(`#pane-${id} webview`).getWebContentsId(), task('Region').id);
+  assert.notEqual(wc2, wc, 'a new browser');
+});
+
+test('network interruption: retries with backoff, one network notification, recovers when the site is back', async () => {
+  await win.click('#nav [data-page=settings]'); await win.selectOption('#optRBase', '15');
+  await add('Net', S.url + '/product/cap');
+  await until(async () => task('Net').last?.price === 25.5, 20000, 'first reading');
+  const port = new URL(S.url).port; S.close();
+  await row('Net').locator('[data-r=re]').click();
+  await until(async () => /retry 1\/8/.test(await status('Net')), 15000, 'retrying');
+  assert.equal((await notes()).filter(n => n.task === 'Net' && n.kind === 'network').length, 1);
+  S = await shop.start(+port);
+  await until(async () => !/retry|refused/i.test(await status('Net')) && /Sold out/.test(await status('Net')), 40000, 'recovered');
+});
+
+test('notifications: unread badge, mark read, mute a task, kinds filter', async () => {
+  await win.click('#nav [data-page=activity]');
+  await until(async () => +(await win.locator('#unreadBadge').innerText()) > 0, 3000, 'unread badge');
+  await win.selectOption('#noteKind', 'crash');
+  assert.match(await win.locator('#notes').innerText(), /Browser crashed/);
+  assert.doesNotMatch(await win.locator('#notes').innerText(), /Sign in needed/);
+  await win.selectOption('#noteKind', '');
+  await win.click('#notesRead');
+  await until(async () => (await win.locator('#unreadBadge').innerText()) === '', 3000, 'badge cleared');
+  // a muted task still records notifications, but doesn't deliver them
+  await win.click('#nav [data-page=tasks]');
+  await row('Net').locator('[data-r=edit]').click(); await win.check('#e-mute'); await win.click('#editForm button[value=ok]');
+  const before = await win.evaluate(() => window.msmDebug().counters.delivered);
+  await win.evaluate(() => { const c = document.getElementById('optSound'); c.checked = true; c.dispatchEvent(new Event('change')); });
+  S.close(); await row('Net').locator('[data-r=re]').click();
+  await until(async () => (await notes()).filter(n => n.task === 'Net' && n.kind === 'network').length === 2, 15000, 'recorded');
+  assert.equal(await win.evaluate(() => window.msmDebug().counters.delivered), before, 'not delivered');
+  S = await shop.start(+new URL(S.url).port);
+});
+
+test('dashboard: totals, paused, attention, availability changes and health', async () => {
+  await win.click('#nav [data-page=tasks]');
+  await row('Terms').locator('[data-r=pause]').click();
+  await win.click('#nav [data-page=dashboard]');
+  await until(async () => +(await win.locator('#sPaused').innerText()) === 1, 5000, 'paused count');
+  assert.equal(+(await win.locator('#sTotal').innerText()), saved().tasks.length);
+  assert.match(await win.locator('#health').innerText(), /error|Direct connection/);
+  assert.match(await win.locator('#health').innerText(), /App memory \d+ MB/);
+});
+
+test('analytics: real measurements per task, including browser memory and CPU', async () => {
+  await win.click('#nav [data-page=activity]'); await win.click('#subnav [data-page=stats]');
+  await until(async () => /\d+ MB/.test(await win.locator('#statRows').innerText()), 15000, 'per-task memory');
+  const top = await win.locator('#statTop').innerText();
+  assert.match(top, /Avg response\s+\d+\.\d\ds/i); assert.match(top, /Memory\s+\d+ MB/i);
+});
+
+test('diagnostics: debug trace, and an exported report without secrets', async () => {
+  await win.click('#nav [data-page=settings]'); await win.check('#optDebug');
+  await add('Secret', S.url + '/product/cap?token=abc123secret&email=me@example.com');
+  await until(async () => task('Secret').last, 20000, 'loaded');
+  await row('Secret').locator('td').nth(1).click(); await win.click('#histTech summary');
+  assert.match(await win.locator('#histTechBody').innerText(), /load start/);
+  await win.click('#histDlg button[value=ok]');
+  const rep = JSON.stringify(await win.evaluate(() => window.msmDiag()));
+  for (const bad of ['abc123secret', 'me@example.com', 's3cret', '"hash"']) assert.ok(!rep.includes(bad), 'report leaks ' + bad);
+  assert.match(rep, /token=\[removed\]/);
+  assert.match(rep, /"interventions":\[\{/);
+});
+
+test('safe saving: a damaged task file is recovered from the last good copy on restart', async () => {
+  const n = saved().tasks.length;
+  await app.close();
+  assert.ok(fs.existsSync(path.join(dataDir, 'tasks.json.bak')), 'backup kept');
+  assert.ok(!fs.existsSync(path.join(dataDir, 'tasks.json.tmp')), 'no half-written file');
+  fs.writeFileSync(path.join(dataDir, 'tasks.json'), '{"tasks":[{"id":"x", "na'); // as if the power went out mid-write
+  const t0 = Date.now(); await launch(); const startMs = Date.now() - t0;
+  await until(async () => (await win.evaluate(() => document.getElementById('sTotal').textContent)) >= String(n - 1), 10000, 'tasks back');
+  assert.ok(+(await win.locator('#sTotal').innerText()) >= n - 1, 'tasks recovered');
+  console.log(`# startup with ${n} tasks: ${startMs} ms to first window`);
+});

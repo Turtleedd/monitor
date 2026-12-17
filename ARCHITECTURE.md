@@ -19,12 +19,16 @@ app/
   pane-preload.js   Preload injected into every task webview; reports CAPTCHA / sign-in
   package.json      Shell version, Electron + packager versions
   renderer/         The UI (the part that updates live without a reinstall)
-    index.html      Layout: left nav + pages (Dashboard, Tasks, Grid, Profiles, Drop alerts, Needs you, Settings) + dialogs
+    index.html      Layout: five sections in the left nav (Dashboard, Tasks, Profiles, Activity, Settings); Tasks and
+                    Activity have tabs (#subnav: List/Grid/Drop alerts; Notifications/Needs you/Logs/Analytics) + dialogs
     ui.css          Dark theme
     lib.js          Pure helpers shared with the Node tests (window.MSM): readProduct (runs in the page),
                     productAlerts, backoffDelay, PIN hashing (PBKDF2 via Web Crypto)
+    retailers.js    Retailer integrations (window.MSR): RETAILERS descriptions, retailerFor, readRetailer (runs in the
+                    page), health. See docs/RETAILERS.md
     ui.js           All UI logic: one async IIFE, about 1,500 lines
-  test/             npm test: lib.test.js (unit), e2e.test.js (Playwright _electron), shop.js (fake shop)
+  test/             npm test: lib.test.js (unit), e2e.test.js, retailers.test.js, v3.test.js (Playwright _electron),
+                    shop.js (fake shop), retail-sim.js (simulated retailers over HTTPS), proxy.js; perf.js (npm run perf)
     version.json    {"shell": "x.y.z"}: the newest shell version (see "Versioning")
 ```
 
@@ -53,7 +57,7 @@ app/
 
 | File | Contents | Written by |
 |---|---|---|
-| `tasks.json` | `{tasks:[...], opts:{...}}`: task list, settings and Drop-alerts settings | IPC `store-save` |
+| `tasks.json` | `{tasks:[...], opts:{...}}`: task list, settings and Drop-alerts settings. Written atomically (`tasks.json.tmp` then rename) with the previous good copy kept as `tasks.json.bak`; `store-load` falls back to the `.bak`, and the renderer keeps a third copy in localStorage | IPC `store-save` |
 | `proxy.bin` | App-wide proxy `{on,type,host,port,user,pass,bypass,fallback}`, encrypted with `safeStorage`. Only the shell reads it, and the password never goes to the UI | IPC `proxy-set` |
 | `sessions/<id>.bin` | Saved session state for a task (its cookies), encrypted with `safeStorage` | IPC `session-save` |
 | `wallet.bin` | Checkout profiles and saved logins, encrypted with Electron `safeStorage` (OS keychain). Format inside: `{w:[...wallets], l:[...logins]}`. **The card CVV is never stored.** | IPC `secure-save` |
@@ -77,6 +81,7 @@ The PIN lock only protects the app window on this computer account. It is not en
 | `importCookies(id, list)` | Import cookies the user exported themselves (JSON or Netscape format) |
 | `version()` | Shell version |
 | `saveSession(id)` / `restoreSession(id)` / `sessionInfo(id)` / `deleteSession(id)` | Encrypted cookie snapshot of one task, restored into the same task (2.3) |
+| `metrics()` | 3.0: memory (MB) and CPU (%) of every process, keyed by web contents id (`webview.getWebContentsId()`), plus app totals |
 | `proxyGet()` / `proxySet(c)` / `proxyTest(c)` | App-wide proxy. It is applied with `session.setProxy` to every session except the UI's, takes effect live, and answers proxy sign-in in `app.on('login')`. The test runs in a throwaway session against `MSM_PROXY_TEST_URL` (default gstatic generate_204). A health check runs every 5 minutes while the proxy is on (2.3) |
 
 ### Renderer (`ui.js`) map
@@ -111,6 +116,19 @@ The PIN lock only protects the app window on this computer account. It is not en
 - **Queue rule:** when `rt[id].st.stage === 'queue'`, nothing refreshes or navigates that task (`arm`, `kwStep`, `helpers` all check `inQueue`).
 - **Drop alerts:** `pollFeed` checks one account per tick in the `xfeed` webview. `readPosts` parses `article` elements. `onPost` decides what happens with a new post. `taskForLink` creates or opens a task, capped per site. `openSend` / `sendPlan` handle sending a link to several tasks. `STRICT_SITES` lists sites capped at `STRICT_CAP` = 2 tasks, enforced in `add()`, `taskForLink()` and `sendPlan()`. Pages detected as blocked set `rt[id].blockUntil` (5-minute no-refresh cool-down) and pause Assisted.
 - Page-side helper functions are injected with `webview.executeJavaScript('(' + fn.toString() + ')(args)')`, so they must be self-contained, with no outside variables.
+
+### 3.0 additions in `ui.js`
+
+- **Retailers:** `retailerSpec(t)` (respects `S.opts.rset[id].off`), `minEveryOf(t)` (used by `arm`), `noteHealth` fills `RH` and notifies once when an integration falls back. `t.hint` remembers what the page said about itself (Shopify). `t.last.sku`, `t.last.via`.
+- **Duplicate loads:** `gate()` skips an automatic load while that task's page is already loading (`DUPS` counter).
+- **Crash recovery:** `crashed(t, w, reason)` on `render-process-gone` / `crashed`: notifies, rebuilds the webview in the same partition through `gate`, and holds the task (`kind: 'crash'`) after 3 crashes in 10 minutes. `main.js` reloads the app window if the UI itself crashes.
+- **Website setup:** `needsPage()` (runs in the page) finds a visible password field, an age gate, unticked terms checkboxes and a country chooser. `siteNeeds(t)` (after every load, before reading) holds for sign-in (`auth`, only for monitoring/Assisted tasks or after a shop page) and age (`gate`), picks the saved country with `pageHelpers({region})`, flags terms (never ticks them) and currency mismatches, and keeps `r.reqs` for the details dialog. `recheckHolds()` (every 5 s) notices a finished sign-in or age check without a reload. Cookie banners (Assisted, `pageHelpers({cookies})`) are declined, never accepted.
+- **Interventions:** `IVH` (localStorage `msmIvh`, 200) records every `hold`, `holdCleared` and `unhold` with times.
+- **Notifications:** `note(t, text, kind)` with kinds `stock, price, need, fail, network, crash, integration`, `read` flags and duplicate suppression (same unread text within 10 minutes is counted, not repeated; returns false). `alarm(t, kind)` delivers sound/desktop/open only for kinds switched on in `S.opts.nk` and tasks without `t.mute`. `need(t, why, kind)`.
+- **Measurements:** `stat()` per task (checks, fails, ms, crashes, `alive`/`up` seconds for uptime), `ST0` app counters, `pollMetrics()` every 5 s (`API.metrics`), `drawStats()` (Analytics), `drawDash()` (Dashboard health).
+- **Diagnostics:** `redact()` on every log line and notification; `diagReport()` / `window.msmDiag()` builds the export (deep-redacted, no PIN, no proxy login, no wallets). `tr()` keeps a 200-step trace per task when `S.opts.debug` is on.
+- **Settings:** `S.opts.shop = {country, zip, cur}` (`S.opts.region` kept in step for older code), `S.opts.rset`, `S.opts.nk`, `S.opts.debug`.
+- **Navigation:** `go(page)` maps sub-pages to their section with `SECTIONS` / `parentOf` and draws `#subnav`.
 
 ## Product limits (keep these)
 

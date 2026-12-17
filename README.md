@@ -19,81 +19,70 @@ You can also click the extension's toolbar icon to open a copy of the monitor th
 
 Chrome on iPhone and iPad doesn't support extensions, so blocked sites only load on a computer.
 
-## Desktop app (separate profile per task)
+## Desktop app (version 3.0)
 
-The desktop app in `app/` runs every task in its own browser profile, like a separate Chrome user: logins, cookies and storage never mix between tasks. Its UI loads live from this site, so most changes show up the next time you open the app, with no reinstall.
+A desktop product monitor and purchasing assistant. Each task watches one product page in its own browser profile (like a separate Chrome user), reads price, stock, sizes and SKU, and tells you when something changes. It prepares what it can (opens the page, selects your size when you ask, fills checkout forms) and leaves every decision that matters to you: robot checks, sign-ins, age and terms confirmations, adding to cart and placing the order.
 
-See **[ARCHITECTURE.md](ARCHITECTURE.md)** for how it fits together, and **[CHANGELOG.md](CHANGELOG.md)** for history.
+See **[ARCHITECTURE.md](ARCHITECTURE.md)** for how it fits together, **[docs/RETAILERS.md](docs/RETAILERS.md)** for writing a retailer integration, and **[CHANGELOG.md](CHANGELOG.md)** for history.
+
+### Features
+- **Retailer integrations** for Pokémon Center, Target, Walmart, Best Buy, GameStop and any Shopify store, plus a generic reader for every other site. Each integration reads that site's own product data (price, stock, SKU, variants). If a site changes its layout, the generic reader stands in and the app tells you.
+- **Monitoring engine:** load slots (how many pages load at once), priorities, a page timeout, retries with exponential backoff, no duplicate loads, small per-task timing spread so tasks don't all fire together, per-retailer minimum intervals, and automatic recovery from browser crashes and network outages.
+- **Task management:** one-form task creation with sensible defaults, templates, duplicate, priorities, start and stop times, search, filters, sort, group by retailer, bulk pause, resume and delete with Undo.
+- **Browser sessions:** a persistent, isolated profile per task; encrypted session backup and restore; sessions survive restarts and crashes.
+- **Checkout assistance:** checkout progress (product → cart → checkout → details → placed by you), variant selection on request, encrypted checkout profiles and logins (no CVV, ever), form filling that never submits.
+- **Manual intervention:** robot checks, blocked pages, sign-in requests, age checks and repeated crashes hold the task with its page open, notify you, notice when you've finished, and wait for **Resume**. Every intervention is recorded.
+- **Website setup:** your country, postcode and currency are saved once. The app picks your country when a site asks, flags terms you need to accept, and warns when a site shows another currency. It never accepts terms, confirms age or picks a location that isn't yours.
+- **Notifications** with read/unread, kinds (restock, price, needs you, failures, network, crashes, integrations), per-kind delivery settings, per-task mute and duplicate suppression.
+- **Analytics** from real measurements: response times, successful and failed checks, uptime, network errors, memory and CPU per task browser, notification delivery and integration health.
+- **Diagnostics:** an exportable report with secrets removed, debug mode with a step-by-step trace per task, screenshots on failures, error types and history.
+- **Network proxy:** one app-wide HTTP, HTTPS or SOCKS5 proxy with encrypted login, test, health checks, failure notifications and a direct fallback.
+
+### Install
+Download the zip for your computer, unzip it, and open **Multi-site Monitor**. On a Mac, run `xattr -cr "/Applications/Multi-site Monitor.app"` once, because the build is unsigned. The screen itself updates live from this site; only changes to the app shell (like 3.0) need the new download, and the app says **App update available** when that's the case.
 
 ### Using it
+The app has five sections.
 
-**Install.** Download the zip for your computer from the project, unzip it, and open **Multi-site Monitor**. On a Mac, run `xattr -cr "/Applications/Multi-site Monitor.app"` once, because the build is unsigned.
+**Dashboard.** Totals (tasks, monitoring, paused, needing attention, in stock), a one-line system health summary (proxy, recent errors, loading, integrations, memory), what needs your attention, recent availability and price changes, and recent notifications.
 
-**Add tasks.** Press **+ New task** (top right, on every page). Paste the product link; that's the only required field. The form fills in the rest with sensible defaults:
-- **Name:** leave it blank and the task takes the product's name from the page.
-- **Retailer:** filled from the link, and you can type your own (for example "Nike").
-- **Variant:** a size or colour. With the stock alert on, it also alerts when that variant is available.
-- **Check every:** your default interval (1 minute unless changed). **Priority:** Normal.
-- **Alert me when it's in stock** and **when the price drops** are on.
-- **More options** has start and stop times, group, Manual or Assisted, and Qty (several identical tasks).
+**Tasks.** Press **+ New task** (top right, everywhere) and paste a product link: that's the only required field. The form shows which integration the site uses. Defaults: name from the product, retailer from the link, checks every minute (or your default), Normal priority, alerts for stock and price drops. **Variant** (a size or colour) also alerts when that variant is available. **More options** has start and stop times, group, Manual or Assisted, and copies. **Save as template** keeps the settings; templates are listed on this page (rename, delete, start a task from one).
 
-Each task gets its own browser profile, so sign in to a store once inside that task and it stays signed in.
+The task list has search, retailer and status filters, sort (priority, recent activity, name, price), group by retailer, and checkboxes for bulk pause, resume and delete (delete asks first and can be undone for 8 seconds). Click a row for **details**: product, availability, SKU, checkout progress, monitoring status, last successful check, next check, attempts, site setup needs, interventions, recent errors, activity, and folded technical details (with the trace in debug mode). Buttons: Open, Pause or Resume, Duplicate, Save as template, Edit, and **Select <variant> on the page** (it selects; you add to cart). The **Grid** tab shows every task's live page; **Drop alerts** watches X accounts for drop links. **Groups, Assisted controls and preview** (folded) has per-group start/stop, cookie import and inline previews.
 
-**Templates.** In the New task form, type a name next to **Save as template** to keep the current settings (interval, priority, alerts, retailer, variant, group, type). Pick a template at the top of the form to fill it in. Templates are listed on the **Tasks** page, where you can rename or delete them, or start a new task from one. **Save as template** in a task's details does the same from an existing task.
+**Profiles.** Checkout profiles and saved logins (encrypted with your computer's keychain; the card security code is never stored), and the browser sessions table: open a profile, reload, save or restore its state, or clear it.
 
-**Duplicate.** **Duplicate** in a task's details makes a copy with the same settings. The copy is a separate task with its own browser profile, status and history.
+**Activity.** **Notifications** (filter by kind, unread only, mark all read), **Needs you** (tasks waiting for you, plus the intervention history), **Logs** (activity, saved error history by type, screenshots), and **Analytics** (measured performance per task and per retailer integration).
 
-**Dashboard.** One task list with stock, price, last check and status for every task. Above it:
-- **Search** by task or product name.
-- **Filter** by retailer and by status (needs you, running, in stock, sold out, errors, paused, scheduled).
-- **Sort** by priority, most recent activity, name or price, and **Group by retailer**. Sort and grouping are remembered.
-- Tick tasks (or the header box for all shown) to **Pause**, **Resume** or **Delete** them together. Delete asks first and can be undone for 8 seconds.
+**Settings.** Defaults; **Notifications** (sound, desktop, open the task, and which kinds do that); **Shopping preferences** (country, postcode, currency); **Retailers** (each integration's minimum interval, task limit, health, and an on/off switch to fall back to the generic reader); Retries; Performance (pages loading at once, timeout); **Network proxy**; Security (PIN lock, auto-lock); **Diagnostics** (debug mode, export report).
 
-Notifications and Activity sit below the list.
+### When something needs you
+When a task meets a robot check, a blocked page, a sign-in page, an age check, or crashes three times in ten minutes, it **holds**: nothing refreshes and its page stays open. You get a notification that says why. Do the step yourself in the task's page. The app notices when it's done (the status says **Step cleared: press Resume**), and **Resume** carries on. The app never solves, skips or outsources a robot check.
 
-**Task details.** Click a task's row. The details show the product (name, retailer, variant, availability, price, sizes), monitoring (status, alerts, last successful check, next check, attempts this session, retries, schedule), recent errors and the activity history. **Technical details** (folded) has the profile id, page stage, reading source, load time, loading slot, saved failure counts and screenshots. Buttons: Open, Pause/Resume, Duplicate, Save as template, Edit.
+### Proxy
+One proxy for all tasks, for networks where you're required or allowed to use one. Address, port and an optional login (stored encrypted, never shown again), an optional bypass list, and **Connect directly if the proxy can't be reached**. **Test connection** explains failures plainly. While on, it's checked every 5 minutes; you're notified when it starts failing and when it recovers. On/off applies immediately without closing pages or sign-ins. SOCKS5 can't use a login (a browser-engine limit). There is deliberately no per-task proxy and no rotation.
 
-**Watch a product.** Open the product page in a task and press **Edit** on the Dashboard or Tasks page. Under **Alert me when**, pick any of the following:
-- it's in stock (or back in stock)
-- the price drops
-- the price changes at all
-- the price is at or under a target
-- certain sizes are available
-- some text appears
-- the page changes
+### Troubleshooting
+- **A task shows "Layout changed" for its retailer** (Analytics, Settings → Retailers): the site changed its page. Readings still work through the generic reader; the integration needs an update (see docs/RETAILERS.md). You can switch the integration off in Settings → Retailers meanwhile.
+- **"Paused for you" and nothing happens:** open the task (Needs you → Open), finish the step on the page, then press Resume.
+- **Rate limited or blocked:** the app waits at least 5 minutes on HTTP 429/503 and never retries a block automatically. Fewer tasks per site and longer intervals help; the strict-site limit (2 tasks for Pokémon Center) is on purpose.
+- **Proxy failing:** Settings → Network proxy → Test connection shows the reason. Turn on direct fallback or switch the proxy off.
+- **Something else:** Settings → Diagnostics → turn on Debug mode, reproduce it, then **Export diagnostic report** and share the file. Passwords, card details, cookies, emails and sign-in tokens are removed from it.
 
-The task then checks the page on its interval. Turning on an alert sets checks to every minute if they were off. Every load reads the product's name, price, stock and sizes. The reading comes from the store's structured product data where there is some, and from the visible page otherwise. The Dashboard list shows the reading for every task. One check that trips several alerts sends one notification, and the same alert isn't repeated until you've dealt with it.
+### Security
+- Checkout profiles, logins, saved sessions and the proxy login are encrypted with the operating system's keychain (Electron safeStorage). The CVV is never stored.
+- The optional PIN is stored only as a salted PBKDF2 hash; while locked, profiles and logins aren't loaded.
+- Logs, notifications and diagnostic reports remove sign-in tokens from addresses, emails and card-like numbers.
+- Tasks are saved atomically (temporary file, then rename) with a last-good backup, plus a copy in the app's own storage, so a crash mid-save can't lose them.
+- Task pages run without Node.js access, each in its own partition; only web addresses (http and https) are accepted.
+- The screen loads from this GitHub Pages site over HTTPS, so anyone who can push to this repository can change it. Protect the repository accordingly.
 
-**When something needs you.** Alerts go to **Notifications** on the Dashboard and to **Needs you**. They can also play a sound, show a desktop notification and open the task (turn these on in **Needs you**). When a task hits a robot check or a blocked page, it **holds**: nothing refreshes and its page stays open for you. Solve the check yourself in the task. When the check is gone, the status says **Step cleared: press Resume**, and **Resume** carries on.
-
-**Controls per task:** Edit (name, address, retailer, variant, group, check interval, priority, start and stop times, Manual or Assisted, alerts), Pause and Resume, Refresh, Details, Duplicate, and Close.
-
-**Schedules.** Each task has its own check interval, plus an optional **Start at** (the page opens at that moment) and **Stop at** (the task pauses itself). Set them in the New task form or in **Edit**. Start and stop times are checked every second, so they stay accurate after the computer sleeps and work any distance ahead.
-
-**Browser sessions** (Profiles page). Each task is its own browser profile. Cookies, sign-ins and storage are kept between restarts and never shared with another task. The sessions table shows each profile's status, cookies and last load. It has these buttons:
-- **Open:** the live browser, which you can use yourself.
-- **Reload**
-- **Save state:** an encrypted copy of that task's cookies, kept on this computer.
-- **Restore:** puts the saved cookies back into the same task.
-- **Clear profile:** signs it out of everything.
-
-**Network proxy** (Settings). This is one HTTP, HTTPS or SOCKS5 proxy for all tasks, for networks where you're required or allowed to use one. It has these settings:
-- **Address, port, username and password:** stored encrypted. The password is never shown again.
-- **Don't use the proxy for:** an optional list of addresses that go direct.
-- **Connect directly if the proxy can't be reached:** turn this on to fall back to a direct connection. With it off, tasks fail with a clear error.
-- **Test connection:** shows success, or a plain explanation of the failure, such as a wrong port or a rejected password.
-
-The status pill and the sidebar show whether the proxy is connected. While it's on, the app checks it every 5 minutes. Switching the proxy on or off takes effect immediately, with no restart, and open tasks keep their pages and sign-ins. SOCKS5 can't use a username and password (a browser-engine limit). There is deliberately no per-task proxy and no rotation.
-
-**Performance** (Settings):
-- **Pages loading at once:** limits how many tasks load together. Automatic loads (startup, auto-refresh, retries, scheduled starts) wait their turn, high priority first. Loads you start yourself go straight away.
-- **Page load timeout:** stops a load that hangs and retries it with backoff.
-
-**Logs:** the **Logs** page shows this session's activity. **Errors and alerts** is a saved history of the last 300 entries, kept across restarts. Each entry is sorted into a type: robot check, blocked, rate limit, timeout, network, page error, gave up, or alert. The page shows a count per type, and you can filter by type or task. Screenshots are taken automatically when a task fails, is blocked or is held.
-
-**Settings:**
-- **Retries:** first retry delay, longest wait, and when to stop. Failed loads retry with exponential backoff. Rate limits (HTTP 429/503) wait at least 5 minutes. Blocked pages are never retried automatically.
-- **Security:** an optional PIN lock and auto-lock after time away. While locked, saved checkout profiles and logins aren't loaded at all.
+### Known limitations
+- Retailer integrations are tested against simulated copies of each site's page structure, not the live sites (this build environment can't reach them). Real pages can differ; the layout-change fallback and the Analytics health column are there to catch that.
+- No automatic add-to-cart, checkout submission, CAPTCHA solving, terms or age acceptance, per-task proxies, proxy rotation, or fingerprint changes. These are deliberate.
+- Up to 16 tasks; strict sites (Pokémon Center) 2 tasks.
+- Memory and CPU per task need app 3.0; older apps show the screen's own memory only.
+- Mac builds are unsigned.
 
 ### For developers (and AI assistants) picking this up
 
@@ -120,7 +109,12 @@ To run with **your local UI edits** instead of the live site, temporarily point 
 - load slots
 - failure types
 - the proxy: test results and errors, on/off without restart, direct fallback, encrypted storage
-- a full restart, which checks that tasks, settings, proxy, sign-ins and error history persist On headless Linux, run `xvfb-run -a npm test`. The tests set `MSM_LOCAL_UI=1` (use the bundled UI) and `MSM_USER_DATA=<temp dir>` (throwaway data folder). You can use the same variables yourself for local UI work, instead of editing `REMOTE`. Set `MSM_TEST_DEBUG=1` to print the UI's console output.
+- a full restart, which checks that tasks, settings, proxy, sign-ins and error history persist
+- the 2.4 workflows: new-task form, templates, duplicate, search/filter/sort/group, bulk actions, details
+- retailer integrations against simulated retailer sites (`test/retail-sim.js`, HTTPS with a test-only certificate in `test/fixtures/`, mapped with `--host-resolver-rules`)
+- 3.0: sign-in and age holds, terms flagged, cookie decline, country pick, browser crash recovery, network outage recovery, notifications, dashboard, analytics, diagnostics redaction, damaged task file recovery
+
+**Performance runs:** `npm run perf -- <minutes> <tasks> <every> <slots>` (for example `npm run perf -- 12 16 15 4`) prints startup times, response times, check counts, uptime, memory and CPU every 30 seconds, with a network outage in the middle. On headless Linux, run `xvfb-run -a npm test`. The tests set `MSM_LOCAL_UI=1` (use the bundled UI) and `MSM_USER_DATA=<temp dir>` (throwaway data folder). You can use the same variables yourself for local UI work, instead of editing `REMOTE`. Set `MSM_TEST_DEBUG=1` to print the UI's console output.
 
 On Linux without a keyring, add `--password-store=basic` so encrypted storage works. On headless Linux, use `xvfb-run`. When running as root, add `--no-sandbox`.
 

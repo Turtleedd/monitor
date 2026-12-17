@@ -2,7 +2,7 @@
 // Every task runs in a <webview> with its own persistent partition
 // ("persist:task-<id>"), so each task has separate cookies, logins,
 // local storage, IndexedDB and cache, like a separate Chrome user.
-const { app, BrowserWindow, ipcMain, session, shell, safeStorage, net } = require('electron');
+const { app, BrowserWindow, ipcMain, session, shell, safeStorage, net, webContents } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
@@ -51,6 +51,8 @@ function createWindow() {
   wireWindow(win);
 }
 function wireWindow(win) {
+  // If the app's own screen crashes, load it again (tasks, sessions and settings are all on disk).
+  win.webContents.on('render-process-gone', (e, d) => { if (d.reason !== 'clean-exit' && !win.isDestroyed()) setTimeout(() => { if (!win.isDestroyed()) win.webContents.reload(); }, 1000); });
   // Links in the monitor's own UI (like "open in browser") go to the system browser.
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file:') && !url.startsWith(REMOTE_BASE)) { e.preventDefault(); shell.openExternal(url); } });
@@ -84,8 +86,30 @@ ipcMain.handle('clear-profile', async (e, id) => {
   return true;
 });
 
-ipcMain.handle('store-load', () => { try { return fs.readFileSync(storeFile(), 'utf8'); } catch (e) { return null; } });
-ipcMain.handle('store-save', (e, text) => { if (typeof text === 'string' && text.length < 2e6) fs.writeFileSync(storeFile(), text); return true; });
+// Tasks are saved atomically: write a temporary file, keep the last good copy as tasks.json.bak, then rename.
+// A crash or power cut mid-save therefore never leaves a half-written tasks.json.
+const parses = f => { try { JSON.parse(fs.readFileSync(f, 'utf8')); return true; } catch (e) { return false; } };
+ipcMain.handle('store-load', () => {
+  for (const f of [storeFile(), storeFile() + '.bak']) { try { const t = fs.readFileSync(f, 'utf8'); JSON.parse(t); return t; } catch (e) {} }
+  return null;
+});
+ipcMain.handle('store-save', (e, text) => {
+  if (typeof text !== 'string' || text.length >= 2e6) return false;
+  try { JSON.parse(text); } catch (err) { return false; } // never write something that can't be read back
+  const f = storeFile(), tmp = f + '.tmp';
+  fs.writeFileSync(tmp, text);
+  if (fs.existsSync(f) && parses(f)) fs.copyFileSync(f, f + '.bak');
+  fs.renameSync(tmp, f);
+  return true;
+});
+// Real measurements for the Analytics page: memory and CPU of every process, keyed by the web contents id
+// the UI knows its task browsers by (webview.getWebContentsId()).
+ipcMain.handle('metrics', () => {
+  const byPid = new Map(app.getAppMetrics().map(m => [m.pid, m]));
+  const pages = webContents.getAllWebContents().map(w => { const m = byPid.get(w.getOSProcessId()); return { wc: w.id, type: w.getType(), mem: m ? Math.round(m.memory.workingSetSize / 1024) : null, cpu: m ? +m.cpu.percentCPUUsage.toFixed(1) : null }; });
+  const all = app.getAppMetrics();
+  return { at: Date.now(), pages, totalMem: Math.round(all.reduce((a, m) => a + m.memory.workingSetSize, 0) / 1024), totalCpu: +all.reduce((a, m) => a + m.cpu.percentCPUUsage, 0).toFixed(1), procs: all.length };
+});
 ipcMain.handle('app-version', () => require('./package.json').version);
 
 // Import cookies the user supplies (from a browser export) into one task's profile.

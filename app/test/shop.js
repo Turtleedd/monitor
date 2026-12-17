@@ -29,6 +29,17 @@ function start(port = 0) {
     if (p === '/whoami') return page(s, /sid=abc123/.test(q.headers.cookie || '') ? '<title>Hello again</title>' : '<title>Not signed in</title>');
     if (p === '/slow') return setTimeout(() => page(s, '<title>Slow page</title>slow'), 2500);
     if (p === '/hang') return; // never answers
+    // Website setup pages for the 3.0 tests: a sign-in redirect, an age gate, terms at checkout, a cookie banner and a country picker.
+    if (p === '/product/members') return state.signedIn ? page(s, `<title>Members Tee | Test Shop</title><h1>Members Tee</h1><span class="price">$30.00</span><button>Add to cart</button>`) : (s.writeHead(302, { location: '/account/login?next=/product/members' }), s.end());
+    if (p === '/account/login') return page(s, `<title>Sign in | Test Shop</title><h1>Sign in</h1><form action="/do-login"><input name="email" type="email"><input name="password" type="password"><button>Sign in</button></form>`);
+    if (p === '/do-login') { state.signedIn = true; s.writeHead(302, { location: '/product/members' }); return s.end(); }
+    if (p === '/product/wine') return page(s, `<title>Wine Glass | Test Shop</title><h1>Wine Glass</h1><span class="price">$12.00</span><button>Add to cart</button>
+      <div role="dialog" id="agegate" style="position:fixed;inset:0;background:#fff"><p>Are you 21 or older?</p><button id="yes" onclick="document.getElementById('agegate').remove()">Yes</button><button>No</button></div>`);
+    if (p === '/checkout/terms') return page(s, `<title>Checkout | Test Shop</title><h1>Checkout</h1><label><input type="checkbox" id="tos"> I agree to the Terms and Conditions</label><button>Place order</button>`);
+    if (p === '/product/cookies') return page(s, `<title>Cookie Mug | Test Shop</title><h1>Cookie Mug</h1><span class="price">$9.00</span><button>Add to cart</button>
+      <div id="cookie-banner" class="cookie-consent"><p>We use cookies.</p><button onclick="document.title='ACCEPTED';this.parentNode.remove()">Accept all</button><button onclick="document.title='REJECTED';this.parentNode.remove()">Reject all</button></div>`);
+    if (p === '/product/region') return page(s, `<title>Region Tee | Test Shop</title><h1>Region Tee</h1><span class="price">$20.00</span><button>Add to cart</button>
+      <div role="dialog" class="country-modal"><p>Choose your country</p><select id="c" onchange="document.title='Country: '+this.value"><option value="">Select</option><option value="us">United States</option><option value="ca">Canada</option></select></div>`);
     if (p === '/denied') return page(s, '<title>Access Denied</title>Access denied', 403);
     page(s, '<title>Not found</title>nf', 404);
   });
