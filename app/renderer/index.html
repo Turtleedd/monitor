@@ -18,6 +18,7 @@
  <button data-page="profiles"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>Profiles</button>
  <button data-page="alerts"><svg viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>Drop alerts</button>
  <button data-page="captcha"><svg viewBox="0 0 24 24"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"/><path d="M9 12l2 2 4-4"/></svg>Needs you<span id="capBadge" class="badge"></span></button>
+ <button data-page="logs"><svg viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></svg>Logs</button>
  <button data-page="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 0 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 0 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 0 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 0 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>Settings</button>
 </nav>
 <div id="content">
@@ -121,7 +122,7 @@
   </form>
   <h2 style="margin-top:6px">Browser profiles</h2>
   <p class="lead">Every task has its own browser profile, like a separate Chrome user. Logins, cookies, saved data and cache never mix between tasks. Clearing a profile signs that task out of everything.</p>
-  <div class="box"><table class="tbl full"><thead><tr><th></th><th>Profile</th><th>Used by</th><th>Saved data</th><th></th></tr></thead><tbody id="profRows"></tbody></table></div>
+  <div class="box"><table class="tbl full"><thead><tr><th></th><th>Profile</th><th>Used by</th><th>Saved data</th><th>Status</th><th>Last loaded</th><th></th></tr></thead><tbody id="profRows"></tbody></table></div>
  </section>
 
  <section id="page-alerts" class="page">
@@ -152,6 +153,14 @@
    <label class="toggle"><input type="checkbox" id="optNotify"> Show a desktop notification</label>
    <label class="toggle"><input type="checkbox" id="optOpen" checked> Open the task automatically</label>
   </div>
+ </section>
+
+ <section id="page-logs" class="page">
+  <div class="box"><div class="boxh"><h2>Activity and errors</h2>
+   <select id="logFilter" aria-label="Which entries"><option value="">Everything</option><option value="bad">Errors and alerts only</option></select>
+   <select id="logTask" aria-label="Which task"><option value="">All tasks</option></select></div>
+   <ol id="logAll" class="loglist tall"></ol></div>
+  <div class="box"><div class="boxh"><h2>Screenshots</h2><span class="sub">Taken when a task fails, is blocked or is held for a robot check. Click one to enlarge. Kept until you close the app.</span></div><div id="shotList" class="shots"></div></div>
  </section>
 
  <section id="page-settings" class="page">
@@ -225,6 +234,7 @@
    <label>Group<input id="e-group" list="groupList" autocomplete="off"></label>
    <label style="grid-column:1/-1">Web address<input id="e-url" spellcheck="false" autocomplete="off"></label>
    <label>Check every<select id="e-every"><option value="0">Off</option><option value="15">15 seconds</option><option value="30">30 seconds</option><option value="60">1 minute</option><option value="300">5 minutes</option><option value="900">15 minutes</option></select></label>
+   <label>Priority<select id="e-prio"><option value="high">High</option><option value="normal">Normal</option><option value="low">Low</option></select></label>
    <label>Type<select id="e-mode"><option value="manual">Manual</option><option value="assist">Assisted</option></select></label>
   </div>
   <h3>Alert me when</h3>
@@ -247,7 +257,7 @@
   <h2 id="histTitle">Task history</h2>
   <div id="histNow"></div>
   <ol id="histList" class="loglist"></ol>
-  <div class="addrow" style="justify-content:flex-end"><button type="button" id="h-edit">Edit task</button><button class="primary" value="ok">Close</button></div>
+  <div class="addrow" style="justify-content:flex-end"><button type="button" id="h-shot">Take screenshot</button><button type="button" id="h-edit">Edit task</button><button class="primary" value="ok">Close</button></div>
  </form>
 </dialog>
 <div id="lock" hidden>

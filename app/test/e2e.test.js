@@ -141,3 +141,27 @@ test('auto-refresh still reloads product pages that have alerts on', async () =>
   const before = (await (await fetch(S.url + '/hits')).json())['/product/runner'];
   await until(async () => (await (await fetch(S.url + '/hits')).json())['/product/runner'] > before, 45000, 'a refresh');
 });
+
+test('robot check: task is held, step is detected as cleared, Resume carries on, screenshot kept', async () => {
+  await addTask('Checker', S.url + '/check');
+  await until(async () => /Paused for you/.test(await text(row('Checker'))), 15000, 'held');
+  await win.keyboard.press('Escape');
+  await until(async () => /Step cleared: press Resume/.test(await text(row('Checker'))), 20000, 'cleared');
+  await row('Checker').locator('[data-r=unhold]').click();
+  await until(async () => !/Paused for you|Step cleared/.test(await text(row('Checker'))), 5000, 'resumed');
+  await win.click('#nav [data-page=logs]');
+  await until(async () => (await win.locator('#shotList img').count()) > 0, 10000, 'a screenshot');
+  assert.match(await text(win.locator('#shotList')), /Checker/);
+  await win.selectOption('#logFilter', 'bad');
+  assert.match(await text(win.locator('#logAll')), /held for you/);
+});
+
+test('priority puts high tasks first and sessions page lists every profile', async () => {
+  await win.click('#nav [data-page=dashboard]');
+  await row('Cap').locator('[data-r=edit]').click();
+  await win.selectOption('#e-prio', 'high');
+  await win.click('#editForm button[value=ok]');
+  await until(async () => /Cap/.test(await text(win.locator('#dashMon tr').first())), 5000, 'Cap first');
+  await win.click('#nav [data-page=profiles]');
+  assert.equal(await win.locator('#profRows tr').count(), 6);
+});

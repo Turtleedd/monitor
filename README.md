@@ -25,6 +25,33 @@ The desktop app in `app/` runs every task in its own browser profile, like a sep
 
 See **[ARCHITECTURE.md](ARCHITECTURE.md)** for how it fits together, and **[CHANGELOG.md](CHANGELOG.md)** for history.
 
+### Using it
+
+**Install.** Download the zip for your computer from the project, unzip it, and open **Multi-site Monitor**. On a Mac, run `xattr -cr "/Applications/Multi-site Monitor.app"` once, because the build is unsigned.
+
+**Add tasks.** On **Tasks**, type a name and a web address, then press **Add task**. Each task gets its own browser profile, so sign in to a store once inside that task and it stays signed in. Use **Qty** to add several identical tasks, and **Group** to keep them together.
+
+**Watch a product.** Open the product page in a task and press **Edit** on the Dashboard or Tasks page. Under **Alert me when**, pick any of the following:
+- it's in stock (or back in stock)
+- the price drops
+- the price changes at all
+- the price is at or under a target
+- certain sizes are available
+- some text appears
+- the page changes
+
+The task then checks the page on its interval. Turning on an alert sets checks to every minute if they were off. Every load reads the product's name, price, stock and sizes. The reading comes from the store's structured product data where there is some, and from the visible page otherwise. The **Product monitor** table on the Dashboard shows the reading for every task.
+
+**When something needs you.** Alerts go to **Notifications** on the Dashboard and to **Needs you**. They can also play a sound, show a desktop notification and open the task (turn these on in **Needs you**). When a task hits a robot check or a blocked page, it **holds**: nothing refreshes and its page stays open for you. Solve the check yourself in the task. When the check is gone, the status says **Step cleared: press Resume**, and **Resume** carries on.
+
+**Controls per task:** Edit (name, address, group, interval, priority, Manual or Assisted, alerts), Pause and Resume, Refresh, History (log, readings, per-session stats and screenshots), and Close.
+
+**Logs:** the **Logs** page shows all activity, with an "errors and alerts only" filter and a task filter. It also shows screenshots, which are taken automatically when a task fails, is blocked or is held.
+
+**Settings:**
+- **Retries:** first retry delay, longest wait, and when to stop. Failed loads retry with exponential backoff. Rate limits (HTTP 429/503) wait at least 5 minutes. Blocked pages are never retried automatically.
+- **Security:** an optional PIN lock and auto-lock after time away. While locked, saved checkout profiles and logins aren't loaded at all.
+
 ### For developers (and AI assistants) picking this up
 
 **Requirements:** Node.js 20+ and npm.
@@ -36,6 +63,8 @@ npm start            # runs the app (loads the live UI from GitHub Pages; falls 
 ```
 
 To run with **your local UI edits** instead of the live site, temporarily point `REMOTE` in `app/main.js` at an unreachable URL (for example `http://127.0.0.1:1/x/index.html`). The app then falls back to the bundled `app/renderer/`. Don't commit that change.
+
+**Tests** (from `app/`): `npm test`. It runs the unit tests for `renderer/lib.js` (alert rules, backoff, PIN hashing) and end-to-end tests that start the real app against a fake local shop (`test/shop.js`). The end-to-end tests cover reading prices, stock and sizes, edit, alerts, history, pause and resume, rate-limit and network-error retries, the PIN lock, robot-check hold and resume, screenshots, and priority. On headless Linux, run `xvfb-run -a npm test`. The tests set `MSM_LOCAL_UI=1` (use the bundled UI) and `MSM_USER_DATA=<temp dir>` (throwaway data folder). You can use the same variables yourself for local UI work, instead of editing `REMOTE`. Set `MSM_TEST_DEBUG=1` to print the UI's console output.
 
 On Linux without a keyring, add `--password-store=basic` so encrypted storage works. On headless Linux, use `xvfb-run`. When running as root, add `--no-sandbox`.
 

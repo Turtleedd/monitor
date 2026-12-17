@@ -27,7 +27,7 @@ if (!S || !Array.isArray(S.tasks)) S = { tasks: [], opts: {} };
 S.tasks.forEach(t => { t.group = t.group || 'Main'; });
 S.opts = Object.assign({ feed: { on: false, accounts: ['PokemonFindr', 'PokeTCGAlerts'], every: 60, words: 'queue, waiting room, live, drop, restock, in stock', sites: '', perSite: 1, auto: true }, retry: { base: 30, max: 600, limit: 8 }, lockAfter: 0, sound: false, notify: false, open: true, every: 0, zoom: 1, gridCols: 0, gridScale: 'fit', peekScale: 'fit' }, S.opts);
 const rt = {}; // runtime state per task id (not saved)
-const save = () => { const j = JSON.stringify({ tasks: S.tasks.map(({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last }) => ({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last })), opts: S.opts }); try { API.save ? API.save(j) : localStorage.setItem(KEY, j); } catch (e) {} };
+const save = () => { const j = JSON.stringify({ tasks: S.tasks.map(({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio }) => ({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio })), opts: S.opts }); try { API.save ? API.save(j) : localStorage.setItem(KEY, j); } catch (e) {} };
 const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return ''; } };
 const norm = v => { v = v.trim(); if (!v) return ''; if (!/^https?:\/\//i.test(v)) v = /\s/.test(v) || !/\./.test(v) ? 'https://www.bing.com/search?q=' + encodeURIComponent(v) : 'https://' + v; return v; };
 const time = t => t ? new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' }) : '';
@@ -37,7 +37,7 @@ const every = s => !+s ? 'Off' : s < 60 ? s + 's' : s / 60 + 'm';
 // ---------- activity log ----------
 const LOG = [];
 function log(t, text, bad) {
-  LOG.unshift({ at: Date.now(), text: (t ? t.name + ': ' : '') + text, bad }); LOG.length = Math.min(LOG.length, 60);
+  LOG.unshift({ at: Date.now(), text: (t ? t.name + ': ' : '') + text, bad }); LOG.length = Math.min(LOG.length, 400);
   const r = t && rt[t.id]; if (r) { (r.hist = r.hist || []).unshift({ at: Date.now(), text, bad }); r.hist.length = Math.min(r.hist.length, 150); if (histId === t.id) drawHist(); }
   draw();
 }
@@ -51,6 +51,7 @@ function label(t) {
   const s = rt[t.id]?.st || {};
   if (!t.url) return ['', 'Empty'];
   const r = rt[t.id];
+  if (r?.hold) return r.hold.cleared ? ['warn', 'Step cleared: press Resume'] : ['bad', 'Paused for you: ' + r.hold.why];
   if (s.captcha) return ['bad', 'Needs you: ' + s.captcha];
   if (t.paused) return ['', 'Paused'];
   if (r?.retryAt > Date.now()) return ['warn', `${r.retryWhy || 'Error'}: retry ${r.fails}/${retryLimit() || '∞'} in ${M.dur((r.retryAt - Date.now()) / 1000)}`];
@@ -68,8 +69,8 @@ function setSt(t, o) {
   const s = r.st, wasCap = !!s.captcha, wasErr = s.err;
   Object.assign(s, o);
   r.el.classList.toggle('alert', !!s.captcha);
-  if (s.captcha && !wasCap) { log(t, s.captcha + ' needs solving', true); note(t, s.captcha + ' needs solving', 'captcha'); alarm(t); }
-  if (!s.captcha && wasCap) log(t, 'check cleared');
+  if (s.captcha && !wasCap) { log(t, s.captcha + ' needs solving', true); note(t, s.captcha + ' needs solving', 'captcha'); hold(t, s.captcha + ' on the page', 'captcha'); alarm(t); }
+  if (!s.captcha && wasCap) { log(t, 'check cleared'); if (r.hold?.kind === 'captcha') holdCleared(t); }
   if (s.err && s.err !== wasErr) log(t, 'error, ' + s.err, true);
   r.el.querySelector('.pst').textContent = label(t)[1] + (s.title ? ' · ' + s.title : '');
   suggest(t);
@@ -148,7 +149,7 @@ function load(t, force) {
       try { r.el.querySelector('[data-a=back]').disabled = !w.canGoBack(); r.el.querySelector('[data-a=fwd]').disabled = !w.canGoForward(); } catch (e) {}
       setSt(t, { live: u });
     };
-    w.addEventListener('did-start-loading', () => setSt(t, { state: 'loading', err: '' }));
+    w.addEventListener('did-start-loading', () => { r.t0 = Date.now(); setSt(t, { state: 'loading', err: '' }); });
     w.addEventListener('did-stop-loading', () => { classify(t).then(() => afterLoad(t)); const first = r.st.state !== 'loaded'; setSt(t, { state: 'loaded', at: Date.now() }); if (first && !r.st.err) log(t, 'loaded ' + host(r.st.live || t.url)); });
     w.addEventListener('did-fail-load', e => { if (e.isMainFrame && e.errorCode !== -3) setSt(t, { err: (e.errorDescription || "page didn't load").replace(/^ERR_/, '').replace(/_/g, ' ').toLowerCase() }); });
     w.addEventListener('did-navigate', e => { r.code = e.httpResponseCode; nav(e.url); });
@@ -178,7 +179,7 @@ function arm(t) {
   const interval = base + Math.floor(Math.random() * jitter) - Math.floor(jitter / 2);
   timers[t.id] = setInterval(() => {
     const w = rt[t.id]?.wv, s = rt[t.id]?.st || {}, r = rt[t.id];
-    if (!w || t.paused || r?.retryAt > Date.now()) return; // paused, or a backoff retry is already scheduled
+    if (!w || t.paused || r?.hold || r?.retryAt > Date.now()) return; // paused, or a backoff retry is already scheduled
     // Never refresh while holding a queue place, blocked, or on a page that already needs attention.
     if (s.stage === 'queue' || s.stage === 'blocked') return;
     if (t.mode === 'assist' && (t.paused || s.need || s.captcha || /^(searching|crawling|opening)$/.test(r?.kw || ''))) return;
@@ -190,6 +191,52 @@ function arm(t) {
     try { w.reload(); } catch (e) {}
   }, Math.max(15000, interval));
 }
+// ---------- manual intervention ----------
+// When a task hits something only you can do (a robot check, a blocked page), it holds: no refreshes, retries
+// or finder steps, and its browser stays open for you. Once the step is gone, it says so and waits for Resume.
+function hold(t, why, kind) {
+  const r = rt[t.id]; if (!r || (r.hold && !r.hold.cleared && r.hold.kind === kind)) return;
+  r.hold = { why, kind, at: Date.now() };
+  clearTimeout(r.retryT); r.retryAt = 0; clearTimeout(r.kwT);
+  log(t, 'held for you: ' + why + '. The page stays open; nothing refreshes until you press Resume', true);
+  shot(t, why); setSt(t, {});
+}
+function holdCleared(t) {
+  const r = rt[t.id]; if (!r?.hold || r.hold.cleared) return;
+  r.hold.cleared = Date.now();
+  log(t, 'the step looks done. Press Resume to carry on'); note(t, 'Step cleared. Press Resume to carry on', 'cleared');
+  setSt(t, {});
+}
+function unhold(t) {
+  const r = rt[t.id]; if (!r?.hold) return;
+  r.hold = null; r.st.need = ''; r.el.classList.remove('alert');
+  log(t, 'resumed after you stepped in'); arm(t); setSt(t, {});
+  if (t.mode === 'assist' && !t.paused && r.st.state === 'loaded') assistAfterLoad(t, '', r.st.stage || '');
+}
+
+// ---------- per-task stats (this session) and screenshots for debugging ----------
+function stat(t, k, v) {
+  const r = rt[t.id]; if (!r) return;
+  const s = r.stats = r.stats || { checks: 0, fails: 0, alerts: 0, ms: 0, timed: 0, since: Date.now() };
+  if (k === 'ms') { s.ms += v; s.timed++; s.last = v; } else s[k]++;
+}
+const statTxt = t => { const s = rt[t.id]?.stats; return s ? `${s.checks} check${s.checks === 1 ? '' : 's'}${s.fails ? ` · ${s.fails} failed` : ''}${s.timed ? ` · ${(s.ms / s.timed / 1000).toFixed(1)}s avg` : ''}` : '—'; };
+let SHOTS = [];
+async function shot(t, why) {
+  const r = rt[t.id]; if (!r?.wv) return;
+  try {
+    // Hidden (minimized) tasks don't draw, so let this one draw off-screen for a moment while the picture is taken.
+    const hidden = getComputedStyle(r.el).visibility === 'hidden';
+    if (hidden) { r.el.classList.add('snap'); await new Promise(res => setTimeout(res, 400)); }
+    let img; try { img = await r.wv.capturePage(); } finally { r.el.classList.remove('snap'); }
+    if (!img || img.isEmpty?.()) return;
+    const sz = img.getSize(); if (sz.width > 900) img = img.resize({ width: 900 });
+    SHOTS.unshift({ id: t.id, task: t.name, at: Date.now(), why, url: img.toDataURL() }); SHOTS.length = Math.min(SHOTS.length, 12);
+    draw(); if (histId === t.id) drawHist();
+  } catch (e) {}
+}
+const PRIO = { high: 0, normal: 1, low: 2 }, byPrio = (a, b) => (PRIO[a.prio] ?? 1) - (PRIO[b.prio] ?? 1);
+
 // A refresh you asked for: clears any retry count and loads the page again.
 function refresh(t) {
   const r = rt[t.id]; if (!r) return;
@@ -200,9 +247,10 @@ function refresh(t) {
 // ---------- retries with exponential backoff ----------
 const retryLimit = () => +S.opts.retry?.limit || 0; // 0 = keep trying
 function scheduleRetry(t, why, minSec) {
-  const r = rt[t.id]; if (!r || t.paused) return;
+  const r = rt[t.id]; if (!r || t.paused || r.hold) return;
   clearTimeout(r.retryT);
-  r.fails = (r.fails || 0) + 1; r.retryWhy = why;
+  r.fails = (r.fails || 0) + 1; r.retryWhy = why; stat(t, 'fails');
+  if (r.fails === 1) shot(t, why);
   if (retryLimit() && r.fails > retryLimit()) {
     r.retryAt = 0;
     log(t, `stopped retrying after ${retryLimit()} tries (${why.toLowerCase()}); press Refresh to try again`, true);
@@ -219,11 +267,14 @@ function scheduleRetry(t, why, minSec) {
 // Runs after every page load: retry bookkeeping, then price / stock reading and alerts.
 async function afterLoad(t) {
   const r = rt[t.id]; if (!r?.wv) return;
+  if (r.t0) { stat(t, 'ms', Date.now() - r.t0); r.t0 = 0; }
+  stat(t, 'checks');
   const s = r.st, rateLimited = [429, 503].includes(r.code) || /too many requests|rate limit/i.test(s.title || '');
   if (s.err) return scheduleRetry(t, s.err[0].toUpperCase() + s.err.slice(1));
   // Rate limits: wait out the block cool-down at least, and back off further each time. Other blocks stay paused for you (see classify).
   if (rateLimited) return scheduleRetry(t, 'Rate limited by the site', BLOCK_COOLDOWN / 1000);
-  if (s.stage === 'blocked') return;
+  if (s.stage === 'blocked') { hold(t, 'the site blocked this page', 'blocked'); return; }
+  if (r.hold?.kind === 'blocked' && !r.hold.cleared) holdCleared(t);
   if (r.fails) log(t, 'loaded again after ' + r.fails + ' retr' + (r.fails === 1 ? 'y' : 'ies'));
   r.fails = 0; r.retryAt = 0; clearTimeout(r.retryT);
   if (s.stage === 'queue') return;
@@ -237,8 +288,12 @@ async function readProd(t, again) {
   let p = null; try { p = await r.wv.executeJavaScript(`(${M.readProduct.toString()})()`); } catch (e) {}
   if (!p) return;
   const found = p.price != null || p.avail || p.sizes.length || p.src === 'json-ld';
-  if (!found || (p.price == null && !again)) { if (!again) setTimeout(() => readProd(t, true), 3000); if (!found) return; } // prices often draw in after load
-  const page = r.st.live || t.url, prev = t.last && t.last.url === page ? t.last : null;
+  const page = r.st.live || t.url;
+  if (!found || (p.price == null && !again)) { // prices often draw in after load
+    if (!again) setTimeout(() => readProd(t, true), 3000);
+    if (!found) { if (again && t.last?.url === page) { t.last = null; save(); draw(); } return; } // nothing readable any more: don't show a stale reading
+  }
+  const prev = t.last && t.last.url === page ? t.last : null;
   r.prod = p;
   const m = t.mon || {};
   const finding = t.mode === 'assist' && r.kw && r.kw !== 'found'; // the keyword finder is still moving between pages
@@ -261,6 +316,7 @@ async function readProd(t, again) {
   save(); draw();
 }
 function alertMon(t, msg, kind) {
+  stat(t, 'alerts');
   need(t, msg);
   if (kind === 'stock' || kind === 'size') highlightCart(t);
 }
@@ -347,20 +403,22 @@ let pending = false;
 function draw() { if (!pending) { pending = true; requestAnimationFrame(() => { pending = false; paint(); }); } }
 function paint() {
   const T = S.tasks, st = t => rt[t.id]?.st || {};
-  const need = T.filter(t => st(t).captcha || st(t).need), errs = T.filter(t => st(t).err), run = T.filter(t => st(t).state === 'loaded' && !st(t).err);
+  const need = T.filter(t => st(t).captcha || st(t).need || rt[t.id]?.hold).sort(byPrio), errs = T.filter(t => st(t).err), run = T.filter(t => st(t).state === 'loaded' && !st(t).err);
   $('sStock').textContent = T.filter(t => t.last?.avail === 'in').length;
-  $('dashMon').innerHTML = T.length ? T.map(t => {
+  const pr = t => t.prio === 'high' ? ' <span class="tag hi">High</span>' : t.prio === 'low' ? ' <span class="tag">Low</span>' : '';
+  const ctl = t => rt[t.id]?.hold ? `<button class="primary" data-r="unhold" title="Carry on after you've handled it">Resume</button>` : `<button data-r="${t.paused ? 'resume' : 'pause'}">${t.paused ? 'Resume' : 'Pause'}</button>`;
+  $('dashMon').innerHTML = T.length ? [...T].sort(byPrio).map(t => {
     const [k, l] = label(t), s = st(t), [sk, sl] = stockTxt(t), m = t.mon || {};
     const al = [m.stock && 'stock', m.drop && 'drop', m.below !== '' && m.below != null && '≤ ' + M.money(+m.below, t.last?.currency), m.change && 'any price', m.size && 'size ' + m.size, m.text && `"${m.text}"`, m.page && 'page'].filter(Boolean).join(', ');
     return `<tr class="row ${s.captcha || s.err || s.need ? 'alert' : ''}" data-id="${esc(t.id)}" tabindex="0" title="Click for details and history">
       <td><span class="dot" style="background:${COLORS[t.c]}"></span></td>
-      <td><b>${esc(t.name)}</b><div class="sub">${esc(t.last?.name || host(s.live || t.url) || '—')}</div></td>
+      <td><b>${esc(t.name)}</b>${pr(t)}<div class="sub">${esc(t.last?.name || host(s.live || t.url) || '—')}</div></td>
       <td><span class="pill ${sk}">${esc(sl)}</span></td>
       <td>${esc(priceTxt(t))}</td>
-      <td class="sub">${al ? esc(al) : 'None'}${al && !+t.every ? ' <span class="warn">(checks off)</span>' : ''}</td>
-      <td class="sub">${ago(s.at)}</td>
-      <td><span class="pill ${k}">${esc(l)}</span>${s.err ? `<div class="sub bad">${esc(s.err)}</div>` : ''}</td>
-      <td><span class="acts"><button data-r="${t.paused ? 'resume' : 'pause'}">${t.paused ? 'Resume' : 'Pause'}</button><button data-r="re">Refresh</button><button data-r="edit">Edit</button></span></td></tr>`;
+      <td class="sub" title="${esc(al)}">${al ? esc(al) : 'None'}${al && !+t.every ? ' <span class="warn">(checks off)</span>' : ''}</td>
+      <td class="sub">${ago(s.at)}<div>${esc(statTxt(t))}</div></td>
+      <td title="${esc(l)}"><span class="pill ${k}">${esc(l)}</span>${s.err ? `<div class="sub bad">${esc(s.err)}</div>` : ''}</td>
+      <td><span class="acts">${ctl(t)}<button data-r="re">Refresh</button><button data-r="edit">Edit</button></span></td></tr>`;
   }).join('') : `<tr><td colspan="8" class="empty">No tasks yet. Add one with + New task, then press Edit to choose its alerts.</td></tr>`;
   $('notes').innerHTML = NOTES.length ? NOTES.slice(0, 40).map(n => `<li data-note="${esc(n.id)}"><time>${time(n.at)}</time><span>${n.task ? `<b>${esc(n.task)}</b> ` : ''}${esc(n.text)}</span></li>`).join('') : '<li class="empty">Alerts show up here: in stock, price drops, sizes, queues, robot checks and blocks.</li>';
   $('sRun').textContent = run.length; $('sNeed').textContent = need.length; $('sErr').textContent = errs.length; $('sProf').textContent = T.length;
@@ -385,12 +443,12 @@ function paint() {
     const [k, l] = label(t), s = st(t);
     return `<tr class="row ${s.captcha || s.err || s.need ? 'alert' : ''}" data-id="${esc(t.id)}" tabindex="0" title="Click to open">
       <td><span class="dot" style="background:${COLORS[t.c]}"></span></td>
-      <td><b>${esc(t.name)}</b>${t.mode === 'assist' ? ` <span class="tag">${esc(full ? assistSummary(t) : 'Assisted')}</span>` : ''}${s.title ? `<div class="sub">${esc(s.title)}</div>` : ''}</td>
+      <td><b>${esc(t.name)}</b>${pr(t)}${t.mode === 'assist' ? ` <span class="tag">${esc(full ? assistSummary(t) : 'Assisted')}</span>` : ''}${s.title ? `<div class="sub">${esc(s.title)}</div>` : ''}</td>
       <td>${esc(host(s.live || t.url) || '—')}</td>
       ${full ? `<td><select class="wsel" data-r="wallet" aria-label="Checkout profile for ${esc(t.name)}">${walletOpts(t.wallet)}</select></td>` : ''}
       <td><span class="pill ${k}">${esc(l)}</span></td>
       ${full ? `<td class="sub">${t.last ? `<span class="pill ${stockTxt(t)[0]}">${esc(stockTxt(t)[1])}</span> ${esc(priceTxt(t))}` : '—'}</td><td class="sub">${ago(s.at)}</td><td class="sub">${every(t.every)}</td>` : ''}
-      <td><span class="acts">${s.captcha ? '<button data-r="open">Solve</button>' : `${full ? `<button data-r="peek">${S.peekId === t.id ? 'Hide preview' : 'Preview'}</button>` : ''}<button data-r="open">Expand</button>`}${full ? `<button data-r="edit">Edit</button><button data-r="${t.paused ? 'resume' : 'pause'}">${t.paused ? 'Resume' : 'Pause'}</button>` : ''}${full ? (t.mode === 'assist' ? '<button data-r="assist">Settings</button>' : '<button data-r="assist" title="Turn on keywords, queue waiting, watching and auto-fill">Make assisted</button>') : ''}<button data-r="re">Refresh</button><button class="x" data-r="del" title="Close and delete this task">Close</button></span></td>
+      <td><span class="acts">${s.captcha ? '<button data-r="open">Solve</button>' : `${full ? `<button data-r="peek">${S.peekId === t.id ? 'Hide preview' : 'Preview'}</button>` : ''}<button data-r="open">Expand</button>`}${full ? `<button data-r="edit">Edit</button>${ctl(t)}` : ''}${full ? (t.mode === 'assist' ? '<button data-r="assist">Settings</button>' : '<button data-r="assist" title="Turn on keywords, queue waiting, watching and auto-fill">Make assisted</button>') : ''}<button data-r="re">Refresh</button><button class="x" data-r="del" title="Close and delete this task">Close</button></span></td>
     </tr>${S.peekId === t.id ? `<tr class="peekrow"><td colspan="9"><div class="peekbar"><span class="sub">Live preview of ${esc(t.name)}, still running. Page scale</span>
       <select data-peek="scale" aria-label="Preview page scale">${[['fit', 'Fit page'], ['1', '100%'], ['0.75', '75%'], ['0.5', '50%'], ['0.33', '33%']].map(([v, l]) => `<option value="${v}" ${String(S.opts.peekScale) === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
       <select data-peek="size" aria-label="Preview size">${[['320', 'Small'], ['460', 'Medium'], ['640', 'Large']].map(([v, l]) => `<option value="${v}" ${String(S.opts.peekH || 460) === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
@@ -398,7 +456,7 @@ function paint() {
       <div class="peekhost" data-id="${esc(t.id)}" style="height:${+S.opts.peekH || 460}px"></div></td></tr>` : ''}`;
   };
   const none = `<tr><td colspan="8" class="empty">No tasks yet. Add one with + New task.</td></tr>`;
-  const MT = T.filter(t => t.mode !== 'assist'), A = T.filter(t => t.mode === 'assist');
+  const MT = T.filter(t => t.mode !== 'assist').sort(byPrio), A = T.filter(t => t.mode === 'assist').sort(byPrio);
   $('dashTasks').innerHTML = MT.length ? MT.map(t => row(t, false)).join('') : `<tr><td colspan="8" class="empty">No manual tasks.</td></tr>`;
   $('dashAssist').innerHTML = A.length ? A.map(t => row(t, false)).join('') : `<tr><td colspan="8" class="empty">No assisted tasks yet. On the Tasks page, choose "Assisted" when you add one.</td></tr>`;
   const G = [...new Set(T.map(t => t.group))];
@@ -416,9 +474,16 @@ function paint() {
     const outByNeed = needsOnly && !(s.captcha || s.need);
     rt[t.id]?.el.classList.toggle('out', outByGroup || outByNeed);
   }
+  if (page === 'logs') {
+    const f = $('logFilter').value, ft = $('logTask'), keepT = ft.value;
+    ft.innerHTML = '<option value="">All tasks</option>' + T.map(t => `<option value="${esc(t.name)}">${esc(t.name)}</option>`).join(''); ft.value = T.some(t => t.name === keepT) ? keepT : '';
+    const rows = LOG.filter(l => (f !== 'bad' || l.bad) && (!ft.value || l.text.startsWith(ft.value + ': ')));
+    $('logAll').innerHTML = rows.length ? rows.map(l => `<li><time>${time(l.at)}</time><span class="${l.bad ? 'bad' : ''}">${esc(l.text)}</span></li>`).join('') : '<li class="empty">Nothing here yet.</li>';
+    $('shotList').innerHTML = SHOTS.length ? SHOTS.map(shotHtml).join('') : '<p class="empty">A screenshot is saved automatically when a task fails to load, is held for a robot check, or is blocked. You can also take one from a task\'s History.</p>';
+  }
   $('log').innerHTML = LOG.length ? LOG.map(l => `<li><time>${time(l.at)}</time><span class="${l.bad ? 'bad' : ''}">${esc(l.text)}</span></li>`).join('') : '<li class="empty">Activity shows up here as tasks load.</li>';
-  $('capList').innerHTML = need.length ? need.map(t => `<div class="capitem"><span class="dot" style="background:${COLORS[t.c]}"></span><b>${esc(t.name)}</b><span>${esc(st(t).need || st(t).captcha)} on ${esc(host(st(t).live || t.url))}</span><span class="acts"><button class="primary" data-id="${esc(t.id)}">${st(t).need ? 'Open' : 'Solve'}</button><button data-g="grid" data-group="${esc(t.group)}" title="Show this group in Grid">Grid</button></span></div>`).join('') : '<p class="empty">Nothing needs you right now. CAPTCHAs, robot checks, and Assisted task alerts (in stock, through the queue, page changed, checkout ready) show up here.</p>';
-  $('profRows').innerHTML = T.length ? T.map(t => `<tr data-id="${esc(t.id)}"><td><span class="dot" style="background:${COLORS[t.c]}"></span></td><td><b>${esc(t.name)}</b><div class="sub">Own cookies, logins and storage</div></td><td>${esc(host(st(t).live || t.url) || '—')}</td><td class="sub">${st(t).signin ? 'Showing a sign-in page' : rt[t.id]?.cookies == null ? '…' : rt[t.id].cookies ? rt[t.id].cookies + ' cookies saved' : 'No cookies yet'}</td><td><span class="acts"><button data-r="open">Open</button><button class="x" data-r="wipe">Clear profile</button></span></td></tr>`).join('') : none;
+  $('capList').innerHTML = need.length ? need.map(t => `<div class="capitem"><span class="dot" style="background:${COLORS[t.c]}"></span><b>${esc(t.name)}</b><span>${esc(rt[t.id]?.hold ? label(t)[1] : st(t).need || st(t).captcha)} on ${esc(host(st(t).live || t.url))}</span><span class="acts"><button class="primary" data-id="${esc(t.id)}">${st(t).need || rt[t.id]?.hold ? 'Open' : 'Solve'}</button>${rt[t.id]?.hold ? `<button data-unhold="${esc(t.id)}">Resume</button>` : ''}<button data-g="grid" data-group="${esc(t.group)}" title="Show this group in Grid">Grid</button></span></div>`).join('') : '<p class="empty">Nothing needs you right now. CAPTCHAs, robot checks, and Assisted task alerts (in stock, through the queue, page changed, checkout ready) show up here.</p>';
+  $('profRows').innerHTML = T.length ? T.map(t => `<tr data-id="${esc(t.id)}"><td><span class="dot" style="background:${COLORS[t.c]}"></span></td><td><b>${esc(t.name)}</b><div class="sub">Own cookies, logins and storage</div></td><td>${esc(host(st(t).live || t.url) || '—')}</td><td class="sub">${st(t).signin ? 'Showing a sign-in page' : rt[t.id]?.cookies == null ? '…' : rt[t.id].cookies ? rt[t.id].cookies + ' cookies saved' : 'No cookies yet'}</td><td><span class="pill ${label(t)[0]}">${esc(label(t)[1])}</span></td><td class="sub">${ago(st(t).at)}</td><td><span class="acts"><button data-r="open">Open</button><button data-r="re">Reload</button><button class="x" data-r="wipe">Clear profile</button></span></td></tr>`).join('') : none;
   $('newTask').disabled = T.length >= MAX;
   for (const t of T) { const sel = rt[t.id]?.el.querySelector('.wsel'); if (sel && document.activeElement !== sel) sel.innerHTML = walletOpts(t.wallet); }
   drawWallets(); drawLogins();
@@ -709,7 +774,7 @@ async function helpers(t) {
   }
 }
 async function assistAfterLoad(t, prev, stage) {
-  if (t.paused) return;
+  if (t.paused || rt[t.id]?.hold) return;
   const a = t.as || {}, r = rt[t.id], page = r.st.live || t.url;
   if (prev === 'queue' && stage !== 'queue') need(t, 'Through the queue');
   if (findWords(a) && stage !== 'queue' && r.kw !== 'found') return kwStep(t);
@@ -915,7 +980,7 @@ const siteCount = site => {
   return S.tasks.filter(t => host(rt[t.id]?.st.live || t.url).replace(/^www\./, '').endsWith(s)).length;
 };
 async function kwStep(t) {
-  const r = rt[t.id], a = t.as || {}, q = findWords(a); if (!r?.wv || !q || r.kw === 'found' || t.paused) return;
+  const r = rt[t.id], a = t.as || {}, q = findWords(a); if (!r?.wv || !q || r.kw === 'found' || t.paused || r.hold) return;
   if (inQueue(t)) return; // never move a task that is holding a place in line
   const js = (fn, ...args) => r.wv.executeJavaScript(`(${fn.toString()})(${args.map(x => JSON.stringify(x)).join(',')})`).catch(() => null);
   const hint = targetHint(a.target);
@@ -1262,7 +1327,7 @@ const MON_KEYS = ['stock', 'drop', 'change', 'page'];
 function editTask(t) {
   editT = t; const m = t.mon || {};
   $('editTitle').textContent = 'Edit ' + t.name;
-  $('e-name').value = t.name; $('e-group').value = t.group; $('e-url').value = t.url; $('e-mode').value = t.mode === 'assist' ? 'assist' : 'manual';
+  $('e-name').value = t.name; $('e-group').value = t.group; $('e-prio').value = t.prio || 'normal'; $('e-url').value = t.url; $('e-mode').value = t.mode === 'assist' ? 'assist' : 'manual';
   const ev = $('e-every'); ev.value = String(+t.every || 0); if (ev.value !== String(+t.every || 0)) { ev.add(new Option(every(t.every), String(t.every))); ev.value = String(t.every); }
   MON_KEYS.forEach(k => { $('m-' + k).checked = !!m[k]; });
   $('m-below').value = m.below ?? ''; $('m-size').value = m.size || ''; $('m-text').value = m.text || '';
@@ -1278,6 +1343,7 @@ $('editForm').onsubmit = e => {
     e.preventDefault(); $('editMsg').textContent = `${site} already has ${STRICT_CAP} tasks (the limit for this site). Close one first.`; return;
   }
   t.name = $('e-name').value.trim() || t.name; t.group = $('e-group').value.trim() || 'Main';
+  t.prio = $('e-prio').value === 'normal' ? undefined : $('e-prio').value;
   const mode = $('e-mode').value;
   if (mode === 'assist' && t.mode !== 'assist') { t.mode = 'assist'; t.as = t.as || { cookies: true, fillPay: true, fillLogin: true, watch: '', text: '', region: S.opts.region || '', start: '' }; }
   if (mode === 'manual' && t.mode === 'assist') { const r = rt[t.id]; t.mode = 'manual'; clearTimeout(r.kwT); r.kw = null; r.crawl = null; }
@@ -1306,11 +1372,17 @@ function drawHist() {
   const r = rt[t.id] || {}, p = t.last, s = r.st || {};
   $('histTitle').textContent = t.name;
   $('histNow').innerHTML = `<p class="sub">${esc(host(s.live || t.url))} · ${esc(label(t)[1])} · last check ${ago(s.at)}${t.paused ? ' · paused' : ''}</p>` + (p ? `<p><b>${esc(p.name || 'Product')}</b> <span class="pill ${stockTxt(t)[0]}">${esc(stockTxt(t)[1])}</span> ${esc(priceTxt(t))}</p>${p.sizes?.length ? `<div class="chips">${p.sizes.map(x => `<span class="chip ${x.in ? 'in' : 'out'}">${esc(x.v)}</span>`).join('')}</div>` : ''}` : '<p class="sub">No product reading yet.</p>');
+  $('histNow').innerHTML += `<p class="sub">This session: ${esc(statTxt(t))}${r.stats?.alerts ? ` · ${r.stats.alerts} alert${r.stats.alerts === 1 ? '' : 's'}` : ''}${r.stats?.last ? ` · last load ${(r.stats.last / 1000).toFixed(1)}s` : ''}</p>`
+    + (SHOTS.some(x => x.id === t.id) ? `<div class="shots">${SHOTS.filter(x => x.id === t.id).map(shotHtml).join('')}</div>` : '');
   const H = r.hist || [];
   $('histList').innerHTML = H.length ? H.map(h => `<li><time>${time(h.at)}</time><span class="${h.bad ? 'bad' : ''}">${esc(h.text)}</span></li>`).join('') : '<li class="empty">Nothing yet this session.</li>';
 }
 $('histDlg').addEventListener('close', () => { histId = null; });
+const shotHtml = x => `<figure class="shot"><img src="${x.url}" alt="Screenshot of ${esc(x.task)}" data-big><figcaption><b>${esc(x.task)}</b> ${time(x.at)} · ${esc(x.why)}</figcaption></figure>`;
+document.addEventListener('click', e => { const i = e.target.closest('img[data-big]'); if (i) i.closest('.shot').classList.toggle('big'); });
+$('h-shot').onclick = () => { const t = S.tasks.find(x => x.id === histId); if (t) shot(t, 'taken by you'); };
 $('h-edit').onclick = () => { const t = S.tasks.find(x => x.id === histId); $('histDlg').close(); if (t) editTask(t); };
+$('logFilter').onchange = $('logTask').onchange = draw;
 $('notesClear').onclick = () => { NOTES = []; localStorage.setItem('msmNotes', '[]'); draw(); };
 document.addEventListener('click', e => { const n = e.target.closest('#notes [data-note]'); if (!n) return; const t = S.tasks.find(x => x.id === n.dataset.note); if (t) openHist(t); });
 
@@ -1373,7 +1445,7 @@ function go(p) {
   page = p; S.peekId = null; openTask(null);
   document.querySelectorAll('#nav [data-page]').forEach(b => b.classList.toggle('on', b.dataset.page === p));
   document.querySelectorAll('.page').forEach(s => s.classList.toggle('on', s.id === 'page-' + p));
-  $('pageTitle').textContent = p === 'captcha' ? 'Needs you' : p === 'alerts' ? 'Drop alerts' : p[0].toUpperCase() + p.slice(1);
+  $('pageTitle').textContent = p === 'captcha' ? 'Needs you' : p === 'alerts' ? 'Drop alerts' : p === 'logs' ? 'Logs and errors' : p[0].toUpperCase() + p.slice(1);
   document.body.classList.toggle('gridview', p === 'grid'); place();
   draw();
   if (p === 'profiles') setTimeout(profInfo, 50);
@@ -1390,6 +1462,7 @@ document.addEventListener('click', e => {
     save(); draw(); return;
   }
   if (gb) { if (gb.dataset.g === 'cookies') openCookies(gb.dataset.group); else { go('grid'); $('gridGroup').value = gb.dataset.group; draw(); } return; }
+  const uh = e.target.closest('[data-unhold]'); if (uh) { const t = S.tasks.find(x => x.id === uh.dataset.unhold); if (t) unhold(t); return; }
   const cap = e.target.closest('#capList [data-id]'); if (cap) return openTask(cap.dataset.id);
   if (e.target.closest('.peekrow') && !e.target.closest('[data-r]')) return;
   const tr = e.target.closest('tr[data-id]') || e.target.closest('.peekrow')?.previousElementSibling; if (!tr?.dataset.id) return;
@@ -1401,6 +1474,7 @@ document.addEventListener('click', e => {
   if (a === 'edit') return editTask(t);
   if (a === 'hist') return openHist(t);
   if (a === 'pause') return pauseTask(t);
+  if (a === 'unhold') return unhold(t);
   if (a === 'resume') return resumeTask(t);
   if (a === 'open') openTask(t.id);
   if (a === 're') refresh(t);

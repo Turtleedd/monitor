@@ -21,7 +21,10 @@ app/
   renderer/         The UI (the part that updates live without a reinstall)
     index.html      Layout: left nav + pages (Dashboard, Tasks, Grid, Profiles, Drop alerts, Needs you, Settings) + dialogs
     ui.css          Dark theme
-    ui.js           All UI logic: one async IIFE, about 1,100 lines
+    lib.js          Pure helpers shared with the Node tests (window.MSM): readProduct (runs in the page),
+                    productAlerts, backoffDelay, PIN hashing (PBKDF2 via Web Crypto)
+    ui.js           All UI logic: one async IIFE, about 1,500 lines
+  test/             npm test: lib.test.js (unit), e2e.test.js (Playwright _electron), shop.js (fake shop)
     version.json    {"shell": "x.y.z"}: the newest shell version (see "Versioning")
 ```
 
@@ -55,7 +58,11 @@ app/
 | Partitions | Each task's browser profile | Chromium |
 | localStorage `feedSeen` | Post IDs already seen by Drop alerts | renderer |
 
-Task object: `{id, name, url, every, zoom, c, group, wallet, mode: 'manual'|'assist', as: {...assisted settings}, paused}`.
+Task object: `{id, name, url, every, zoom, c, group, wallet, mode: 'manual'|'assist', as: {...assisted settings}, paused, prio: 'high'|'low'|undefined, mon: {stock, drop, change, page, below, size, text}, last: {url, name, price, currency, avail, sizes:[{v,in}], at, textHit, sig}}`.
+
+`opts` also holds `retry: {base, max, limit}` (seconds, tries; limit 0 = never stop), `lockAfter` (minutes) and `pin: {salt, iter, hash}`, which is a PBKDF2-SHA256 hash only. localStorage `msmNotes` holds the last 100 notifications.
+
+The PIN lock only protects the app window on this computer account. It is not encryption: `wallet.bin` is already encrypted by the OS keychain, and the PIN gates whether the app loads it.
 
 ### IPC (`host-preload.js` → `main.js`)
 
@@ -83,6 +90,13 @@ Task object: `{id, name, url, every, zoom, c, group, wallet, mode: 'manual'|'ass
   - `pickProduct(q, hint)` does the matching. `targetHint(link)` handles the target product link. `verifyProduct` checks the product page.
   - `highlightCart` / `pointAtCart` / `pointAtSize` outline elements and never click them.
   - `startAssist` / `stopAssist` start and stop tasks.
+- **Product monitor:** after every load, `afterLoad(t)` does the retry bookkeeping, then `readProd(t)` runs `MSM.readProduct` in the page. It reads JSON-LD Product/ProductGroup/offers/hasVariant, then meta and microdata, then visible price, size controls and sold-out text, and re-reads once after 3s if no price showed. `MSM.productAlerts(prev, cur, t.mon)` returns alerts that fire on the *change*, not on every check. `alertMon` raises them through `need()`, and stock and size alerts also outline Add to cart. `t.last` is saved, so alerts don't repeat after a restart.
+- **Refresh rule (`arm`):** Grok's rule skips product, cart and checkout pages. The exception is a product page whose task has alerts on (`monOn(t)`). `arm` also skips paused tasks, held tasks and tasks with a pending retry.
+- **Retries:** `scheduleRetry(t, why, minSec)` uses `MSM.backoffDelay` (base × 2^(n-1), capped, ±10% spread so failing tasks don't retry in the same instant). It stops after `opts.retry.limit` tries. Network errors and 429/503 retry. A 429/503 waits at least `BLOCK_COOLDOWN`. Other blocked pages are never retried. `refresh(t)` (any manual refresh) resets the count.
+- **Manual intervention:** `hold(t, why, kind)` runs on a CAPTCHA (from `pane-preload.js`) or a blocked page. It stops refresh, retries and the finder, keeps the webview as is, takes a screenshot and notifies. `holdCleared(t)` runs when the check disappears or a later load isn't blocked. It changes the status to "Step cleared: press Resume". `unhold(t)` is the Resume button.
+- **Stats and screenshots:** `stat()` counts checks, failures, alerts and load times per task for the session. `shot(t, why)` calls `webview.capturePage()`. Hidden tasks briefly get `.pane.snap` (on-screen, clipped to 1px, behind the UI), because hidden webviews don't paint.
+- **Task controls:** `editTask` / `#editForm` (priority, alerts, interval, type). Editing respects `STRICT_CAP`. `pauseTask` / `resumeTask` work for any task. `openHist` / `drawHist` show the History dialog. `byPrio` sorts lists.
+- **PIN lock:** `lockApp()` clears `W`/`L` from memory and shows `#lock`. `saveW()` refuses while locked, so an empty wallet can never overwrite the file. `autofill` refuses too. Unlock re-runs `loadSecure()`. Auto-lock counts time without input in the app window. Focus inside a task webview counts as activity.
 - **Queue rule:** when `rt[id].st.stage === 'queue'`, nothing refreshes or navigates that task (`arm`, `kwStep`, `helpers` all check `inQueue`).
 - **Drop alerts:** `pollFeed` checks one account per tick in the `xfeed` webview. `readPosts` parses `article` elements. `onPost` decides what happens with a new post. `taskForLink` creates or opens a task, capped per site. `openSend` / `sendPlan` handle sending a link to several tasks. `STRICT_SITES` lists sites capped at `STRICT_CAP` = 2 tasks, enforced in `add()`, `taskForLink()` and `sendPlan()`. Pages detected as blocked set `rt[id].blockUntil` (5-minute no-refresh cool-down) and pause Assisted.
 - Page-side helper functions are injected with `webview.executeJavaScript('(' + fn.toString() + ')(args)')`, so they must be self-contained, with no outside variables.
@@ -93,6 +107,8 @@ These are deliberate. Agreed with the owner:
 
 - No automatic add-to-cart, purchase-terms acceptance or order submission. A human click places every order.
 - No CAPTCHA or "are you a robot" solving. The app detects these and alerts the user.
+- Random spread is used only to spread load (Grok's ±7.5% refresh jitter, ±10% on retry backoff). It is never tuned to look human.
+- No automated checkout steps, per-task proxies, headless mode or Playwright as the runtime engine. These were considered and left out. Playwright is used only for tests.
 - No randomized or human-imitating timing meant to avoid detection, no fingerprint or device-ID spoofing, no generated or shared cookie packs, and no evasion of anti-bot systems (for example Imperva on Pokémon Center). Per-site task caps (`STRICT_SITES`) stay.
 - Payment data stays encrypted locally, and the CVV is never stored.
 

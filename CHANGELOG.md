@@ -3,6 +3,15 @@
 ## Desktop app
 
 ### Renderer updates (live, no reinstall), after 2.2.0
+- **Product monitor:** every load reads name, price, currency, stock and sizes (JSON-LD, then meta tags, then the visible page). The Dashboard has a Product monitor table (stock, price, alerts, last check, status, per-session stats) and an "In stock" stat.
+- **Alerts per task:** in stock or back in stock, price drop, price at or under a target, any price change, sizes available, text appears, page changes. They fire on the change only, and the last reading is saved across restarts. A **Notifications** feed is on the Dashboard.
+- **Task controls:** an **Edit** dialog for any task (name, address, group, interval, priority, type, alerts). **Pause and Resume** for any task. A **History** dialog per task (reading, sizes, log, stats, screenshots). **Priority** (High/Normal/Low) sorts every list.
+- **Retries:** exponential backoff for failed loads and rate limits (Settings → Retries: first wait, longest wait, stop after). The status shows "retry n/limit in …".
+- **Manual intervention:** robot checks and blocked pages hold the task (no refresh, page left open) until you clear the step and press **Resume**. The app notices when the check is gone.
+- **Logs page:** all activity with an errors-only filter and a task filter, plus screenshots taken automatically on failures, blocks and holds.
+- **Profiles page:** the session list now shows each profile's status and last load, with Reload.
+- **Security:** an optional **PIN lock** (PBKDF2 hash only) with auto-lock. Checkout profiles and logins aren't loaded while locked.
+- **Tests:** `npm test` (unit and end-to-end with Playwright `_electron` against a fake shop). The shell has test-only env hooks `MSM_LOCAL_UI` and `MSM_USER_DATA`, which ship in the next shell build and change nothing for users.
 - **Gentler behavior and fewer blocks** (contributed by another AI, reviewed and adjusted):
   - Strict sites (`pokemoncenter.com`) are capped when tasks are created too, at 2 tasks. The Dashboard shows how many are open.
   - Assisted crawl is slower: 12 pages at most, a fixed 4-second gap, and a 3-minute retry.

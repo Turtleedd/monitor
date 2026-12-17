@@ -23,6 +23,8 @@ function start(port = 0) {
       if (state.rateFails > 0) { state.rateFails--; return page(s, '<title>Too Many Requests</title>Slow down', 429); }
       return page(s, '<title>Busy item</title><h1>Busy item</h1><span class="price">$10.00</span><button>Add to cart</button>');
     }
+    // A stand-in robot check that goes away by itself after a few seconds, the way it would once you solved it.
+    if (p === '/check') return page(s, `<title>Checkout | Test Shop</title><h1>One moment</h1><div class="g-recaptcha" style="width:300px;height:80px;background:#ddd">robot check</div><script>setTimeout(() => document.querySelector('.g-recaptcha').remove(), ${+state.checkMs || 6000})</script>`);
     if (p === '/denied') return page(s, '<title>Access Denied</title>Access denied', 403);
     page(s, '<title>Not found</title>nf', 404);
   });
