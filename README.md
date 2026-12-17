@@ -13,7 +13,7 @@ Many sites (Google, Minecraft, banks, social sites) refuse to be shown inside an
 3. Click **Load unpacked** and pick the unzipped folder.
 4. Reload the monitor. The header badge turns green: **Unblocker on**.
 
-With the unblocker, the sidebar also shows each page's title and alerts you when a pane shows a CAPTCHA, an "are you a robot" check, or a sign-in page. Press **Turn on alerts** for a sound and a desktop notification.
+With the unblocker, the sidebar also shows each page's title and alerts you when a pane shows a CAPTCHA, an "are you a robot" check, or a sign-in page. Press **Turn on alerts** for a sound and a desktop notification. Links, searches and pop-ups also stay inside their pane instead of opening new tabs (Ctrl/Cmd-click still opens a new tab).
 
 You can also click the extension's toolbar icon to open a copy of the monitor that lives inside the extension.
 

@@ -201,6 +201,13 @@ function owner(src){
 addEventListener('message',e=>{
  const d=e.data;if(!d||d.msm!=='v1')return;const p=owner(e.source);if(!p)return;
  const o={};
+ if(d.top&&/^https?:/.test(d.url||'')&&d.url!==p.st.live){
+  // the page moved within the pane: remember it so Back/Forward and reopening follow along
+  const f=els[p.id].querySelector('iframe');
+  if(p.st.live&&d.url!==p.hist[p.at]){p.hist=p.hist.slice(0,p.at+1);p.hist.push(d.url);p.at=p.hist.length-1}
+  if(f)f.dataset.u=d.url;p.url=d.url;save();
+  els[p.id].querySelector('[data-a=back]').disabled=p.at<=0;els[p.id].querySelector('[data-a=fwd]').disabled=p.at>=p.hist.length-1;
+ }
  if(d.top){o.title=String(d.title||'').slice(0,200);o.live=String(d.url||'');o.signin=!!d.signin;if(o.live){const u=els[p.id].querySelector('.url');if(document.activeElement!==u)u.value=o.live;els[p.id].querySelectorAll('[data-a=out],[data-a=out2]').forEach(a=>a.href=o.live)}}
  if(d.captcha){p.capSeen=Date.now();o.captcha=String(d.captcha).slice(0,40)}
  setSt(p,o);
