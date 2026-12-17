@@ -141,3 +141,11 @@ body.gridview .pbar [data-a=back],body.gridview .pbar [data-a=fwd],body.gridview
 #panes.tight .pbar .lbl{padding:0 8px}
 .tbl.full .wsel{max-width:150px}
 .tbl .acts{white-space:nowrap}
+
+/* fill prompt, like a browser's autofill bar */
+.suggest{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 10px;background:#10302a;border-bottom:1px solid var(--teal);font-size:13px}
+.suggest select{max-width:220px}
+.suggest .ib{margin-left:auto}
+.suggest .ib{width:30px;height:30px;padding:0;display:grid;place-items:center;background:none;border-color:transparent;color:var(--mute)}
+.suggest .ib:hover{color:var(--ink);background:var(--raise)}
+.suggest .ib svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2}

@@ -54,7 +54,7 @@
  </section>
  <section id="page-profiles" class="page">
   <div class="box"><div class="boxh"><h2>Checkout profiles</h2><button id="wNew">+ New checkout profile</button></div>
-   <p class="lead">Saved shipping, billing and card details, encrypted on this computer. Assign one to a task, then press <b>Autofill</b> on a checkout page to fill the form. You review and place the order yourself. The card security code (CVV) is never saved, so you type it at checkout.</p>
+   <p class="lead">Saved shipping, billing and card details, encrypted on this computer. Assign one to a task. When a task reaches a checkout form, a bar appears at the top of the task: press <b>Fill checkout</b> (or <b>Autofill</b> any time). You review and place the order yourself. The card security code (CVV) is never saved, so you type it at checkout.</p>
    <div id="wList" class="wlist"></div>
   </div>
   <form id="wForm" class="box" hidden>
@@ -87,6 +87,21 @@
    </div>
    <p class="sub" id="wMsg"></p>
    <div class="addrow" style="justify-content:flex-end"><button type="button" id="wCancel">Cancel</button><button class="primary">Save profile</button></div>
+  </form>
+  <div class="box"><div class="boxh"><h2>Saved logins</h2><button id="lNew">+ New login</button></div>
+   <p class="lead">Account sign-ins, encrypted on this computer like your cards. When a task shows a sign-in page for a saved site, a bar appears at the top of the task: press <b>Fill login</b> and then sign in yourself.</p>
+   <div id="lList"></div>
+  </div>
+  <form id="lForm" class="box" hidden>
+   <div class="boxh"><h2 id="lTitle">New login</h2></div>
+   <div class="wgrid">
+    <label>Site<input id="l-site" placeholder="nike.com" spellcheck="false"></label>
+    <label>Email or username<input id="l-user" autocomplete="off" spellcheck="false"></label>
+    <label>Password<input id="l-pass" type="password" autocomplete="new-password"></label>
+   </div>
+   <label class="sub" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="lShow"> Show password</label>
+   <p class="sub" id="lMsg"></p>
+   <div class="addrow" style="justify-content:flex-end"><button type="button" id="lCancel">Cancel</button><button class="primary">Save login</button></div>
   </form>
   <h2 style="margin-top:6px">Browser profiles</h2>
   <p class="lead">Every task has its own browser profile, like a separate Chrome user. Logins, cookies, saved data and cache never mix between tasks. Clearing a profile signs that task out of everything.</p>

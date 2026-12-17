@@ -50,6 +50,7 @@ function setSt(t, o) {
   if (!s.captcha && wasCap) log(t, 'check cleared');
   if (s.err && s.err !== wasErr) log(t, 'error, ' + s.err, true);
   r.el.querySelector('.pst').textContent = label(t)[1] + (s.title ? ' · ' + s.title : '');
+  suggest(t);
   draw();
 }
 let actx;
@@ -78,6 +79,7 @@ function build(t) {
     <button class="ib lbl" data-a="close" title="Close and delete this task">${ic('x')}<span class="t"> Close</span></button>
   </div>
   <div class="pstat"><span>Profile: ${esc(t.name)}</span><span class="pst"></span></div>
+  <div class="suggest" hidden></div>
   <div class="stage"></div>`;
   const url = el.querySelector('.url'), ev = el.querySelector('.every'), zm = el.querySelector('.zoom');
   url.value = t.url; ev.value = String(t.every || 0); zm.value = String(t.zoom || 1);
@@ -242,7 +244,7 @@ function paint() {
   $('profRows').innerHTML = T.length ? T.map(t => `<tr data-id="${esc(t.id)}"><td><span class="dot" style="background:${COLORS[t.c]}"></span></td><td><b>${esc(t.name)}</b><div class="sub">Own cookies, logins and storage</div></td><td>${esc(host(st(t).live || t.url) || '—')}</td><td class="sub">${st(t).signin ? 'Showing a sign-in page' : rt[t.id]?.cookies == null ? '…' : rt[t.id].cookies ? rt[t.id].cookies + ' cookies saved' : 'No cookies yet'}</td><td><span class="acts"><button data-r="open">Open</button><button class="x" data-r="wipe">Clear profile</button></span></td></tr>`).join('') : none;
   $('newTask').disabled = T.length >= MAX;
   for (const t of T) { const sel = rt[t.id]?.el.querySelector('.wsel'); if (sel && document.activeElement !== sel) sel.innerHTML = walletOpts(t.wallet); }
-  drawWallets();
+  drawWallets(); drawLogins();
   placePeek();
 }
 async function profInfo() {
@@ -263,7 +265,8 @@ async function classify(t) {
   let info = {};
   try { info = await r.wv.executeJavaScript(`(() => { const v = el => { const b = el.getBoundingClientRect(); return b.width > 0 && b.height > 0; };
     const f = [...document.querySelectorAll('input,select')].filter(v).map(i => ((i.autocomplete||'') + ' ' + (i.name||'') + ' ' + (i.id||'')).toLowerCase()).join(' ');
-    return { title: document.title, text: (document.body ? document.body.innerText : '').slice(0, 4000).toLowerCase(), addr: /address|postal|zip|shipping/.test(f), card: /cc-|card|cvv|cvc/.test(f) }; })()`); } catch (e) {}
+    const lf = [...document.querySelectorAll('input')].filter(v).some(i => /username|email/.test(i.autocomplete || '') || /user|login|email/.test((i.name||'') + ' ' + (i.id||'')));
+    return { login: lf && /log-?in|sign-?in|signin|account|auth/.test(location.href.toLowerCase()), title: document.title, text: (document.body ? document.body.innerText : '').slice(0, 4000).toLowerCase(), addr: /address|postal|zip|shipping/.test(f), card: /cc-|card|cvv|cvc/.test(f) }; })()`); } catch (e) {}
   const u = (r.st.live || t.url || '').toLowerCase(), ti = (info.title || '').toLowerCase(), tx = info.text || '';
   let st = '';
   if ([401, 403, 429].includes(r.code) || /access denied|you have been blocked|request blocked|forbidden|not allowed to access/.test(ti + ' ' + tx.slice(0, 600))) st = 'blocked';
@@ -272,13 +275,15 @@ async function classify(t) {
   else if (/checkout|\/shipping|\/payment|\/billing/.test(u)) st = info.addr || info.card ? 'filling' : 'checkout';
   else if (/\/cart|\/basket|\/bag(\/|$|\?)/.test(u)) st = 'cart';
   else if (/\/(product|products|p|dp|item|itm|ip)\/|\/sku\//.test(u)) st = 'product';
+  if (!!info.login !== !!r.st.loginForm) setSt(t, { loginForm: !!info.login });
   if (st !== (r.st.stage || '')) { if (st) log(t, STAGES[st][1].toLowerCase(), st === 'blocked'); setSt(t, { stage: st }); }
 }
 
 // ---------- checkout profiles (encrypted on this computer, no CVV) ----------
 let W = [];
 const walletOpts = sel => `<option value="">No checkout profile</option>` + W.map(w => `<option value="${esc(w.id)}" ${w.id === sel ? 'selected' : ''}>${esc(w.label)}</option>`).join('');
-const saveW = () => API.secureSave ? API.secureSave(JSON.stringify(W)) : Promise.resolve(false);
+let L = []; // saved account logins: { id, site, user, pass }
+const saveW = () => API.secureSave ? API.secureSave(JSON.stringify({ w: W, l: L })) : Promise.resolve(false);
 const FIELDS = ['label','email','phone','s-first','s-last','s-line1','s-line2','s-city','s-state','s-zip','s-country','b-first','b-last','b-line1','b-line2','b-city','b-state','b-zip','b-country','c-name','c-number','c-month','c-year'];
 let editing = null;
 function drawWallets() {
@@ -367,6 +372,86 @@ function fillPage(d) {
   }
   return n;
 }
+
+// ---------- Chrome-style fill prompt inside each task (you click to fill; nothing is submitted) ----------
+const siteOf = u => { try { return new URL(/^\w+:/.test(u) ? u : 'https://' + u).hostname.replace(/^www\./, '').toLowerCase(); } catch (e) { return String(u || '').replace(/^www\./, '').toLowerCase(); } };
+const loginsFor = t => { const h = siteOf(rt[t.id]?.st.live || t.url); return L.filter(l => { const s = siteOf(l.site); return s && (h === s || h.endsWith('.' + s) || s.endsWith('.' + h)); }); };
+function suggest(t) {
+  const r = rt[t.id], box = r?.el.querySelector('.suggest'); if (!box) return;
+  const s = r.st, page = s.live || t.url, key = (kind) => kind + '|' + page;
+  let html = '';
+  if ((s.signin || s.loginForm) && r.hide !== key('login')) {
+    const m = loginsFor(t);
+    html = m.length
+      ? `<b>Sign-in page.</b> Fill as <select data-s="login" aria-label="Saved login">${m.map(l => `<option value="${esc(l.id)}">${esc(l.user || l.site)}</option>`).join('')}</select><button class="primary" data-s="fill-login">Fill login</button>`
+      : `<b>Sign-in page.</b> <span class="sub">No saved login for ${esc(siteOf(page))}. Type it once, then</span><button data-s="save-login">Save what I typed</button>`;
+    html += `<button class="ib" data-s="hide" data-k="${esc(key('login'))}" title="Dismiss">${ic('x')}</button>`;
+  } else if ((s.stage === 'filling' || s.stage === 'checkout') && r.hide !== key('pay')) {
+    html = W.length
+      ? `<b>Checkout form found.</b> Fill with <select data-s="wallet" aria-label="Checkout profile">${W.map(w => `<option value="${esc(w.id)}" ${w.id === t.wallet ? 'selected' : ''}>${esc(w.label)}</option>`).join('')}</select><button class="primary" data-s="fill-pay">Fill checkout</button><span class="sub">You type the CVV and place the order.</span>`
+      : `<b>Checkout form found.</b> <span class="sub">Add a checkout profile on the Profiles page to fill it in one click.</span>`;
+    html += `<button class="ib" data-s="hide" data-k="${esc(key('pay'))}" title="Dismiss">${ic('x')}</button>`;
+  }
+  if (box.dataset.html !== html) { box.dataset.html = html; box.innerHTML = html; }
+  box.hidden = !html;
+}
+document.addEventListener('click', async e => {
+  const b = e.target.closest('.suggest [data-s]'); if (!b || b.tagName === 'SELECT') return;
+  const t = S.tasks.find(x => rt[x.id]?.el.contains(b)); if (!t) return;
+  const r = rt[t.id], box = b.closest('.suggest');
+  if (b.dataset.s === 'hide') { r.hide = b.dataset.k; suggest(t); }
+  if (b.dataset.s === 'fill-pay') { t.wallet = box.querySelector('[data-s=wallet]').value; save(); draw(); autofill(t); }
+  if (b.dataset.s === 'fill-login') { const l = L.find(x => x.id === box.querySelector('[data-s=login]').value); if (l) fillLogin(t, l); }
+  if (b.dataset.s === 'save-login') {
+    let got = null; try { got = await r.wv.executeJavaScript(`(${readLogin.toString()})(${loginFields.toString()})`); } catch (err) {}
+    if (!got || !got.pass) { alert('Type your email or username and password on the page first, then press Save.'); return; }
+    L.push({ id: Date.now().toString(36), site: siteOf(r.st.live || t.url), user: got.user || '', pass: got.pass });
+    if (await saveW()) { log(t, 'saved login for ' + siteOf(r.st.live || t.url)); suggest(t); draw(); } else { L.pop(); alert("Couldn't save securely on this computer, so nothing was stored."); }
+  }
+});
+async function fillLogin(t, l) {
+  let n = 0; try { n = await rt[t.id].wv.executeJavaScript(`(${fillLoginPage.toString()})(${JSON.stringify({ user: l.user, pass: l.pass })}, ${loginFields.toString()})`); } catch (e) {}
+  log(t, n ? 'filled saved login for ' + l.site : 'no sign-in fields found to fill', !n);
+}
+function loginFields() {
+  const vis = el => { const b = el.getBoundingClientRect(); return b.width > 0 && b.height > 0 && !el.disabled; };
+  const pass = [...document.querySelectorAll('input[type=password]')].filter(vis)[0] || null;
+  const scope = pass?.form || document;
+  const cands = [...scope.querySelectorAll('input')].filter(i => vis(i) && /^(text|email|tel|)$/.test(i.type) && (!pass || (i.compareDocumentPosition(pass) & 4)));
+  const user = cands.find(i => /username|email/.test(i.autocomplete || '')) || cands.find(i => /user|login|email|account|phone/i.test((i.name || '') + ' ' + (i.id || '') + ' ' + (i.placeholder || ''))) || (pass ? cands[cands.length - 1] : null) || null;
+  return { user, pass };
+}
+function readLogin(LF) { const f = LF(); return { user: f.user ? f.user.value : '', pass: f.pass ? f.pass.value : '' }; }
+function fillLoginPage(d, LF) {
+  const f = LF(); let n = 0;
+  const setv = (el, v) => { if (!el || !v) return; el.focus(); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, v); el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); n++; };
+  setv(f.user, d.user); setv(f.pass, d.pass);
+  return n;
+}
+// Saved logins on the Profiles page
+let lEditing = null;
+function drawLogins() {
+  const B = $('lList'); if (!B) return;
+  B.innerHTML = !API.secureSave ? '<p class="empty">Saved logins need app version 2.2.</p>' : L.length ? `<table class="tbl"><thead><tr><th>Site</th><th>Email or username</th><th>Password</th><th></th></tr></thead><tbody>${L.map(l => `<tr><td><b>${esc(l.site)}</b></td><td>${esc(l.user)}</td><td class="sub">••••••••</td><td><span class="acts"><button data-l="edit" data-id="${esc(l.id)}">Edit</button><button class="x" data-l="del" data-id="${esc(l.id)}">Delete</button></span></td></tr>`).join('')}</tbody></table>` : '<p class="empty">No saved logins yet. Add one here, or press "Save what I typed" on a sign-in page inside a task.</p>';
+}
+$('lNew').onclick = () => { if (!API.secureSave) return; lEditing = null; $('lForm').hidden = false; $('lTitle').textContent = 'New login'; ['site', 'user', 'pass'].forEach(k => $('l-' + k).value = ''); $('l-site').focus(); };
+$('lCancel').onclick = () => { $('lForm').hidden = true; };
+$('lShow').onchange = () => { $('l-pass').type = $('lShow').checked ? 'text' : 'password'; };
+$('lForm').onsubmit = async e => {
+  e.preventDefault();
+  const v = { site: siteOf($('l-site').value.trim()), user: $('l-user').value.trim(), pass: $('l-pass').value };
+  if (!v.site || !v.pass) { $('lMsg').textContent = 'Add the site and the password.'; return; }
+  const old = lEditing && L.find(x => x.id === lEditing), prev = old && { ...old };
+  if (old) Object.assign(old, v); else L.push({ id: Date.now().toString(36), ...v });
+  if (!(await saveW())) { if (old) Object.assign(old, prev); else L.pop(); $('lMsg').textContent = "Couldn't save securely on this computer, so nothing was stored."; return; }
+  $('lForm').hidden = true; $('lShow').checked = false; $('l-pass').type = 'password'; draw(); S.tasks.forEach(suggest);
+};
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-l]'); if (!b) return;
+  const l = L.find(x => x.id === b.dataset.id); if (!l) return;
+  if (b.dataset.l === 'edit') { lEditing = l.id; $('lForm').hidden = false; $('lTitle').textContent = 'Edit login for ' + l.site; $('l-site').value = l.site; $('l-user').value = l.user; $('l-pass').value = l.pass; $('lMsg').textContent = ''; }
+  if (b.dataset.l === 'del' && confirm(`Delete the saved login for ${l.site}?`)) { L = L.filter(x => x !== l); await saveW(); draw(); S.tasks.forEach(suggest); }
+});
 
 // ---------- grid view ----------
 function place() {
@@ -488,7 +573,7 @@ setInterval(() => {
   if (tick % 10 === 0 && page === 'profiles') profInfo();
 }, 1000);
 
-try { W = JSON.parse((API.secureLoad && await API.secureLoad()) || '[]'); } catch (e) { W = []; }
+try { const d = JSON.parse((API.secureLoad && await API.secureLoad()) || '[]'); if (Array.isArray(d)) W = d; else { W = d.w || []; L = d.l || []; } } catch (e) { W = []; L = []; }
 S.tasks.forEach(build);
 draw();
 
