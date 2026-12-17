@@ -1,0 +1,11 @@
+// Bridge between the monitor UI and the app. The main process sets each
+// task webview's own preload, so the UI only needs a non-empty marker here.
+const { contextBridge, ipcRenderer } = require('electron');
+contextBridge.exposeInMainWorld('monitorApp', {
+  panePreload: 'set-by-main',
+  clearProfile: id => ipcRenderer.invoke('clear-profile', id),
+  profileInfo: id => ipcRenderer.invoke('profile-info', id),
+  load: () => ipcRenderer.invoke('store-load'),
+  save: text => ipcRenderer.invoke('store-save', text),
+  version: () => ipcRenderer.invoke('app-version')
+});

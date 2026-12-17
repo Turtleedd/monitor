@@ -1,0 +1,270 @@
+(async () => {
+const KEY = 'msm-app-v1', MAX = 16;
+const COLORS = ['#2bd4b4','#ff6b5b','#5aa9ff','#f4b740','#c084fc','#34d399','#f472b6','#60a5fa','#fb923c','#a3e635','#22d3ee','#e879f9','#facc15','#f87171','#4ade80','#94a3b8'];
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+const API = window.monitorApp || { panePreload: '', clearProfile: async () => true, profileInfo: async () => null };
+const I = {
+  back: '<path d="M15 18l-6-6 6-6"/>', fwd: '<path d="M9 18l6-6-6-6"/>',
+  re: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>',
+  out: '<path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
+  x: '<path d="M6 6l12 12M18 6L6 18"/>'
+};
+const ic = n => `<svg viewBox="0 0 24 24" aria-hidden="true">${I[n]}</svg>`;
+
+let S;
+try { S = JSON.parse((API.load && await API.load()) || localStorage.getItem(KEY)); } catch (e) {}
+if (!S || !Array.isArray(S.tasks)) S = { tasks: [], opts: {} };
+S.opts = Object.assign({ sound: false, notify: false, open: true, every: 0, zoom: 1 }, S.opts);
+const rt = {}; // runtime state per task id (not saved)
+const save = () => { const j = JSON.stringify({ tasks: S.tasks.map(({ id, name, url, every, zoom, c }) => ({ id, name, url, every, zoom, c })), opts: S.opts }); try { API.save ? API.save(j) : localStorage.setItem(KEY, j); } catch (e) {} };
+const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return ''; } };
+const norm = v => { v = v.trim(); if (!v) return ''; if (!/^https?:\/\//i.test(v)) v = /\s/.test(v) || !/\./.test(v) ? 'https://www.bing.com/search?q=' + encodeURIComponent(v) : 'https://' + v; return v; };
+const time = t => t ? new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' }) : '';
+function ago(t) { if (!t) return '—'; const s = Math.round((Date.now() - t) / 1000); return s < 60 ? 'just now' : s < 3600 ? Math.floor(s / 60) + ' min ago' : Math.floor(s / 3600) + ' h ago'; }
+const every = s => !+s ? 'Off' : s < 60 ? s + 's' : s / 60 + 'm';
+
+// ---------- activity log ----------
+const LOG = [];
+function log(t, text, bad) { LOG.unshift({ at: Date.now(), text: (t ? t.name + ': ' : '') + text, bad }); LOG.length = Math.min(LOG.length, 60); draw(); }
+
+// ---------- status ----------
+function label(t) {
+  const s = rt[t.id]?.st || {};
+  if (!t.url) return ['', 'Empty'];
+  if (s.captcha) return ['bad', 'Needs you: ' + s.captcha];
+  if (s.err) return ['bad', 'Error: ' + s.err];
+  if (s.signin) return ['warn', 'Sign-in page'];
+  if (s.state === 'loading') return ['load', 'Loading'];
+  if (s.state === 'loaded') return ['ok', 'Running'];
+  return ['', 'Starting'];
+}
+function setSt(t, o) {
+  const r = rt[t.id]; if (!r) return;
+  const s = r.st, wasCap = !!s.captcha, wasErr = s.err;
+  Object.assign(s, o);
+  r.el.classList.toggle('alert', !!s.captcha);
+  if (s.captcha && !wasCap) { log(t, s.captcha + ' needs solving', true); alarm(t); }
+  if (!s.captcha && wasCap) log(t, 'check cleared');
+  if (s.err && s.err !== wasErr) log(t, 'error, ' + s.err, true);
+  r.el.querySelector('.pst').textContent = label(t)[1] + (s.title ? ' · ' + s.title : '');
+  draw();
+}
+let actx;
+function alarm(t) {
+  if (S.opts.open) openTask(t.id);
+  if (S.opts.sound) { try { actx = actx || new AudioContext(); const o = actx.createOscillator(), g = actx.createGain(); o.frequency.value = 880; g.gain.value = .08; o.connect(g).connect(actx.destination); o.start(); o.stop(actx.currentTime + .25); } catch (e) {} }
+  if (S.opts.notify) { try { new Notification(t.name + ' needs you', { body: (rt[t.id].st.captcha || 'A robot check') + ' is waiting to be solved.' }); } catch (e) {} }
+}
+
+// ---------- task panels (one webview per task, each in its own profile) ----------
+const panes = $('panes');
+function build(t) {
+  const el = document.createElement('section');
+  el.className = 'pane'; el.id = 'pane-' + t.id;
+  el.innerHTML = `<div class="pbar">
+    <span class="dot" style="background:${COLORS[t.c]}"></span><span class="nm">${esc(t.name)}</span>
+    <button class="ib" data-a="back" title="Back">${ic('back')}</button><button class="ib" data-a="fwd" title="Forward">${ic('fwd')}</button><button class="ib" data-a="re" title="Reload">${ic('re')}</button>
+    <form><input class="url" id="url-${t.id}" spellcheck="false" placeholder="Type a web address or search" aria-label="Address"></form>
+    <select class="every" id="every-${t.id}" aria-label="Auto-refresh"><option value="0">Refresh off</option><option value="30">Every 30s</option><option value="60">Every 1m</option><option value="300">Every 5m</option><option value="900">Every 15m</option></select>
+    <select class="zoom" id="zoom-${t.id}" aria-label="Zoom"><option value="1">100%</option><option value="0.9">90%</option><option value="0.75">75%</option><option value="0.6">60%</option><option value="0.5">50%</option></select>
+    <button class="ib" data-a="out" title="Open in your normal browser">${ic('out')}</button>
+    <button class="min" data-a="min" title="Minimize, keeps running">Minimize</button>
+    <button class="ib" data-a="close" title="Delete task">${ic('x')}</button>
+  </div>
+  <div class="pstat"><span>Profile: ${esc(t.name)}</span><span class="pst"></span></div>
+  <div class="stage"></div>`;
+  const url = el.querySelector('.url'), ev = el.querySelector('.every'), zm = el.querySelector('.zoom');
+  url.value = t.url; ev.value = String(t.every || 0); zm.value = String(t.zoom || 1);
+  el.querySelector('form').onsubmit = e => { e.preventDefault(); const u = norm(url.value); if (u) { t.url = u; save(); load(t, true); } url.blur(); };
+  url.onfocus = () => url.select();
+  ev.onchange = () => { t.every = +ev.value; save(); arm(t); draw(); };
+  zm.onchange = () => { t.zoom = +zm.value; save(); try { rt[t.id].wv?.setZoomFactor(t.zoom); } catch (e) {} };
+  el.querySelector('.pbar').addEventListener('click', e => {
+    const a = e.target.closest('[data-a]')?.dataset.a; if (!a) return;
+    const w = rt[t.id].wv;
+    try {
+      if (a === 'back' && w?.canGoBack()) w.goBack();
+      if (a === 'fwd' && w?.canGoForward()) w.goForward();
+      if (a === 're') w ? w.reload() : load(t, true);
+    } catch (err) {}
+    if (a === 'out' && (rt[t.id].st.live || t.url)) window.open(rt[t.id].st.live || t.url);
+    if (a === 'min') openTask(null);
+    if (a === 'close') remove(t);
+  });
+  panes.appendChild(el);
+  rt[t.id] = { el, st: {}, wv: null };
+  load(t);
+  arm(t);
+}
+function load(t, force) {
+  const r = rt[t.id], st = r.el.querySelector('.stage');
+  r.el.querySelector('.url').value = t.url;
+  if (!t.url) { st.innerHTML = '<div class="blank">Type an address above to start this task.</div>'; r.wv = null; setSt(t, { state: '' }); return; }
+  if (!r.wv) {
+    st.innerHTML = '';
+    const w = document.createElement('webview');
+    w.setAttribute('partition', 'persist:task-' + t.id);
+    w.setAttribute('webpreferences', 'backgroundThrottling=no');
+    w.setAttribute('allowpopups', '');
+    const nav = u => {
+      if (!/^https?:/.test(u)) return;
+      t.url = u; save();
+      const inp = r.el.querySelector('.url'); if (document.activeElement !== inp) inp.value = u;
+      try { r.el.querySelector('[data-a=back]').disabled = !w.canGoBack(); r.el.querySelector('[data-a=fwd]').disabled = !w.canGoForward(); } catch (e) {}
+      setSt(t, { live: u });
+    };
+    w.addEventListener('did-start-loading', () => setSt(t, { state: 'loading', err: '' }));
+    w.addEventListener('did-stop-loading', () => { const first = r.st.state !== 'loaded'; setSt(t, { state: 'loaded', at: Date.now() }); if (first && !r.st.err) log(t, 'loaded ' + host(r.st.live || t.url)); });
+    w.addEventListener('did-fail-load', e => { if (e.isMainFrame && e.errorCode !== -3) setSt(t, { err: (e.errorDescription || "page didn't load").replace(/^ERR_/, '').replace(/_/g, ' ').toLowerCase() }); });
+    w.addEventListener('did-navigate', e => nav(e.url));
+    w.addEventListener('did-navigate-in-page', e => { if (e.isMainFrame) nav(e.url); });
+    w.addEventListener('page-title-updated', e => setSt(t, { title: String(e.title || '').slice(0, 200) }));
+    w.addEventListener('dom-ready', () => { try { w.setZoomFactor(+t.zoom || 1); } catch (e) {} });
+    w.addEventListener('ipc-message', e => {
+      if (e.channel !== 'status') return;
+      const d = e.args[0] || {}, o = { signin: !!d.signin };
+      if (d.captcha) { r.capSeen = Date.now(); o.captcha = String(d.captcha).slice(0, 40); }
+      if (o.signin && !r.st.signin) log(t, 'is showing a sign-in page');
+      setSt(t, o);
+    });
+    w.src = t.url; st.appendChild(w); r.wv = w;
+    setSt(t, { state: 'loading', title: '', captcha: '', signin: false, err: '' });
+    return;
+  }
+  if (force) { setSt(t, { state: 'loading', captcha: '', err: '' }); try { r.wv.loadURL(t.url); } catch (e) { r.wv.src = t.url; } }
+}
+const timers = {};
+function arm(t) { clearInterval(timers[t.id]); if (+t.every) timers[t.id] = setInterval(() => { const w = rt[t.id]?.wv; if (w) try { w.reload(); } catch (e) {} }, t.every * 1000); }
+function openTask(id) {
+  S.openId = id;
+  for (const t of S.tasks) rt[t.id].el.classList.toggle('open', t.id === id);
+  draw();
+}
+
+// ---------- add / remove ----------
+function add(name, url, ev) {
+  if (S.tasks.length >= MAX) return;
+  const used = S.tasks.map(t => t.c);
+  const t = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: name || 'Task ' + (S.tasks.length + 1), url: norm(url || ''), every: +(ev ?? S.opts.every) || 0, zoom: +S.opts.zoom || 1, c: Math.max(0, COLORS.findIndex((_, k) => !used.includes(k))) };
+  S.tasks.push(t); save(); build(t); log(t, 'task added');
+  return t;
+}
+let undo;
+function remove(t) {
+  const i = S.tasks.indexOf(t); if (i < 0) return;
+  clearInterval(timers[t.id]); rt[t.id].el.remove(); delete rt[t.id];
+  S.tasks.splice(i, 1); if (S.openId === t.id) S.openId = null;
+  save(); log(t, 'task deleted'); draw();
+  clearTimeout(undo?.timer);
+  undo = { t, i, timer: setTimeout(() => { API.clearProfile(t.id); undo = null; $('toast').classList.remove('on'); }, 8000) };
+  $('toastText').textContent = `Deleted ${t.name}`; $('toast').classList.add('on');
+}
+$('toastBtn').onclick = () => {
+  if (!undo) return; clearTimeout(undo.timer);
+  const { t, i } = undo; undo = null; $('toast').classList.remove('on');
+  S.tasks.splice(Math.min(i, S.tasks.length), 0, t); save(); build(t); log(t, 'task restored');
+};
+
+// ---------- drawing ----------
+let pending = false;
+function draw() { if (!pending) { pending = true; requestAnimationFrame(() => { pending = false; paint(); }); } }
+function paint() {
+  const T = S.tasks, st = t => rt[t.id]?.st || {};
+  const need = T.filter(t => st(t).captcha), errs = T.filter(t => st(t).err), run = T.filter(t => st(t).state === 'loaded' && !st(t).err);
+  $('sRun').textContent = run.length; $('sNeed').textContent = need.length; $('sErr').textContent = errs.length; $('sProf').textContent = T.length;
+  $('capBadge').textContent = need.length || '';
+  document.title = need.length ? `(${need.length}) Needs you - Multi-site Monitor` : 'Multi-site Monitor';
+  const row = (t, full) => {
+    const [k, l] = label(t), s = st(t);
+    return `<tr class="row ${s.captcha || s.err ? 'alert' : ''}" data-id="${esc(t.id)}" tabindex="0" title="Click to open">
+      <td><span class="dot" style="background:${COLORS[t.c]}"></span></td>
+      <td><b>${esc(t.name)}</b>${s.title ? `<div class="sub">${esc(s.title)}</div>` : ''}</td>
+      <td>${esc(host(s.live || t.url) || '—')}</td>
+      ${full ? `<td class="sub">${esc(t.name)}</td>` : ''}
+      <td><span class="pill ${k}">${esc(l)}</span></td>
+      ${full ? `<td class="sub">${ago(s.at)}</td><td class="sub">${every(t.every)}</td>` : ''}
+      <td><span class="acts">${s.captcha ? '<button data-r="open">Solve</button>' : `<button data-r="open">${S.openId === t.id ? 'Minimize' : 'Open'}</button>`}${full ? `<button data-r="re">Reload</button><button class="x" data-r="del" title="Delete task">Delete</button>` : ''}</span></td>
+    </tr>`;
+  };
+  const none = `<tr><td colspan="8" class="empty">No tasks yet. Add one with + New task.</td></tr>`;
+  $('dashTasks').innerHTML = T.length ? T.map(t => row(t, false)).join('') : none;
+  $('taskRows').innerHTML = T.length ? T.map(t => row(t, true)).join('') : none;
+  $('log').innerHTML = LOG.length ? LOG.map(l => `<li><time>${time(l.at)}</time><span class="${l.bad ? 'bad' : ''}">${esc(l.text)}</span></li>`).join('') : '<li class="empty">Activity shows up here as tasks load.</li>';
+  $('capList').innerHTML = need.length ? need.map(t => `<div class="capitem"><span class="dot" style="background:${COLORS[t.c]}"></span><b>${esc(t.name)}</b><span>${esc(st(t).captcha)} on ${esc(host(st(t).live || t.url))}</span><button class="primary" data-id="${esc(t.id)}">Solve</button></div>`).join('') : '<p class="empty">Nothing needs you right now. When a task shows a CAPTCHA or an "are you a robot" check, it appears here.</p>';
+  $('profRows').innerHTML = T.length ? T.map(t => `<tr data-id="${esc(t.id)}"><td><span class="dot" style="background:${COLORS[t.c]}"></span></td><td><b>${esc(t.name)}</b><div class="sub">Own cookies, logins and storage</div></td><td>${esc(host(st(t).live || t.url) || '—')}</td><td class="sub">${st(t).signin ? 'Showing a sign-in page' : rt[t.id]?.cookies == null ? '…' : rt[t.id].cookies ? rt[t.id].cookies + ' cookies saved' : 'No cookies yet'}</td><td><span class="acts"><button data-r="open">Open</button><button class="x" data-r="wipe">Clear profile</button></span></td></tr>`).join('') : none;
+  $('newTask').disabled = T.length >= MAX;
+}
+async function profInfo() {
+  for (const t of S.tasks) {
+    const n = await API.profileInfo(t.id).catch(() => null);
+    if (n && rt[t.id]) rt[t.id].cookies = n.cookies;
+  }
+  draw();
+}
+
+// ---------- events ----------
+let page = 'dashboard';
+function go(p) {
+  page = p; openTask(null);
+  document.querySelectorAll('#nav [data-page]').forEach(b => b.classList.toggle('on', b.dataset.page === p));
+  document.querySelectorAll('.page').forEach(s => s.classList.toggle('on', s.id === 'page-' + p));
+  $('pageTitle').textContent = p[0].toUpperCase() + p.slice(1);
+  draw();
+  if (p === 'profiles') setTimeout(profInfo, 50);
+}
+document.querySelectorAll('#nav [data-page]').forEach(b => b.onclick = () => go(b.dataset.page));
+document.addEventListener('click', e => {
+  const g = e.target.closest('[data-go]'); if (g) return go(g.dataset.go);
+  const cap = e.target.closest('#capList [data-id]'); if (cap) return openTask(cap.dataset.id);
+  const tr = e.target.closest('tr[data-id]'); if (!tr) return;
+  const t = S.tasks.find(x => x.id === tr.dataset.id); if (!t) return;
+  const a = e.target.closest('[data-r]')?.dataset.r || 'open';
+  if (a === 'open') openTask(S.openId === t.id ? null : t.id);
+  if (a === 're') rt[t.id].wv ? rt[t.id].wv.reload() : load(t, true);
+  if (a === 'del') remove(t);
+  if (a === 'wipe' && confirm(`Clear ${t.name}'s profile? It will be signed out of every site and its cookies deleted.`)) API.clearProfile(t.id).then(() => { log(t, 'profile cleared'); load(t, true); draw(); });
+});
+document.addEventListener('keydown', e => {
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('tr[data-id]')) { e.preventDefault(); e.target.click(); }
+  if (e.key === 'Escape' && S.openId) openTask(null);
+});
+$('newTask').onclick = () => { go('tasks'); $('addName').focus(); };
+$('addForm').onsubmit = e => {
+  e.preventDefault();
+  const t = add($('addName').value.trim(), $('addUrl').value, $('addEvery').value);
+  if (t) { $('addName').value = ''; $('addUrl').value = ''; }
+};
+$('addEvery').value = String(S.opts.every);
+$('allForm').onsubmit = e => { e.preventDefault(); const u = norm($('allUrl').value); if (!u) return; S.tasks.forEach(t => { t.url = u; load(t, true); }); save(); $('allUrl').value = ''; };
+$('reloadAll').onclick = () => S.tasks.forEach(t => rt[t.id].wv ? rt[t.id].wv.reload() : load(t, true));
+for (const [id, k] of [['optSound', 'sound'], ['optNotify', 'notify'], ['optOpen', 'open']]) {
+  $(id).checked = !!S.opts[k];
+  $(id).onchange = async () => { S.opts[k] = $(id).checked; save(); if (k === 'notify' && S.opts.notify && Notification.permission === 'default') await Notification.requestPermission(); if (k === 'sound' && S.opts.sound) { try { actx = actx || new AudioContext(); await actx.resume(); } catch (e) {} } };
+}
+for (const [id, k] of [['optEvery', 'every'], ['optZoom', 'zoom']]) { $(id).value = String(S.opts[k]); $(id).onchange = () => { S.opts[k] = +$(id).value; save(); }; }
+let tick = 0;
+setInterval(() => {
+  for (const t of S.tasks) { const r = rt[t.id]; if (r?.st.captcha && Date.now() - (r.capSeen || 0) > 8000) setSt(t, { captcha: '' }); }
+  $('clock').textContent = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+  if (++tick % 5 === 0) draw();
+  if (tick % 10 === 0 && page === 'profiles') profInfo();
+}, 1000);
+
+S.tasks.forEach(build);
+draw();
+
+// ---------- updates ----------
+// The screen itself updates on its own (it loads from the live site). Only the
+// app shell occasionally needs a new download; say so when that happens.
+try {
+  const have = API.version ? await API.version() : '';
+  $('ver').textContent = have ? 'Version ' + have : 'Desktop app';
+  if (location.protocol === 'https:') {
+    const v = await (await fetch('version.json?t=' + Date.now(), { cache: 'no-store' })).json();
+    const newer = (a, b) => { const x = a.split('.').map(Number), y = b.split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
+    if (have && v.shell && newer(v.shell, have)) { const st = document.querySelector('.status b'); st.textContent = 'App update available'; st.style.color = 'var(--amber)'; $('ver').textContent = `Version ${have} → ${v.shell}`; }
+    else document.querySelector('.status b').textContent = 'Up to date';
+  } else document.querySelector('.status b').textContent = 'Offline copy';
+} catch (e) {}
+})();

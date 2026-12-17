@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Multi-site Monitor</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="ui.css">
+</head>
+<body>
+<nav id="nav">
+ <div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="5" width="11" height="9" rx="2.5"/><rect x="18" y="5" width="11" height="9" rx="2.5" class="b"/><rect x="3" y="18" width="11" height="9" rx="2.5" class="b"/><rect x="18" y="18" width="11" height="9" rx="2.5" class="c"/></svg><span>Monitor</span></div>
+ <div class="status"><b>All systems running</b><span id="ver">Desktop app</span><span class="live">Profiles isolated</span></div>
+ <button data-page="dashboard" class="on"><svg viewBox="0 0 24 24"><path d="M4 13h7V4H4zM13 20h7v-9h-7zM4 20h7v-5H4zM13 4v5h7V4z"/></svg>Dashboard</button>
+ <button data-page="tasks"><svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>Tasks</button>
+ <button data-page="profiles"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>Profiles</button>
+ <button data-page="captcha"><svg viewBox="0 0 24 24"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"/><path d="M9 12l2 2 4-4"/></svg>Captcha<span id="capBadge" class="badge"></span></button>
+ <button data-page="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 0 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 0 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 0 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 0 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>Settings</button>
+</nav>
+<div id="content">
+ <header id="top"><h1 id="pageTitle">Dashboard</h1><span id="clock"></span><button id="newTask" class="primary">+ New task</button></header>
+
+ <section id="page-dashboard" class="page on">
+  <div class="stats">
+   <div class="stat run"><span>Running</span><b id="sRun">0</b></div>
+   <div class="stat need"><span>Needs you</span><b id="sNeed">0</b></div>
+   <div class="stat err"><span>Errors</span><b id="sErr">0</b></div>
+   <div class="stat prof"><span>Separate profiles</span><b id="sProf">0</b></div>
+  </div>
+  <div class="cols">
+   <div class="box"><div class="boxh"><h2>Tasks</h2><button data-go="tasks">View all</button></div><table class="tbl"><tbody id="dashTasks"></tbody></table></div>
+   <div class="box"><div class="boxh"><h2>Activity</h2></div><ol id="log"></ol></div>
+  </div>
+ </section>
+
+ <section id="page-tasks" class="page">
+  <form id="addForm" class="addrow">
+   <input id="addName" placeholder="Task name" aria-label="Task name" autocomplete="off">
+   <input id="addUrl" placeholder="Web address, like amazon.com" aria-label="Web address" autocomplete="off" spellcheck="false">
+   <select id="addEvery" aria-label="Auto-refresh"><option value="0">No refresh</option><option value="30">Every 30s</option><option value="60">Every 1m</option><option value="300">Every 5m</option><option value="900">Every 15m</option></select>
+   <button class="primary">Add task</button>
+  </form>
+  <div class="box"><table class="tbl full"><thead><tr><th></th><th>Task</th><th>Site</th><th>Profile</th><th>Status</th><th>Last loaded</th><th>Refresh</th><th></th></tr></thead><tbody id="taskRows"></tbody></table></div>
+  <form id="allForm" class="addrow"><input id="allUrl" placeholder="Open one address in every task" aria-label="Open one address in every task" spellcheck="false"><button>Open in all</button><button type="button" id="reloadAll">Reload all</button></form>
+ </section>
+
+ <section id="page-profiles" class="page">
+  <p class="lead">Every task has its own browser profile, like a separate Chrome user. Logins, cookies, saved data and cache never mix between tasks. Clearing a profile signs that task out of everything.</p>
+  <div class="box"><table class="tbl full"><thead><tr><th></th><th>Profile</th><th>Used by</th><th>Saved data</th><th></th></tr></thead><tbody id="profRows"></tbody></table></div>
+ </section>
+
+ <section id="page-captcha" class="page">
+  <div class="box"><div class="boxh"><h2>Waiting for you</h2></div><div id="capList"></div></div>
+  <div class="box"><div class="boxh"><h2>Alerts</h2></div>
+   <label class="toggle"><input type="checkbox" id="optSound"> Play a sound when a task needs you</label>
+   <label class="toggle"><input type="checkbox" id="optNotify"> Show a desktop notification</label>
+   <label class="toggle"><input type="checkbox" id="optOpen" checked> Open the task automatically</label>
+  </div>
+ </section>
+
+ <section id="page-settings" class="page">
+  <div class="box"><div class="boxh"><h2>Defaults</h2></div>
+   <label class="field">Auto-refresh for new tasks <select id="optEvery"><option value="0">No refresh</option><option value="30">Every 30s</option><option value="60">Every 1m</option><option value="300">Every 5m</option><option value="900">Every 15m</option></select></label>
+   <label class="field">Zoom for new tasks <select id="optZoom"><option value="1">100%</option><option value="0.9">90%</option><option value="0.75">75%</option><option value="0.6">60%</option></select></label>
+  </div>
+  <div class="box"><div class="boxh"><h2>About</h2></div><p class="lead">Tasks keep running in the background while minimized. Links and pop-ups stay inside their task. Up to 16 tasks.</p></div>
+ </section>
+</div>
+
+<div id="panes"></div>
+<div id="toast" role="status"><span id="toastText"></span><button id="toastBtn">Undo</button></div>
+<script src="ui.js"></script>
+</body>
+</html>

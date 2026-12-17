@@ -18,3 +18,9 @@ With the unblocker, the sidebar also shows each page's title and alerts you when
 You can also click the extension's toolbar icon to open a copy of the monitor that lives inside the extension.
 
 Chrome on iPhone and iPad doesn't support extensions, so blocked sites only load on a computer.
+
+## Desktop app (separate profile per task)
+
+The desktop app in `app/` runs every task in its own browser profile, like a separate Chrome user: logins, cookies and storage never mix between tasks. Its task-board screen loads from this site, so changes show up the next time you open the app, with no reinstall. If an update ever needs a new download, the app's side menu says "App update available".
+
+Run from source: `cd app && npm install && npm start`.

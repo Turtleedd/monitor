@@ -1,0 +1,15 @@
+{
+  "name": "multi-site-monitor",
+  "productName": "Multi-site Monitor",
+  "version": "2.0.0",
+  "description": "Task-board monitor where every task runs in its own separate browser profile.",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "@electron/packager": "20.3.1",
+    "electron": "45.8.1"
+  }
+}
