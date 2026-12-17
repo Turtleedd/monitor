@@ -8,7 +8,7 @@ const ic=n=>`<svg viewBox="0 0 24 24" aria-hidden="true">${I[n]}</svg>`;
 const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const $=id=>document.getElementById(id);
 const HELPER=location.protocol==='chrome-extension:'||document.documentElement.dataset.msmHelper==='1';
-{const h=$('helper');h.textContent=HELPER?'Unblocker on':'Unblocker off';h.className=HELPER?'on':'';h.title=HELPER?'The Chrome helper is active, so sites that normally block embedding can load here.':'Sites like Google or Minecraft block embedding. Install the Chrome helper to load them here.';if(!HELPER&&location.hostname.endsWith('github.io'))h.href='https://github.com/Turtleedd/monitor#install-the-unblocker'}
+{const h=$('helper');h.textContent='';h.setAttribute('aria-label',HELPER?'Unblocker on':'Unblocker off');h.className=HELPER?'on':'';h.title=HELPER?'The Chrome helper is active, so sites that normally block embedding can load here.':'Sites like Google or Minecraft block embedding. Install the Chrome helper to load them here.';if(!HELPER&&location.hostname.endsWith('github.io'))h.href='https://github.com/Turtleedd/monitor#install-the-unblocker'}
 let S;
 try{S=JSON.parse(localStorage.getItem(KEY))}catch(e){}
 const fresh=n=>({id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),name:'Pane '+n,url:'',every:0,zoom:1});
@@ -104,7 +104,7 @@ function drawTabs(){
  tabs.innerHTML=S.p.map(p=>`<button role="tab" id="tab-${p.id}"><span class="dot" style="background:${COLORS[p.c]}"></span>${esc(p.name)}</button>`).join('')+`<button id="tabAdd" title="Add a pane">+ Add</button>`;
  tabs.querySelectorAll('[role=tab]').forEach((b,i)=>b.onclick=()=>tab(i));
  $('tabAdd').onclick=add;
- const full=S.p.length>=MAX;$('add').disabled=$('tabAdd').disabled=full;
+ const full=S.p.length>=MAX;$('add').disabled=$('tabAdd').disabled=$('sideAdd').disabled=full;
  $('add').title=full?`You can have up to ${MAX} panes`:'Add a pane';
  $('count').textContent=S.p.length+(S.p.length===1?' pane':' panes');
  tab(S.active);drawSide();
@@ -149,6 +149,7 @@ function setSt(p,o){
  drawSide();
 }
 function alarm(p){
+ side(true);
  const n=S.p.filter(q=>q.st.captcha).length;document.title=n?`(${n}) Needs you - Multi-site monitor`:'Multi-site monitor';
  if(!alertsOn)return;
  try{actx=actx||new AudioContext();const o=actx.createOscillator(),g=actx.createGain();o.frequency.value=880;g.gain.value=.08;o.connect(g).connect(actx.destination);o.start();o.stop(actx.currentTime+.25)}catch(e){}
@@ -170,7 +171,7 @@ function drawSide(){
  document.title=need?`(${need}) Needs you - Multi-site monitor`:'Multi-site monitor';
  L.innerHTML=S.p.map(p=>{const [k,t]=label(p),s=p.st,u=s.live||p.url;let h='';try{h=u?new URL(u).hostname.replace(/^www\./,''):''}catch(e){}
   return `<li class="item ${s.captcha?'alert':''}" data-id="${esc(p.id)}">
-   <div class="it"><span class="dot" style="background:${COLORS[p.c]}"></span><b>${esc(p.name)}</b><span class="st ${k}">${esc(t)}</span></div>
+   <div class="it"><span class="dot" style="background:${COLORS[p.c]}"></span><b>${esc(p.name)}</b><span class="st ${k}">${esc(t)}</span><button data-s="close" title="Close this pane" aria-label="Close ${esc(p.name)}">×</button></div>
    ${s.title?`<div class="ttl">${esc(s.title)}</div>`:''}
    <div class="meta">${esc(h)}${s.at?' · loaded '+ago(s.at):''}${p.every?' · refresh every '+(p.every<60?p.every+'s':p.every/60+'m'):''}</div>
    <div class="acts"><button data-s="${p.min?'show':'min'}">${p.min?'Show':'Minimize'}</button><button data-s="focus">${s.captcha?'Solve it':'Enlarge'}</button><button data-s="re">Reload</button></div>
@@ -182,6 +183,7 @@ $('list').addEventListener('click',e=>{
  if(a==='min')minimize(p,true);
  if(a==='show')minimize(p,false);
  if(a==='re')render(p,true);
+ if(a==='close')close(p);
  if(a==='focus'){if(p.min)minimize(p,false);if(innerWidth<=800){tab(idx(p));side(false)}else enlarge(p)}
 });
 function side(on){S.side=on;document.body.classList.toggle('noside',!on);$('sideBtn').setAttribute('aria-pressed',on);save();fit()}
@@ -213,6 +215,7 @@ addEventListener('message',e=>{
  setSt(p,o);
 });
 setInterval(()=>{S.p.forEach(p=>{if(p.st.captcha&&Date.now()-(p.capSeen||0)>8000)setSt(p,{captcha:''})});drawSide()},4000);
+$('sideAdd').onclick=add;
 $('allMin').querySelector('button').onclick=()=>S.p.forEach(p=>minimize(p,false));
 const ro=new ResizeObserver(()=>fit());ro.observe(main);
 drawTabs();layout(S.layout||'grid');side(S.side!==undefined?S.side:innerWidth>800);
