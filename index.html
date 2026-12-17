@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Multi-site monitor</title>
+<meta name="claude:search" content="A dashboard that shows up to sixteen websites side by side, each in its own browser-like pane with an address bar, back, forward, reload, auto-refresh, pop-out and close controls. Panes can be added and closed, and the grid resizes to fit how many are open; layouts switch between grid, columns and focus, and phones get one pane at a time with tabs. It works like a multi-browser or split-screen web monitor.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#eef2ff,#0a0d18);--card:light-dark(#fff,#121729);--ink:light-dark(#0b0f1a,#e8ecf8);--mute:light-dark(#4b5470,#9aa3bf);--line:light-dark(#cdd5ef,#252c45);--blue:#1240e0;--warn:light-dark(#8a4b00,#ffc46b);--warnbg:light-dark(#fff3df,#2b2010)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.45 Inter,system-ui,sans-serif;display:flex;flex-direction:column;overflow:hidden}
+header{background:var(--blue);color:#fff;display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px max(16px,env(safe-area-inset-left))}
+h1{font:600 20px/1.05 "Space Grotesk",Inter,sans-serif;margin:0 auto 0 0}
+#allForm{flex:0 1 330px;gap:6px}#allForm .url{background:#fff;color:#0b0f1a;border-color:#fff;height:36px;font-size:16px}
+#helper{font-size:13px;color:#fff;background:#0d2fb0;border:1px solid #5a7af0;border-radius:999px;padding:4px 10px;text-decoration:none}#helper.on{background:#0f9d8a;border-color:#0f9d8a}
+#count{font-size:14px;opacity:.85}
+button,select,input{font:inherit;color:inherit}
+button,select{min-height:36px;border-radius:8px;border:1px solid var(--line);background:var(--card);padding:0 10px;cursor:pointer}
+button:disabled{opacity:.45;cursor:default}
+header button{background:#0d2fb0;border-color:#5a7af0;color:#fff}
+header button[aria-pressed=true],#add{background:#fff;color:var(--blue);font-weight:600}
+button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:2px solid #ff8a00;outline-offset:2px}
+.seg{display:flex;gap:4px}
+#tabs{display:none;gap:6px;overflow-x:auto;padding:8px 16px;background:var(--card);border-bottom:1px solid var(--line)}
+#tabs button{flex:none;min-height:40px;display:flex;align-items:center;gap:6px}
+#tabs button[aria-selected=true]{background:var(--blue);color:#fff;border-color:var(--blue)}
+#tabs button[aria-selected=true] .dot{outline:2px solid #fff}
+main{flex:1;display:grid;gap:8px;padding:8px;min-height:0}
+main.cols{grid-auto-flow:column;grid-auto-columns:minmax(340px,1fr);grid-template-rows:minmax(0,1fr);overflow-x:auto}
+main.focus .pane:first-child{grid-column:span 2;grid-row:span 2}
+main.max .pane{display:none}main.max .pane.big{display:flex;grid-column:1/-1!important;grid-row:1/-1}
+.pane{container-type:inline-size;display:flex;flex-direction:column;background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.bar{display:flex;gap:4px;align-items:center;padding:5px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.bar button,.bar a{min-height:32px;min-width:32px;padding:0 6px;border-radius:6px;font-size:14px;border:1px solid transparent;background:none;display:inline-grid;place-items:center;color:var(--ink);text-decoration:none}
+.bar button:hover,.bar a:hover{background:var(--bg);border-color:var(--line)}
+.bar button[data-a=close]:hover{background:#e8452c;color:#fff;border-color:#e8452c}
+.bar svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.br{display:none}
+.dot{width:9px;height:9px;border-radius:50%;flex:none;margin:0 4px;display:inline-block}
+.name{font:600 13px "Space Grotesk",sans-serif;border:0;background:none;width:7.5em;padding:2px 4px;border-radius:4px}
+.name:hover,.name:focus{background:var(--bg)}
+form{flex:1 1 140px;display:flex}
+.url{flex:1;height:32px;border:1px solid var(--line);border-radius:16px;padding:0 12px;background:var(--bg);font-size:14px}
+.bar select{min-height:32px;font-size:13px;padding:0 4px}
+.stage{flex:1;position:relative;background:#fff;overflow:hidden}
+iframe{position:absolute;inset:0;width:100%;height:100%;border:0;transform-origin:0 0}
+.empty,.note{position:absolute;inset:0;display:grid;place-content:center;gap:10px;padding:16px;text-align:center;background:var(--card);color:var(--mute)}
+.empty b{font:600 17px "Space Grotesk",sans-serif;color:var(--ink)}
+.picks{display:flex;flex-wrap:wrap;gap:6px;justify-content:center}
+.picks button{min-height:34px;font-size:13px}
+.note{background:var(--warnbg);color:var(--warn)}
+.note b{font:600 16px "Space Grotesk",sans-serif}
+.note a{justify-self:center;background:var(--blue);color:#fff;padding:10px 16px;border-radius:8px;text-decoration:none;font-weight:600}
+.note button{justify-self:center;background:none;border:0;text-decoration:underline;color:inherit;font-size:13px}
+.hint{font-size:12px;color:var(--mute);padding:3px 8px;border-top:1px solid var(--line);display:flex;gap:8px;justify-content:space-between}
+.hint a{color:inherit}
+@container (max-width:600px){.bar .name{flex:1 1 50px;width:auto}form{order:9;flex:1 1 0}.bar select{order:10;width:68px}.br{display:block;order:8;flex-basis:100%;height:0}}
+@container (max-width:380px){.bar [data-a=max]{display:none}}
+#undo{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#0b0f1a;color:#fff;border-radius:10px;padding:8px 8px 8px 16px;display:none;align-items:center;gap:12px;box-shadow:0 6px 24px #0005;z-index:9}
+#undo.on{display:flex}
+#undo button{background:#fff;color:#0b0f1a;border:0;font-weight:600}
+@media(max-width:800px){
+ #tabs{display:flex}.seg,#count,#helper{display:none}#allForm{flex-basis:100%;order:9}
+ main,main.cols,main.focus{display:block;padding:0;overflow:visible}
+ .pane{display:none;height:100%;border-radius:0;border:0}.pane.on{display:flex}
+ .bar [data-a=max]{display:none}
+ h1{font-size:18px}
+}
+</style>
+</head>
+<body>
+<header>
+ <h1>Multi-site monitor</h1>
+ <a id="helper" target="_blank" rel="noopener"></a>
+ <span id="count"></span>
+ <div class="seg" role="group" aria-label="Layout">
+  <button id="l-grid" data-l="grid">Grid</button>
+  <button id="l-cols" data-l="cols">Columns</button>
+  <button id="l-focus" data-l="focus">Focus</button>
+ </div>
+ <form id="allForm" title="Load one site in every pane"><input id="allUrl" class="url" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="Open a site in every pane" aria-label="Open a site in every pane"><button>Open in all</button></form>
+ <button id="reloadAll" title="Reload every pane">Reload all</button>
+ <button id="add" title="Add a pane">+ Add pane</button>
+</header>
+<nav id="tabs" role="tablist" aria-label="Panes"></nav>
+<main id="main" class="grid"></main>
+<div id="undo" role="status"><span id="undoText"></span><button id="undoBtn">Undo</button></div>
+<script src="app.js"></script>
+</body>
+</html>
