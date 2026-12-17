@@ -149,7 +149,7 @@ function load(t, force) {
   if (force) { setSt(t, { state: 'loading', captcha: '', err: '' }); try { r.wv.loadURL(t.url); } catch (e) { r.wv.src = t.url; } }
 }
 const timers = {};
-function arm(t) { clearInterval(timers[t.id]); if (+t.every) timers[t.id] = setInterval(() => { const w = rt[t.id]?.wv, s = rt[t.id]?.st || {}; if (t.mode === 'assist' && (s.stage === 'queue' || s.need || s.captcha)) return; if (w) try { w.reload(); } catch (e) {} }, t.every * 1000); }
+function arm(t) { clearInterval(timers[t.id]); if (+t.every) timers[t.id] = setInterval(() => { const w = rt[t.id]?.wv, s = rt[t.id]?.st || {}; if (s.stage === 'queue' || (t.mode === 'assist' && (s.need || s.captcha || /^(searching|crawling|opening)$/.test(rt[t.id]?.kw || '')))) return; if (w) try { w.reload(); } catch (e) {} }, t.every * 1000); }
 // How big the page is drawn. Full view uses the task's own zoom (100% by default).
 // The small preview and grid tiles default to "Fit": the page keeps its normal desktop layout and is shrunk to fit the box.
 const scaleFor = (t, el) => {
@@ -515,7 +515,7 @@ function pageHelpers(o) {
   return done;
 }
 async function helpers(t) {
-  const a = t.as || {}, r = rt[t.id]; if (!r?.wv || (!a.cookies && !a.region)) return;
+  const a = t.as || {}, r = rt[t.id]; if (!r?.wv || (!a.cookies && !a.region) || inQueue(t)) return;
   for (const wait of [800, 2500]) {
     await new Promise(res => setTimeout(res, wait));
     let done = []; try { done = await r.wv.executeJavaScript(`(${pageHelpers.toString()})(${JSON.stringify({ cookies: !!a.cookies, region: a.region || '' })})`); } catch (e) {}
@@ -559,7 +559,7 @@ $('asForm').onsubmit = e => {
   t.as = { keywords: $('asKw').value.trim(), start: $('asStart').value, watch: $('asWatch').value, text: $('asText').value.trim(), cookies: $('asCookies').checked, region: $('asRegion').value.trim(), fillPay: $('asPay').checked, fillLogin: $('asLogin').checked };
   if (t.as.region) S.opts.region = t.as.region;
   t.every = +$('asEvery').value; t.wallet = $('asWallet').value || undefined;
-  rt[t.id].base = null; rt[t.id].st.need = ''; rt[t.id].kw = null; rt[t.id].kwMiss = null;
+  rt[t.id].base = null; rt[t.id].st.need = ''; rt[t.id].kw = null; rt[t.id].kwMiss = null; rt[t.id].crawl = null; clearTimeout(rt[t.id].kwT);
   save(); arm(t);
   const ev = rt[t.id].el.querySelector('.every'); if (ev) ev.value = String(t.every);
   if (rt[t.id].wv) { if (waitStart(t)) { rt[t.id].wv = null; } } else { clearTimeout(startTimers[t.id]); if (!waitStart(t)) load(t); }
@@ -581,21 +581,40 @@ function siteSearch(q) {
   return true;
 }
 function pickProduct(q) {
-  const words = q.toLowerCase().split(/[\s,]+/).filter(Boolean), pos = words.filter(w => !w.startsWith('-')).map(w => w.replace(/^\+/, '')), neg = words.filter(w => w.startsWith('-') && w.length > 1).map(w => w.slice(1));
+  // Not case sensitive, ignores punctuation and spacing: "Dunk Low-PANDA" matches "dunk low panda" and "dunklowpanda".
+  const norm = x => String(x || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+  const words = String(q).toLowerCase().split(/[\s,]+/).filter(Boolean);
+  const pos = words.filter(w => !w.startsWith('-')).map(w => norm(w.replace(/^\+/, ''))).filter(Boolean), neg = words.filter(w => w.startsWith('-') && w.length > 1).map(w => norm(w.slice(1))).filter(Boolean);
+  if (!pos.length) return null;
+  const has = (txt, w) => { const t = ' ' + txt + ' '; return t.includes(' ' + w + ' ') || t.includes(w) || t.replace(/ /g, '').includes(w.replace(/ /g, '')); };
   const vis = el => { const b = el.getBoundingClientRect(); return b.width > 0 && b.height > 0; };
   let best = null;
   for (const a of document.querySelectorAll('a[href]')) {
-    if (!vis(a) || /^(javascript:|#|mailto:)/.test(a.getAttribute('href')) || a.href === location.href) continue;
-    if (a.closest('header,nav,footer,[role=navigation]')) continue;
+    if (/^(javascript:|#|mailto:|tel:)/.test(a.getAttribute('href')) || a.href.split('#')[0] === location.href.split('#')[0]) continue;
+    const inNav = !!a.closest('header,nav,footer,[role=navigation]');
     const card = a.closest('li,article,[class*=product i],[class*=item i],[class*=card i],[class*=tile i]') || a;
-    const txt = (a.innerText + ' ' + (a.title || '') + ' ' + (a.getAttribute('aria-label') || '') + ' ' + [...a.querySelectorAll('img')].map(i => i.alt).join(' ') + ' ' + (card !== a ? card.innerText.slice(0, 300) : '')).toLowerCase();
-    if (neg.some(w => txt.includes(w))) continue;
-    const hit = pos.filter(w => txt.includes(w)).length;
+    let slug = ''; try { slug = decodeURIComponent(new URL(a.href).pathname); } catch (e) {}
+    const txt = norm([a.innerText || a.textContent, a.title, a.getAttribute('aria-label'), ...[...a.querySelectorAll('img')].map(i => i.alt), card !== a ? (card.innerText || '').slice(0, 300) : '', slug].join(' '));
+    if (!txt || neg.some(w => has(txt, w))) continue;
+    const hit = pos.filter(w => has(txt, w)).length;
     if (!hit) continue;
-    const score = hit / pos.length + (/\/(product|products|p|dp|item|itm|ip|t)\/|\/sku\/|[?&](pid|sku)=/.test(a.href) ? 0.2 : 0) + (a.querySelector('img') ? 0.05 : 0);
-    if (!best || score > best.score) best = { score, href: a.href, text: (a.innerText || a.title || '').trim().slice(0, 80), all: hit === pos.length };
+    const score = hit / pos.length + (/\/(product|products|p|dp|item|itm|ip|t|launch)\/|\/sku\/|[?&](pid|sku)=/.test(a.href) ? 0.2 : 0) + (a.querySelector('img') ? 0.05 : 0) + (vis(a) ? 0.05 : 0) - (inNav ? 0.3 : 0);
+    if (!best || score > best.score) best = { score, href: a.href, text: (a.innerText || a.title || '').trim().replace(/\s+/g, ' ').slice(0, 80), all: hit === pos.length };
   }
-  return best && (best.all || best.score >= 0.6) ? best : null;
+  return best && best.all && best.score >= 0.75 ? best : null;
+}
+// Same-site pages worth scanning next: category, new-arrival and shop pages first.
+function crawlLinks() {
+  const out = [], seen = new Set();
+  for (const a of document.querySelectorAll('a[href]')) {
+    let u; try { u = new URL(a.href); } catch (e) { continue; }
+    if (u.origin !== location.origin || /\.(jpg|png|gif|pdf|zip|svg)$/i.test(u.pathname) || /log-?in|sign-?in|account|cart|checkout|help|privacy|terms|contact|careers|store-?locator/i.test(u.pathname)) continue;
+    u.hash = ''; const h = u.href; if (seen.has(h) || h === location.href) continue; seen.add(h);
+    const t = ((a.innerText || '') + ' ' + u.pathname).toLowerCase();
+    const pri = /new|arrival|release|launch|upcoming|drop|latest|trending|featured/.test(t) ? 0 : /shop|collection|categor|men|women|kid|shoe|sneaker|footwear|apparel|clothing|products|sale|all/.test(t) ? 1 : a.closest('header,nav,[role=navigation]') ? 2 : 3;
+    out.push([pri, h]);
+  }
+  return out.sort((x, y) => x[0] - y[0]).slice(0, 60).map(x => x[1]);
 }
 function pointAtCart() {
   const vis = el => { const b = el.getBoundingClientRect(); return b.width > 0 && b.height > 0; };
@@ -606,31 +625,48 @@ function pointAtCart() {
   return true;
 }
 async function highlightCart(t) { let ok = false; try { ok = await rt[t.id].wv.executeJavaScript(`(${pointAtCart.toString()})()`); } catch (e) {} if (ok) log(t, 'Add to cart is highlighted for you'); }
+const CRAWL_MAX = 25, CRAWL_GAP = 2500, RETRY_AFTER = 90000;
+const inQueue = t => rt[t.id]?.st.stage === 'queue';
 async function kwStep(t) {
-  const r = rt[t.id], a = t.as || {}, q = a.keywords; if (!r?.wv || !q) return;
-  const js = (fn, arg) => r.wv.executeJavaScript(`(${fn.toString()})(${JSON.stringify(arg)})`).catch(() => null);
+  const r = rt[t.id], a = t.as || {}, q = a.keywords; if (!r?.wv || !q || r.kw === 'found') return;
+  if (inQueue(t)) return; // never move a task that is holding a place in line
+  const js = (fn, arg) => r.wv.executeJavaScript(`(${fn.toString()})(${arg === undefined ? '' : JSON.stringify(arg)})`).catch(() => null);
+  const go = u => { if (!inQueue(t) && r.wv) r.wv.loadURL(u); };
+  const here = r.st.live || t.url;
+  if (r.kw === 'opening') { // the product page we opened
+    r.kw = 'found'; need(t, 'Found product: ' + (r.st.title || 'match')); return highlightCart(t);
+  }
+  // 1) look on the page that's open now
+  const best = await js(pickProduct, q);
+  if (best?.href) { r.kw = 'opening'; r.crawl = null; log(t, `found a match: ${best.text || best.href}`); return go(best.href); }
+  // 2) try the site's own search
   if (!r.kw) {
-    r.kw = 'searching'; log(t, `searching the site for "${q}"`);
-    const ok = await js(siteSearch, q.split(/\s+/).filter(w => !w.startsWith('-')).map(w => w.replace(/^\+/, '')).join(' '));
-    if (!ok) { const u = new URL(r.st.live || t.url); r.wv.loadURL(`${u.origin}/search?q=${encodeURIComponent(q.replace(/(^|\s)-\S+/g, '').trim())}`); }
-    // Some sites update results without loading a new page, so look again shortly.
-    setTimeout(() => { if (r.kw === 'searching') { r.kw = 'results'; kwStep(t); } }, 5000);
+    r.kw = 'searching'; r.home = new URL(here).origin + '/'; r.start = here; log(t, `looking for "${q}": trying the site search`);
+    const terms = q.split(/\s+/).filter(w => !w.startsWith('-')).map(w => w.replace(/^\+/, '')).join(' ');
+    const ok = await js(siteSearch, terms);
+    if (!ok) go(`${r.home}search?q=${encodeURIComponent(terms)}`);
+    clearTimeout(r.kwT); r.kwT = setTimeout(() => { if (r.kw === 'searching') { r.kw = 'search-done'; kwStep(t); } }, 6000);
     return;
   }
-  if (r.kw === 'searching') r.kw = 'results';
-  if (r.kw === 'results') {
-    const best = await js(pickProduct, q);
-    if (best?.href) { r.kw = 'opening'; log(t, `opening best match: ${best.text || best.href}`); r.wv.loadURL(best.href); }
-    else if (r.kwMiss !== (r.st.live || t.url)) { r.kwMiss = r.st.live || t.url; log(t, `no product matching "${q}" yet${+t.every ? '; checking again on each refresh' : ''}`); }
-    return;
+  if (r.kw === 'searching') { r.kw = 'search-done'; return kwStep(t); }
+  // 3) scan the home page, then category and new-arrival pages linked from it
+  if (r.kw === 'search-done') {
+    r.kw = 'crawling'; r.crawl = { todo: [...new Set([r.start || r.home, r.home])], seen: new Set([here]), n: 0 };
+    log(t, 'not in search results; scanning the home page and category pages');
   }
-  if (r.kw === 'opening') {
-    r.kw = 'found';
-    need(t, 'Found product: ' + (r.st.title || 'match'));
-    await highlightCart(t);
+  if (r.kw === 'crawling') {
+    const c = r.crawl; c.seen.add(here);
+    if (c.n > 0) for (const u of (await js(crawlLinks)) || []) if (!c.seen.has(u) && !c.todo.includes(u)) c.todo.push(u);
+    const next = c.todo.find(u => !c.seen.has(u));
+    if (!next || c.n >= CRAWL_MAX) {
+      r.kw = 'waiting'; log(t, `"${q}" not found after scanning ${c.n} pages; trying again in ${Math.round(Math.max(RETRY_AFTER, (+t.every || 0) * 1000) / 1000)}s`);
+      clearTimeout(r.kwT); r.kwT = setTimeout(() => { if (r.kw === 'waiting') { r.kw = null; r.crawl = null; go(r.start || r.home); } }, Math.max(RETRY_AFTER, (+t.every || 0) * 1000));
+      return;
+    }
+    c.n++; c.seen.add(next);
+    clearTimeout(r.kwT); r.kwT = setTimeout(() => { if (r.kw === 'crawling') go(next); }, CRAWL_GAP); // a short pause between pages so the site isn't hammered
   }
 }
-
 // ---------- grid view ----------
 function place() {
   const on = document.body.classList.contains('gridview'), ps = panes.style;
