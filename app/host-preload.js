@@ -14,5 +14,8 @@ contextBridge.exposeInMainWorld('monitorApp', {
   saveSession: id => ipcRenderer.invoke('session-save', id),
   restoreSession: id => ipcRenderer.invoke('session-restore', id),
   sessionInfo: id => ipcRenderer.invoke('session-info', id),
-  deleteSession: id => ipcRenderer.invoke('session-delete', id)
+  deleteSession: id => ipcRenderer.invoke('session-delete', id),
+  proxyGet: () => ipcRenderer.invoke('proxy-get'),
+  proxySet: c => ipcRenderer.invoke('proxy-set', c),
+  proxyTest: c => ipcRenderer.invoke('proxy-test', c)
 });

@@ -32,7 +32,9 @@ function start(port = 0) {
     if (p === '/denied') return page(s, '<title>Access Denied</title>Access denied', 403);
     page(s, '<title>Not found</title>nf', 404);
   });
-  return new Promise(res => server.listen(port, '127.0.0.1', () => res({ server, state, hits, url: `http://127.0.0.1:${server.address().port}` })));
+  const socks = new Set(); server.on('connection', c => { socks.add(c); c.on('close', () => socks.delete(c)); });
+  const close = () => { server.close(); socks.forEach(c => c.destroy()); };
+  return new Promise(res => server.listen(port, '127.0.0.1', () => res({ server, state, hits, close, url: `http://127.0.0.1:${server.address().port}` })));
 }
 module.exports = { start };
 if (require.main === module) start(+process.argv[2] || 8790).then(x => console.log('Test shop on ' + x.url));

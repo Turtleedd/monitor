@@ -1485,6 +1485,47 @@ for (const [id, k] of [['optRBase', 'base'], ['optRMax', 'max'], ['optRLimit', '
   $(id).onchange = () => { S.opts.retry[k] = +$(id).value; save(); };
 }
 
+// ---------- app-wide proxy (handled by the app shell; the password never comes back to this page) ----------
+let PX = null;
+async function loadProxy() {
+  if (!API.proxyGet) { $('proxyBox').querySelector('form').hidden = true; $('pxMsg').textContent = ''; $('proxyBox').insertAdjacentHTML('beforeend', '<p class="empty">The proxy setting needs app version 2.3. Download it from your project.</p>'); return; }
+  PX = await API.proxyGet().catch(() => null); if (!PX) return;
+  const c = PX.config;
+  $('px-on').checked = c.on; $('px-type').value = c.type; $('px-host').value = c.host; $('px-port').value = c.port; $('px-user').value = c.user;
+  $('px-pass').value = ''; $('px-pass').placeholder = c.hasPass ? 'Saved (leave empty to keep)' : '';
+  $('px-bypass').value = c.bypass; $('px-fallback').checked = c.fallback;
+  drawProxy();
+}
+function drawProxy() {
+  if (!PX) return;
+  const st = PX.config.on ? PX.status.state : 'off', bad = S.tasks.filter(t => /proxy|tunnel|socks/i.test(rt[t.id]?.st.err || '')).length;
+  const [k, l] = { off: ['', 'Off'], unknown: ['warn', 'On, not tested'], ok: ['ok', 'Connected'], fail: ['bad', 'Failing'] }[st] || ['', st];
+  $('pxState').className = 'pill ' + k; $('pxState').textContent = l + (bad ? ` · ${bad} task${bad === 1 ? '' : 's'} with proxy errors` : '');
+  const b = $('proxyBadge'); b.hidden = !PX.config.on; b.className = 'live px ' + k; b.textContent = 'Proxy ' + l.toLowerCase();
+}
+const pxForm = () => ({ on: $('px-on').checked, type: $('px-type').value, host: $('px-host').value.trim(), port: +$('px-port').value, user: $('px-user').value.trim(), pass: $('px-pass').value || undefined, bypass: $('px-bypass').value.trim(), fallback: $('px-fallback').checked });
+$('pxForm').onsubmit = async e => {
+  e.preventDefault(); if (!API.proxySet) return;
+  const r = await API.proxySet(pxForm()).catch(err => ({ ok: false, errors: [err.message] }));
+  if (!r.ok) { $('pxMsg').textContent = r.errors.join(' '); $('pxMsg').className = 'sub bad'; return; }
+  PX = { config: r.config, status: r.status }; $('px-pass').value = ''; $('px-pass').placeholder = r.config.hasPass ? 'Saved (leave empty to keep)' : '';
+  $('pxMsg').className = 'sub'; $('pxMsg').textContent = r.config.on ? 'Saved and switched on for all tasks. Open pages stay open; their next loads use the proxy.' : 'Saved. Tasks connect directly.';
+  log(null, r.config.on ? `Proxy on (${r.config.type.toUpperCase()} ${r.config.host}:${r.config.port})` : 'Proxy off');
+  drawProxy();
+  if (r.config.on) $('pxTest').click();
+};
+$('px-on').onchange = () => $('pxForm').requestSubmit(); // on/off takes effect right away, no restart
+$('pxTest').onclick = async () => {
+  if (!API.proxyTest) return;
+  $('pxMsg').className = 'sub'; $('pxMsg').textContent = 'Testing…';
+  const r = await API.proxyTest(pxForm()).catch(err => ({ ok: false, msg: err.message }));
+  $('pxMsg').className = r.ok ? 'sub' : 'sub bad';
+  $('pxMsg').textContent = r.ok ? `Works: ${r.msg.replace(/\.$/, "")} (${r.ms} ms).` : `Failed: ${r.msg}${r.code ? ' [' + r.code + ']' : ''}`;
+  log(null, r.ok ? `Proxy test passed (${r.ms} ms)` : 'Proxy test failed: ' + r.msg, !r.ok);
+  PX = await API.proxyGet(); drawProxy();
+};
+loadProxy();
+
 // ---------- PIN lock ----------
 // Only a salted PBKDF2 hash of the PIN is stored. While locked, checkout profiles and logins are not loaded.
 let locked = false, lockFails = 0, lockWait = 0, lastAct = Date.now();
@@ -1618,6 +1659,7 @@ let tick = 0;
 setInterval(() => {
   for (const t of S.tasks) { const r = rt[t.id]; if (r?.st.captcha && Date.now() - (r.capSeen || 0) > 8000) setSt(t, { captcha: '' }); }
   checkTimeouts();
+  if (tick % 15 === 0 && API.proxyGet && PX) API.proxyGet().then(p => { PX = p; drawProxy(); }).catch(() => {});
   if (document.hasFocus() && document.activeElement?.tagName === 'WEBVIEW') lastAct = Date.now(); // typing or clicking inside a task
   if (S.opts.pin && +S.opts.lockAfter && !locked && Date.now() - lastAct > S.opts.lockAfter * 60000) lockApp();
   $('clock').textContent = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });

@@ -1,7 +1,7 @@
 {
   "name": "multi-site-monitor",
   "productName": "Multi-site Monitor",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "Task-board monitor where every task runs in its own separate browser profile.",
   "main": "main.js",
   "private": true,

@@ -11,7 +11,7 @@
 <body>
 <nav id="nav">
  <div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="5" width="11" height="9" rx="2.5"/><rect x="18" y="5" width="11" height="9" rx="2.5" class="b"/><rect x="3" y="18" width="11" height="9" rx="2.5" class="b"/><rect x="18" y="18" width="11" height="9" rx="2.5" class="c"/></svg><span>Monitor</span></div>
- <div class="status"><b>All systems running</b><span id="ver">Desktop app</span><span class="live">Profiles isolated</span></div>
+ <div class="status"><b>All systems running</b><span id="ver">Desktop app</span><span class="live">Profiles isolated</span><span id="proxyBadge" hidden></span></div>
  <button data-page="dashboard" class="on"><svg viewBox="0 0 24 24"><path d="M4 13h7V4H4zM13 20h7v-9h-7zM4 20h7v-5H4zM13 4v5h7V4z"/></svg>Dashboard</button>
  <button data-page="tasks"><svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>Tasks</button>
  <button data-page="grid"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/></svg>Grid</button>
@@ -180,6 +180,23 @@
    <p class="lead">Limits how many tasks load a page at the same moment, which keeps the app light on slower computers. Automatic loads (opening the app, auto-refresh and retries) wait their turn, high-priority tasks first. A page that keeps loading past the timeout is stopped and retried like any other failure.</p>
    <label class="field">Pages loading at once <select id="optConc"><option value="0">No limit</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="6">6</option><option value="8">8</option></select></label>
    <label class="field">Page load timeout <select id="optTimeout"><option value="15">15 seconds</option><option value="30">30 seconds</option><option value="60">1 minute</option><option value="120">2 minutes</option><option value="0">No timeout</option></select></label>
+  </div>
+  <div class="box" id="proxyBox"><div class="boxh"><h2>Network proxy</h2><span id="pxState" class="pill">Off</span></div>
+   <p class="lead">One proxy for all tasks, for networks where you're required or allowed to use one (work, school, or your own test setup). Every task uses the same route, so site limits still apply. Each task keeps its own profile and sign-ins when you switch the proxy on or off, and open pages are not closed.</p>
+   <form id="pxForm">
+    <label class="toggle"><input type="checkbox" id="px-on"> Use this proxy</label>
+    <div class="wgrid">
+     <label>Type<select id="px-type"><option value="http">HTTP</option><option value="https">HTTPS</option><option value="socks5">SOCKS5</option></select></label>
+     <label>Address<input id="px-host" placeholder="proxy.example.com" spellcheck="false" autocomplete="off"></label>
+     <label>Port<input id="px-port" type="number" min="1" max="65535" placeholder="8080"></label>
+     <label>Username (optional)<input id="px-user" autocomplete="off" spellcheck="false"></label>
+     <label>Password (optional)<input id="px-pass" type="password" autocomplete="new-password"></label>
+     <label>Don't use the proxy for (optional)<input id="px-bypass" placeholder="*.local, 192.168.0.0/16" spellcheck="false"></label>
+    </div>
+    <label class="toggle"><input type="checkbox" id="px-fallback"> If the proxy can't be reached, connect directly instead of failing</label>
+    <p class="sub" id="pxMsg"></p>
+    <div class="addrow" style="justify-content:flex-end"><button type="button" id="pxTest">Test connection</button><button class="primary">Save proxy</button></div>
+   </form>
   </div>
   <div class="box"><div class="boxh"><h2>Security</h2></div>
    <p class="lead">Checkout profiles and saved logins are encrypted with your computer's keychain, and the card security code (CVV) is never saved. A PIN adds a lock screen. While the app is locked, profiles and logins are not loaded at all, so nobody can view, change or fill them. Tasks keep running behind the lock.</p>

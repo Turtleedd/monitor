@@ -7,9 +7,10 @@ const os = require('os');
 const path = require('path');
 const { _electron } = require('playwright-core');
 const shop = require('./shop');
+const proxyServer = require('./proxy');
 
 const APP = path.join(__dirname, '..', 'main.js'); // the main file, not the folder: the repo root has its own app.js
-let app, win, S, dataDir;
+let app, win, S, dataDir, P;
 
 const flags = [];
 if (process.platform === 'linux') flags.push('--password-store=basic'); // lets safeStorage work without a desktop keyring
@@ -17,20 +18,24 @@ if (process.getuid && process.getuid() === 0) flags.push('--no-sandbox');
 
 test.before(async () => {
   S = await shop.start();
+  P = await proxyServer.start({ user: 'tester', pass: 's3cret-pw' });
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'msm-test-'));
+  await launch();
+});
+async function launch() {
   app = await _electron.launch({
     executablePath: require('electron'),
     args: [APP, ...flags, '--proxy-bypass-list=127.0.0.1'],
-    env: { ...process.env, MSM_LOCAL_UI: '1', MSM_USER_DATA: dataDir }
+    env: { ...process.env, MSM_LOCAL_UI: '1', MSM_USER_DATA: dataDir, MSM_PROXY_TEST_URL: S.url + '/product/cap' }
   });
   win = await app.firstWindow();
   win.on('dialog', d => d.accept()); // confirm() prompts, like "Clear profile?"
   if (process.env.MSM_TEST_DEBUG) { win.on('console', m => console.log('[ui]', m.text())); win.on('pageerror', e => console.log('[ui error]', e.message)); }
   await win.waitForSelector('#dashMon');
-});
+}
 test.after(async () => {
   await app?.close().catch(() => {});
-  S?.server.close();
+  S?.close(); P?.close();
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
@@ -232,4 +237,92 @@ test('logs: failures are sorted into types and kept', async () => {
   await win.selectOption('#logCat', 'Timeout');
   await until(async () => !/Offline/.test(await text(win.locator('#logAll'))), 5000, 'filtered list');
   assert.match(await text(win.locator('#logAll')), /Hang/);
+});
+
+const hits = async () => (await (await fetch(S.url + '/hits')).json());
+async function proxyForm(o) {
+  await win.click('#nav [data-page=settings]');
+  if (o.type) await win.selectOption('#px-type', o.type);
+  for (const k of ['host', 'port', 'user', 'pass', 'bypass']) if (o[k] != null) await win.fill('#px-' + k, String(o[k]));
+  if (o.fallback != null) await win.setChecked('#px-fallback', o.fallback);
+}
+const pxMsg = async () => { const m = await text(win.locator('#pxMsg')); if (process.env.MSM_TEST_DEBUG) console.log('pxMsg:', m); return m; };
+
+test('proxy: test connection reports success and clear errors', async () => {
+  await proxyForm({ type: 'http', host: '127.0.0.1', port: P.port, user: 'tester', pass: 'wrong', bypass: '<-loopback>' });
+  await win.click('#pxTest');
+  await until(async () => /Failed: The proxy rejected the username or password/.test(await pxMsg()), 20000, 'auth error');
+  await proxyForm({ port: 1 });
+  await win.click('#pxTest');
+  await until(async () => /Failed: .*(connect to the proxy|refused)/.test(await pxMsg()), 20000, 'connection error');
+  await proxyForm({ port: P.port, pass: 's3cret-pw' });
+  await win.click('#pxTest');
+  await until(async () => /Works: Connected through the proxy/.test(await pxMsg()), 20000, 'success');
+  await proxyForm({ type: 'socks5' });
+  await win.click('#pxTest');
+  await until(async () => /SOCKS5 with a username and password is not supported/.test(await pxMsg()), 10000, 'socks auth explained');
+  await proxyForm({ type: 'http' });
+});
+
+test('proxy: switching on routes task traffic, switching off goes direct, sessions survive', async () => {
+  await win.check('#px-on'); // saves and applies at once
+  await until(async () => /Saved and switched on/.test(await pxMsg()) || /Works/.test(await pxMsg()), 10000, 'saved');
+  await until(async () => /Connected/.test(await text(win.locator('#pxState'))), 20000, 'status connected');
+  const enc = fs.readFileSync(path.join(dataDir, 'proxy.bin'));
+  assert.ok(!enc.includes('s3cret-pw') && !enc.includes('tester'), 'proxy login stored encrypted');
+  await win.click('#nav [data-page=dashboard]');
+  const before = P.stats.requests;
+  await row('Sess').locator('[data-r=re]').click();
+  await until(async () => P.stats.requests > before, 10000, 'request through proxy');
+  await until(async () => /Hello again/.test(await text(dashTask('Sess'))), 10000, 'still signed in through the proxy');
+  await win.click('#nav [data-page=settings]');
+  await win.uncheck('#px-on');
+  await until(async () => /Tasks connect directly/.test(await pxMsg()), 10000, 'off');
+  await win.click('#nav [data-page=dashboard]');
+  const mid = P.stats.requests;
+  await row('Sess').locator('[data-r=re]').click();
+  await until(async () => /Hello again/.test(await text(dashTask('Sess'))), 10000, 'still signed in, direct');
+  await new Promise(r => setTimeout(r, 1500));
+  assert.equal(P.stats.requests, mid, 'no proxy traffic when off');
+});
+
+test('proxy: direct fallback keeps tasks working when the proxy is down', async () => {
+  await proxyForm({ port: 1, fallback: true });
+  await win.check('#px-on');
+  await until(async () => /Saved and switched on|Failed/.test(await pxMsg()), 10000, 'saved');
+  await win.click('#nav [data-page=dashboard]');
+  const n = (await hits())['/whoami'] || 0;
+  await row('Sess').locator('[data-r=re]').click();
+  await until(async () => ((await hits())['/whoami'] || 0) > n, 15000, 'loaded directly');
+  await win.click('#nav [data-page=settings]');
+  await win.uncheck('#px-on');
+});
+
+test('restart: tasks, settings, proxy, sessions and error history persist', async () => {
+  await proxyForm({ port: P.port, fallback: false });
+  await win.check('#px-on');
+  await until(async () => /Connected/.test(await text(win.locator('#pxState'))), 20000, 'on before restart');
+  await app.close();
+  await launch();
+  await until(async () => (await win.locator('#dashMon tr').count()) >= 10, 15000, 'tasks back');
+  // the PIN set earlier locks the app on start
+  assert.equal(await win.isVisible('#lock'), true);
+  await win.fill('#lockPin', '2468'); await win.click('#lockForm button');
+  await until(async () => !(await win.isVisible('#lock')), 10000, 'unlocked');
+  await win.click('#nav [data-page=settings]');
+  assert.equal(await win.isChecked('#px-on'), true);
+  assert.equal(await win.inputValue('#px-host'), '127.0.0.1');
+  assert.equal(await win.inputValue('#px-user'), 'tester');
+  assert.equal(await win.inputValue('#px-pass'), '', 'password is never sent back to the page');
+  assert.match(await win.getAttribute('#px-pass', 'placeholder'), /Saved/);
+  assert.equal(await win.inputValue('#optConc'), '0');
+  assert.equal(await win.inputValue('#optTimeout'), '15');
+  await win.click('#nav [data-page=dashboard]');
+  await until(async () => /Hello again/.test(await text(dashTask('Sess'))), 20000, 'session survived a restart, through the proxy');
+  assert.match(await text(row('Runner 3')), /\$94\.50/);
+  await win.click('#nav [data-page=logs]');
+  await win.selectOption('#logFilter', 'bad');
+  assert.match(await text(win.locator('#catSum')), /Timeout/);
+  await win.click('#nav [data-page=settings]');
+  await win.uncheck('#px-on');
 });

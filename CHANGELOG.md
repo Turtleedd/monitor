@@ -2,6 +2,16 @@
 
 ## Desktop app
 
+### 2.3.0 (shell)
+- **Browser sessions:** Save state and Restore per task (encrypted cookie snapshot, restored into the same task), shown on the Profiles page with each profile's status.
+- **App-wide proxy:** HTTP, HTTPS or SOCKS5, with an encrypted username and password, Test connection, a status pill and sidebar badge, a 5-minute health check, live on/off without a restart, and an optional direct fallback.
+- Also in the renderer:
+  - start and stop schedules for every task
+  - load slots (pages loading at once)
+  - page load timeout
+  - failure types and a saved error history on the Logs page
+- Test hooks: `MSM_LOCAL_UI`, `MSM_USER_DATA`, `MSM_PROXY_TEST_URL`.
+
 ### Renderer updates (live, no reinstall), after 2.2.0
 - **Product monitor:** every load reads name, price, currency, stock and sizes (JSON-LD, then meta tags, then the visible page). The Dashboard has a Product monitor table (stock, price, alerts, last check, status, per-session stats) and an "In stock" stat.
 - **Alerts per task:** in stock or back in stock, price drop, price at or under a target, any price change, sizes available, text appears, page changes. They fire on the change only, and the last reading is saved across restarts. A **Notifications** feed is on the Dashboard.

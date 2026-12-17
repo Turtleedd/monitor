@@ -54,6 +54,8 @@ app/
 | File | Contents | Written by |
 |---|---|---|
 | `tasks.json` | `{tasks:[...], opts:{...}}`: task list, settings and Drop-alerts settings | IPC `store-save` |
+| `proxy.bin` | App-wide proxy `{on,type,host,port,user,pass,bypass,fallback}`, encrypted with `safeStorage`. Only the shell reads it, and the password never goes to the UI | IPC `proxy-set` |
+| `sessions/<id>.bin` | Saved session state for a task (its cookies), encrypted with `safeStorage` | IPC `session-save` |
 | `wallet.bin` | Checkout profiles and saved logins, encrypted with Electron `safeStorage` (OS keychain). Format inside: `{w:[...wallets], l:[...logins]}`. **The card CVV is never stored.** | IPC `secure-save` |
 | Partitions | Each task's browser profile | Chromium |
 | localStorage `feedSeen` | Post IDs already seen by Drop alerts | renderer |
@@ -74,6 +76,8 @@ The PIN lock only protects the app window on this computer account. It is not en
 | `profileInfo(id)` | Cookie count for a task |
 | `importCookies(id, list)` | Import cookies the user exported themselves (JSON or Netscape format) |
 | `version()` | Shell version |
+| `saveSession(id)` / `restoreSession(id)` / `sessionInfo(id)` / `deleteSession(id)` | Encrypted cookie snapshot of one task, restored into the same task (2.3) |
+| `proxyGet()` / `proxySet(c)` / `proxyTest(c)` | App-wide proxy. It is applied with `session.setProxy` to every session except the UI's, takes effect live, and answers proxy sign-in in `app.on('login')`. The test runs in a throwaway session against `MSM_PROXY_TEST_URL` (default gstatic generate_204). A health check runs every 5 minutes while the proxy is on (2.3) |
 
 ### Renderer (`ui.js`) map
 
@@ -97,6 +101,9 @@ The PIN lock only protects the app window on this computer account. It is not en
 - **Stats and screenshots:** `stat()` counts checks, failures, alerts and load times per task for the session. `shot(t, why)` calls `webview.capturePage()`. Hidden tasks briefly get `.pane.snap` (on-screen, clipped to 1px, behind the UI), because hidden webviews don't paint.
 - **Task controls:** `editTask` / `#editForm` (priority, alerts, interval, type). Editing respects `STRICT_CAP`. `pauseTask` / `resumeTask` work for any task. `openHist` / `drawHist` show the History dialog. `byPrio` sorts lists.
 - **PIN lock:** `lockApp()` clears `W`/`L` from memory and shows `#lock`. `saveW()` refuses while locked, so an empty wallet can never overwrite the file. `autofill` refuses too. Unlock re-runs `loadSecure()`. Auto-lock counts time without input in the app window. Focus inside a task webview counts as activity.
+- **Load slots:** `gate(t, fn)` queues automatic loads (build, `arm`, retries, scheduled starts). `pump()` runs them up to `opts.concurrency`, high priority first. `done(t)` frees a slot on stop or fail, when a task is removed, or when `waitStart` parks its browser. `checkTimeouts()` stops loads past `opts.timeout` and books a retry. `window.msmDebug()` shows the queue.
+- **Schedules:** `startOf(t)` is `t.start`, or `t.as.start` for Assisted tasks. `waitStart` handles every task. `armStop(t)` pauses at `t.stop`.
+- **Failure types:** `failCat(text)` sorts every bad log entry. `ERRS` (localStorage `msmErrors`, 300 entries) is the saved error history behind the Logs page filter.
 - **Queue rule:** when `rt[id].st.stage === 'queue'`, nothing refreshes or navigates that task (`arm`, `kwStep`, `helpers` all check `inQueue`).
 - **Drop alerts:** `pollFeed` checks one account per tick in the `xfeed` webview. `readPosts` parses `article` elements. `onPost` decides what happens with a new post. `taskForLink` creates or opens a task, capped per site. `openSend` / `sendPlan` handle sending a link to several tasks. `STRICT_SITES` lists sites capped at `STRICT_CAP` = 2 tasks, enforced in `add()`, `taskForLink()` and `sendPlan()`. Pages detected as blocked set `rt[id].blockUntil` (5-minute no-refresh cool-down) and pause Assisted.
 - Page-side helper functions are injected with `webview.executeJavaScript('(' + fn.toString() + ')(args)')`, so they must be self-contained, with no outside variables.

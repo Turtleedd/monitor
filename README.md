@@ -44,9 +44,30 @@ The task then checks the page on its interval. Turning on an alert sets checks t
 
 **When something needs you.** Alerts go to **Notifications** on the Dashboard and to **Needs you**. They can also play a sound, show a desktop notification and open the task (turn these on in **Needs you**). When a task hits a robot check or a blocked page, it **holds**: nothing refreshes and its page stays open for you. Solve the check yourself in the task. When the check is gone, the status says **Step cleared: press Resume**, and **Resume** carries on.
 
-**Controls per task:** Edit (name, address, group, interval, priority, Manual or Assisted, alerts), Pause and Resume, Refresh, History (log, readings, per-session stats and screenshots), and Close.
+**Controls per task:** Edit (name, address, group, check interval, priority, start and stop times, Manual or Assisted, alerts), Pause and Resume, Refresh, History (log, readings, per-session stats, saved failure counts and screenshots), and Close.
 
-**Logs:** the **Logs** page shows all activity, with an "errors and alerts only" filter and a task filter. It also shows screenshots, which are taken automatically when a task fails, is blocked or is held.
+**Schedules.** Each task has its own check interval, plus an optional **Start at** (the page opens at that moment) and **Stop at** (the task pauses itself). Set them in **Edit**.
+
+**Browser sessions** (Profiles page). Each task is its own browser profile. Cookies, sign-ins and storage are kept between restarts and never shared with another task. The sessions table shows each profile's status, cookies and last load. It has these buttons:
+- **Open:** the live browser, which you can use yourself.
+- **Reload**
+- **Save state:** an encrypted copy of that task's cookies, kept on this computer.
+- **Restore:** puts the saved cookies back into the same task.
+- **Clear profile:** signs it out of everything.
+
+**Network proxy** (Settings). This is one HTTP, HTTPS or SOCKS5 proxy for all tasks, for networks where you're required or allowed to use one. It has these settings:
+- **Address, port, username and password:** stored encrypted. The password is never shown again.
+- **Don't use the proxy for:** an optional list of addresses that go direct.
+- **Connect directly if the proxy can't be reached:** turn this on to fall back to a direct connection. With it off, tasks fail with a clear error.
+- **Test connection:** shows success, or a plain explanation of the failure, such as a wrong port or a rejected password.
+
+The status pill and the sidebar show whether the proxy is connected. While it's on, the app checks it every 5 minutes. Switching the proxy on or off takes effect immediately, with no restart, and open tasks keep their pages and sign-ins. SOCKS5 can't use a username and password (a browser-engine limit). There is deliberately no per-task proxy and no rotation.
+
+**Performance** (Settings):
+- **Pages loading at once:** limits how many tasks load together. Automatic loads (startup, auto-refresh, retries, scheduled starts) wait their turn, high priority first. Loads you start yourself go straight away.
+- **Page load timeout:** stops a load that hangs and retries it with backoff.
+
+**Logs:** the **Logs** page shows this session's activity. **Errors and alerts** is a saved history of the last 300 entries, kept across restarts. Each entry is sorted into a type: robot check, blocked, rate limit, timeout, network, page error, gave up, or alert. The page shows a count per type, and you can filter by type or task. Screenshots are taken automatically when a task fails, is blocked or is held.
 
 **Settings:**
 - **Retries:** first retry delay, longest wait, and when to stop. Failed loads retry with exponential backoff. Rate limits (HTTP 429/503) wait at least 5 minutes. Blocked pages are never retried automatically.
@@ -64,7 +85,20 @@ npm start            # runs the app (loads the live UI from GitHub Pages; falls 
 
 To run with **your local UI edits** instead of the live site, temporarily point `REMOTE` in `app/main.js` at an unreachable URL (for example `http://127.0.0.1:1/x/index.html`). The app then falls back to the bundled `app/renderer/`. Don't commit that change.
 
-**Tests** (from `app/`): `npm test`. It runs the unit tests for `renderer/lib.js` (alert rules, backoff, PIN hashing) and end-to-end tests that start the real app against a fake local shop (`test/shop.js`). The end-to-end tests cover reading prices, stock and sizes, edit, alerts, history, pause and resume, rate-limit and network-error retries, the PIN lock, robot-check hold and resume, screenshots, and priority. On headless Linux, run `xvfb-run -a npm test`. The tests set `MSM_LOCAL_UI=1` (use the bundled UI) and `MSM_USER_DATA=<temp dir>` (throwaway data folder). You can use the same variables yourself for local UI work, instead of editing `REMOTE`. Set `MSM_TEST_DEBUG=1` to print the UI's console output.
+**Tests** (from `app/`): `npm test`. It runs the unit tests for `renderer/lib.js` (alert rules, backoff, PIN hashing) and end-to-end tests that start the real app against a fake local shop (`test/shop.js`). The end-to-end tests also use a small local proxy (`test/proxy.js`). They cover:
+- reading prices, stock and sizes
+- edit, alerts and history
+- pause and resume
+- rate-limit, network-error and timeout retries
+- the PIN lock
+- robot-check hold and resume, and screenshots
+- priority and sessions
+- session save, clear and restore
+- start and stop schedules
+- load slots
+- failure types
+- the proxy: test results and errors, on/off without restart, direct fallback, encrypted storage
+- a full restart, which checks that tasks, settings, proxy, sign-ins and error history persist On headless Linux, run `xvfb-run -a npm test`. The tests set `MSM_LOCAL_UI=1` (use the bundled UI) and `MSM_USER_DATA=<temp dir>` (throwaway data folder). You can use the same variables yourself for local UI work, instead of editing `REMOTE`. Set `MSM_TEST_DEBUG=1` to print the UI's console output.
 
 On Linux without a keyring, add `--password-store=basic` so encrypted storage works. On headless Linux, use `xvfb-run`. When running as root, add `--no-sandbox`.
 

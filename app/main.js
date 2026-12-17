@@ -2,7 +2,7 @@
 // Every task runs in a <webview> with its own persistent partition
 // ("persist:task-<id>"), so each task has separate cookies, logins,
 // local storage, IndexedDB and cache, like a separate Chrome user.
-const { app, BrowserWindow, ipcMain, session, shell, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, session, shell, safeStorage, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
@@ -20,7 +20,7 @@ const storeFile = () => path.join(app.getPath('userData'), 'tasks.json');
 const chromeUA = () => app.userAgentFallback.replace(/\s(Electron|multi-site-monitor)\/\S+/gi, '');
 
 const sessions = new Set();
-app.on('session-created', s => { s.setUserAgent(chromeUA()); sessions.add(s); });
+app.on('session-created', s => { s.setUserAgent(chromeUA()); sessions.add(s); if (proxy.on) applyProxy(s).catch(() => {}); });
 // Save every task's cookies to disk often, so logins survive a crash or forced quit.
 const flush = () => Promise.all([...sessions].map(s => s.cookies.flushStore().catch(() => {})));
 setInterval(flush, 5000);
@@ -168,7 +168,97 @@ ipcMain.handle('profile-info', async (e, id) => {
   return { cookies: cookies.length };
 });
 
-app.whenReady().then(() => {
+// ---------- app-wide proxy (one setting for every task; no per-task exits, no rotation) ----------
+// Saved encrypted in userData/proxy.bin (it can hold a password). Applied to every task profile and the X window,
+// not to the app's own UI. Changing it never closes a task or signs it out: new requests use the new route.
+let proxy = { on: false };
+let proxyStatus = { state: 'off', at: 0, msg: '' };
+const proxyFile = () => path.join(app.getPath('userData'), 'proxy.bin');
+const TEST_URL = process.env.MSM_PROXY_TEST_URL || 'https://www.gstatic.com/generate_204';
+function proxyRules(p) {
+  const scheme = { http: 'http', https: 'https', socks5: 'socks5' }[p.type] || 'http';
+  return { proxyRules: `${scheme}://${p.host}:${+p.port}` + (p.fallback ? ',direct://' : ''), proxyBypassRules: String(p.bypass || '').trim() || '<local>' };
+}
+const isTaskSession = s => s !== session.defaultSession;
+async function applyProxy(s) { await s.setProxy(proxy.on && proxy.host ? proxyRules(proxy) : { mode: 'direct' }); }
+async function applyAll() { await Promise.all([...sessions].filter(isTaskSession).map(s => applyProxy(s).catch(() => {}))); }
+function checkProxy(p) {
+  const errs = [];
+  if (!['http', 'https', 'socks5'].includes(p.type)) errs.push('Pick HTTP, HTTPS or SOCKS5.');
+  if (!/^[a-z0-9.-]+$|^\[[0-9a-f:]+\]$/i.test(String(p.host || ''))) errs.push('Type the proxy address, like proxy.example.com or 192.168.1.10.');
+  if (!(+p.port >= 1 && +p.port <= 65535)) errs.push('The port must be a number from 1 to 65535.');
+  if (p.type === 'socks5' && (p.user || p.pass)) errs.push('SOCKS5 with a username and password is not supported by the browser engine. Use an HTTP or HTTPS proxy for sign-in, or a SOCKS5 proxy without one.');
+  return errs;
+}
+// Proxy sign-in for task pages (HTTP/HTTPS proxies).
+app.on('login', (e, wc, details, auth, cb) => {
+  if (!auth.isProxy || !proxy.on || !proxy.user) return;
+  e.preventDefault(); cb(proxy.user, proxy.pass || '');
+});
+const readProxy = async () => {
+  try {
+    if (!fs.existsSync(proxyFile()) || !(await safeStorage.isAsyncEncryptionAvailable())) return;
+    const { result } = await safeStorage.decryptStringAsync(fs.readFileSync(proxyFile()));
+    proxy = JSON.parse(result) || { on: false };
+    if (proxy.on) proxyStatus = { state: 'unknown', at: 0, msg: 'Not tested yet' };
+  } catch (e) {}
+};
+const pub = () => ({ on: !!proxy.on, type: proxy.type || 'http', host: proxy.host || '', port: proxy.port || '', user: proxy.user || '', hasPass: !!proxy.pass, bypass: proxy.bypass || '', fallback: !!proxy.fallback });
+ipcMain.handle('proxy-get', () => ({ config: pub(), status: proxyStatus }));
+ipcMain.handle('proxy-set', async (e, c) => {
+  try {
+    const next = { on: !!c.on, type: String(c.type || 'http'), host: String(c.host || '').trim(), port: +c.port || '', user: String(c.user || '').trim(), bypass: String(c.bypass || '').slice(0, 500), fallback: !!c.fallback };
+    next.pass = c.pass === undefined ? (next.user ? proxy.pass : '') : String(c.pass); // undefined = keep the saved password
+    if (next.on || next.host) { const errs = checkProxy(next); if (errs.length) return { ok: false, errors: errs }; }
+    if (!(await safeStorage.isAsyncEncryptionAvailable())) return { ok: false, errors: ['Secure storage is not available on this computer, so the proxy was not saved.'] };
+    fs.writeFileSync(proxyFile(), await safeStorage.encryptStringAsync(JSON.stringify(next)));
+    proxy = next; await applyAll();
+    proxyStatus = proxy.on ? { state: 'unknown', at: Date.now(), msg: 'Saved. Not tested yet.' } : { state: 'off', at: Date.now(), msg: 'Direct connection' };
+    return { ok: true, config: pub(), status: proxyStatus };
+  } catch (err) { return { ok: false, errors: ['Could not save: ' + err.message] }; }
+});
+const PROXY_ERR = {
+  ERR_PROXY_CONNECTION_FAILED: "Couldn't connect to the proxy. Check the address and port, and that it's running.",
+  ERR_TUNNEL_CONNECTION_FAILED: 'The proxy refused to open the connection (it may not allow this site, or it needs a sign-in).',
+  ERR_PROXY_AUTH_UNSUPPORTED: "The proxy asked for a kind of sign-in the app can't do.",
+  ERR_PROXY_AUTH_REQUESTED: 'The proxy needs a username and password.',
+  ERR_SOCKS_CONNECTION_FAILED: "Couldn't connect through the SOCKS5 proxy.",
+  ERR_SOCKS_CONNECTION_HOST_UNREACHABLE: 'The SOCKS5 proxy could not reach the site.',
+  ERR_NAME_NOT_RESOLVED: "The proxy's address (or the test site) could not be found.",
+  ERR_CONNECTION_REFUSED: 'The connection was refused. Check the port.',
+  ERR_CONNECTION_TIMED_OUT: 'The proxy did not answer in time.',
+  ERR_TIMED_OUT: 'The proxy did not answer in time.',
+  ERR_TOO_MANY_RETRIES: 'The proxy rejected the username or password.',
+  ERR_PROXY_CERTIFICATE_INVALID: "The HTTPS proxy's certificate isn't valid."
+};
+// Test a configuration (the saved one when none is given) in a throwaway session, without the direct fallback.
+async function testProxy(c) {
+  const p = c ? { ...c, pass: c.pass === undefined ? proxy.pass : c.pass } : proxy;
+  const errs = checkProxy(p); if (errs.length) return { ok: false, msg: errs.join(' ') };
+  const s = session.fromPartition('proxytest-' + Date.now());
+  await s.setProxy({ ...proxyRules({ ...p, fallback: false }), proxyBypassRules: String(p.bypass || '').trim() || '<local>' });
+  const t0 = Date.now();
+  return await new Promise(res => {
+    let fin = false; const end = r => { if (fin) return; fin = true; clearTimeout(to); res({ ...r, ms: Date.now() - t0 }); };
+    const req = net.request({ url: TEST_URL, session: s, useSessionCookies: false });
+    const to = setTimeout(() => { try { req.abort(); } catch (e) {} end({ ok: false, msg: 'The proxy did not answer within 15 seconds.' }); }, 15000);
+    let tried = false; // answer the sign-in once; a second ask means the login was wrong
+    req.on('login', (auth, cb) => { if (auth.isProxy && p.user && !tried) { tried = true; cb(p.user, p.pass || ''); } else cb(); });
+    req.on('response', r => { r.on('data', () => {}); r.on('end', () => {}); end(r.statusCode === 407 ? { ok: false, msg: 'The proxy rejected the username or password (407).' } : { ok: r.statusCode < 500, code: r.statusCode, msg: r.statusCode < 500 ? 'Connected through the proxy.' : `The proxy answered with an error (${r.statusCode}).` }); });
+    req.on('error', err => { const code = (String(err.message).match(/ERR_[A-Z_]+/) || [''])[0]; end({ ok: false, code, msg: PROXY_ERR[code] || 'Connection failed: ' + err.message }); });
+    req.end();
+  }).finally(() => { sessions.delete(s); });
+}
+ipcMain.handle('proxy-test', async (e, c) => {
+  const r = await testProxy(c).catch(err => ({ ok: false, msg: err.message }));
+  if (!c || (proxy.on && c.host === proxy.host && +c.port === +proxy.port && c.type === proxy.type)) proxyStatus = { state: r.ok ? 'ok' : 'fail', at: Date.now(), msg: r.ok ? `Connected (${r.ms} ms)` : r.msg };
+  return r;
+});
+// Health check every 5 minutes while the proxy is on.
+setInterval(async () => { if (!proxy.on) return; const r = await testProxy().catch(() => ({ ok: false, msg: 'check failed' })); proxyStatus = { state: r.ok ? 'ok' : 'fail', at: Date.now(), msg: r.ok ? `Connected (${r.ms} ms)` : r.msg }; }, 300000);
+
+app.whenReady().then(async () => {
+  await readProxy(); await applyAll();
   createWindow();
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
