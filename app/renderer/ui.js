@@ -591,27 +591,49 @@ function siteSearch(q) {
   return true;
 }
 function pickProduct(q) {
-  // Not case sensitive, ignores punctuation and spacing: "Dunk Low-PANDA" matches "dunk low panda" and "dunklowpanda".
-  const norm = x => String(x || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
-  const words = String(q).toLowerCase().split(/[\s,]+/).filter(Boolean);
-  const pos = words.filter(w => !w.startsWith('-')).map(w => norm(w.replace(/^\+/, ''))).filter(Boolean), neg = words.filter(w => w.startsWith('-') && w.length > 1).map(w => norm(w.slice(1))).filter(Boolean);
-  if (!pos.length) return null;
-  const has = (txt, w) => { const t = ' ' + txt + ' '; return t.includes(' ' + w + ' ') || t.includes(w) || t.replace(/ /g, '').includes(w.replace(/ /g, '')); };
+  // Keywords: plain words, "exact phrase", -skip, size:10. Not case sensitive; ignores punctuation, spacing and plurals; knows common synonyms.
+  const norm = x => String(x || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9.]+/g, ' ').replace(/(^| )\.|\.( |$)/g, ' ').replace(/\s+/g, ' ').trim();
+  const stem = w => w.length > 4 && w.endsWith('ies') ? w.slice(0, -3) + 'y' : w.length > 4 && /(ches|shes|xes|sses)$/.test(w) ? w.slice(0, -2) : w.length > 3 && w.endsWith('s') && !w.endsWith('ss') ? w.slice(0, -1) : w;
+  const SYN = [['tee', 't shirt', 'tshirt'], ['hoodie', 'hoody', 'hooded sweatshirt'], ['sneaker', 'shoe', 'trainer'], ['grey', 'gray'], ['pant', 'trouser'], ['jogger', 'sweatpant'], ['crewneck', 'crew neck', 'sweatshirt'], ['cap', 'hat'], ['colour', 'color'], ['bag', 'backpack'], ['retro', 'og'], ['women', 'womens', 'wmns', 'w'], ['men', 'mens'], ['kid', 'gs', 'grade school', 'youth', 'junior']];
+  const forms = w => { const st = w.split(' ').map(stem).join(' '); const g = SYN.find(x => x.includes(st) || x.includes(w)); return [...new Set([w, st, ...(g || [])])]; };
+  const raw = String(q).toLowerCase(), phrases = [...raw.matchAll(/"([^"]+)"/g)].map(m => norm(m[1])).filter(Boolean);
+  const rest = raw.replace(/"[^"]*"/g, ' ').replace(/\b(size|sz)\s*:?\s*\S+/g, ' ').split(/[\s,]+/).filter(Boolean);
+  const pos = rest.filter(w => !w.startsWith('-')).map(w => norm(w.replace(/^\+/, ''))).filter(Boolean), neg = rest.filter(w => w.startsWith('-') && w.length > 1).map(w => norm(w.slice(1))).filter(Boolean);
+  if (!pos.length && !phrases.length) return null;
+  const prep = txt => { const n = norm(txt); return { n, s: ' ' + n.split(' ').map(stem).join(' ') + ' ', c: n.replace(/ /g, '') }; };
+  const has = (T, w) => forms(w).some(f => T.s.includes(' ' + f.split(' ').map(stem).join(' ') + ' ') || (f.length > 3 && T.c.includes(f.replace(/ /g, ''))));
   const vis = el => { const b = el.getBoundingClientRect(); return b.width > 0 && b.height > 0; };
   let best = null;
   for (const a of document.querySelectorAll('a[href]')) {
     if (/^(javascript:|#|mailto:|tel:)/.test(a.getAttribute('href')) || a.href.split('#')[0] === location.href.split('#')[0]) continue;
     const inNav = !!a.closest('header,nav,footer,[role=navigation]');
     const card = a.closest('li,article,[class*=product i],[class*=item i],[class*=card i],[class*=tile i]') || a;
-    let slug = ''; try { slug = decodeURIComponent(new URL(a.href).pathname); } catch (e) {}
-    const txt = norm([a.innerText || a.textContent, a.title, a.getAttribute('aria-label'), ...[...a.querySelectorAll('img')].map(i => i.alt), card !== a ? (card.innerText || '').slice(0, 300) : '', slug].join(' '));
-    if (!txt || neg.some(w => has(txt, w))) continue;
-    const hit = pos.filter(w => has(txt, w)).length;
-    if (!hit) continue;
-    const score = hit / pos.length + (/\/(product|products|p|dp|item|itm|ip|t|launch)\/|\/sku\/|[?&](pid|sku)=/.test(a.href) ? 0.2 : 0) + (a.querySelector('img') ? 0.05 : 0) + (vis(a) ? 0.05 : 0) - (inNav ? 0.3 : 0);
-    if (!best || score > best.score) best = { score, href: a.href, text: (a.innerText || a.title || '').trim().replace(/\s+/g, ' ').slice(0, 80), all: hit === pos.length };
+    let slug = ''; try { slug = decodeURIComponent(new URL(a.href).pathname).replace(/[-_/]+/g, ' '); } catch (e) {}
+    const title = [a.innerText || a.textContent, a.title, a.getAttribute('aria-label'), ...[...a.querySelectorAll('img')].map(i => i.alt)].join(' ');
+    const T = prep(title), C = prep([title, card !== a ? (card.innerText || '').slice(0, 300) : '', slug].join(' '));
+    if (!C.n || neg.some(w => has(C, w))) continue;
+    if (phrases.some(p => !C.n.includes(p))) continue;
+    const inTitle = pos.filter(w => has(T, w)).length, inCard = pos.filter(w => has(C, w)).length;
+    if (inCard < pos.length) continue; // every keyword must be there somewhere
+    // word order bonus: keywords appear in the same order in the title
+    let order = 0, at = -1; for (const w of pos) { const i = T.s.indexOf(' ' + stem(w) + ' '); if (i > at) { order++; at = i; } }
+    const words = Math.max(1, T.n.split(' ').length);
+    const score = (pos.length ? inTitle / pos.length : 1) * 1.0 + (pos.length ? order / pos.length : 0) * 0.3 + Math.min(1, (pos.length + phrases.length * 2) / words) * 0.4
+      + (/\/(product|products|p|dp|item|itm|ip|t|launch)\/|\/sku\/|[?&](pid|sku)=/.test(a.href) ? 0.2 : 0) + (a.querySelector('img') ? 0.05 : 0) + (vis(a) ? 0.05 : 0) - (inNav ? 0.5 : 0);
+    if (!best || score > best.score) best = { score, href: a.href, text: (a.innerText || a.title || '').trim().replace(/\s+/g, ' ').slice(0, 80) };
   }
-  return best && best.all && best.score >= 0.75 ? best : null;
+  return best && best.score >= 0.6 ? best : null;
+}
+// On the product page: outline the size you asked for (size:10). It doesn't click anything.
+function pointAtSize(size) {
+  const want = String(size).toLowerCase().replace(/^(us|uk|eu|m|w)\s*/, '').trim();
+  const vis = el => { const b = el.getBoundingClientRect(); return b.width > 0 && b.height > 0; };
+  const clean = x => String(x || '').toLowerCase().replace(/^(us|uk|eu|m|w)\s*/, '').replace(/\s*-?\s*(sold out|unavailable|out of stock)$/i, '').trim();
+  const opt = [...document.querySelectorAll('select option')].find(o => clean(o.text) === want);
+  const el = opt ? opt.parentElement : [...document.querySelectorAll('button,label,[role=radio],li,a')].find(e => vis(e) && e.children.length < 3 && clean(e.innerText) === want && /size/i.test((e.closest('[class*=size i],[id*=size i],fieldset,[role=radiogroup]')?.outerHTML || '').slice(0, 400)));
+  if (!el) return '';
+  el.style.outline = '4px solid #f5b13d'; el.style.outlineOffset = '2px';
+  return opt ? 'size ' + opt.text.trim() + ' (pick it in the menu)' : 'size ' + el.innerText.trim();
 }
 // Same-site pages worth scanning next: category, new-arrival and shop pages first.
 function crawlLinks() {
@@ -634,7 +656,11 @@ function pointAtCart() {
   b.style.outline = '4px solid #2bd4b4'; b.style.outlineOffset = '3px'; b.style.boxShadow = '0 0 0 9px rgba(43,212,180,.35)';
   return true;
 }
-async function highlightCart(t) { let ok = false; try { ok = await rt[t.id].wv.executeJavaScript(`(${pointAtCart.toString()})()`); } catch (e) {} if (ok) log(t, 'Add to cart is highlighted for you'); }
+async function highlightCart(t) {
+  const w = rt[t.id].wv, sz = (String(t.as?.keywords || '').match(/\b(?:size|sz)\s*:?\s*([\w.\/]+)/i) || [])[1];
+  if (sz) { let got = ''; try { got = await w.executeJavaScript(`(${pointAtSize.toString()})(${JSON.stringify(sz)})`); } catch (e) {} log(t, got ? `${got} is outlined in orange` : `size ${sz} not found on this page`, !got); }
+  let ok = false; try { ok = await w.executeJavaScript(`(${pointAtCart.toString()})()`); } catch (e) {} if (ok) log(t, 'Add to cart is highlighted for you');
+}
 const CRAWL_MAX = 25, CRAWL_GAP = 2500, RETRY_AFTER = 90000;
 const inQueue = t => rt[t.id]?.st.stage === 'queue';
 async function kwStep(t) {
@@ -652,7 +678,7 @@ async function kwStep(t) {
   // 2) try the site's own search
   if (!r.kw) {
     r.kw = 'searching'; r.home = new URL(here).origin + '/'; r.start = here; log(t, `looking for "${q}": trying the site search`);
-    const terms = q.split(/\s+/).filter(w => !w.startsWith('-')).map(w => w.replace(/^\+/, '')).join(' ');
+    const terms = q.replace(/\b(size|sz)\s*:?\s*\S+/gi, ' ').replace(/"/g, ' ').split(/\s+/).filter(w => w && !w.startsWith('-')).map(w => w.replace(/^\+/, '')).join(' ');
     const ok = await js(siteSearch, terms);
     if (!ok) go(`${r.home}search?q=${encodeURIComponent(terms)}`);
     clearTimeout(r.kwT); r.kwT = setTimeout(() => { if (r.kw === 'searching') { r.kw = 'search-done'; kwStep(t); } }, 6000);
