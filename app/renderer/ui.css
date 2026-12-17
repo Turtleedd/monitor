@@ -30,13 +30,6 @@ h1{font-size:20px;margin:0 auto 0 0;line-height:1.1}
 .page{display:none;padding:20px 24px;gap:16px;flex-direction:column}
 .page.on{display:flex}
 .stats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:14px}
-.stat{border-radius:14px;padding:16px 18px;display:grid;gap:4px;color:#fff}
-.stat span{font-size:13px;opacity:.85}.stat b{font-size:32px;line-height:1.1;font-variant-numeric:tabular-nums}
-.stat.run{background:linear-gradient(135deg,#17a58c,#1e7d6d)}
-.stat.need{background:linear-gradient(135deg,#ff6b5b,#d9483a)}
-.stat.err{background:linear-gradient(135deg,#e7a22e,#b97a14)}
-.stat.prof{background:linear-gradient(135deg,#3d8bea,#2a62b5)}
-.stat.stock{background:linear-gradient(135deg,#8b5cf6,#6d3fd1)}
 .cols{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:16px}
 .box{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px;display:flex;flex-direction:column;gap:10px;overflow-x:auto}
 .boxh{display:flex;align-items:center;justify-content:space-between}
@@ -216,3 +209,63 @@ h2.sect{margin:18px 0 0;font-size:16px}
 .px{display:block}.px.bad::before{background:var(--coral)}.px.warn::before{background:var(--amber)}.px::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--teal);margin-right:6px}
 #proxyBox form{display:flex;flex-direction:column;gap:10px}
 #profRows td:last-child{max-width:none;overflow:visible}#profRows .acts{flex-wrap:wrap;justify-content:flex-end}
+
+/* ---------- 2.4 layout and visual pass ---------- */
+:root{--r:10px;--gap:16px}
+.page{gap:var(--gap)}
+.stat{border-radius:var(--r);padding:14px 16px;display:grid;gap:2px;background:var(--card);border:1px solid var(--line);box-shadow:inset 3px 0 0 var(--c,var(--teal))}
+.stat span{font-size:12px;color:var(--mute);text-transform:uppercase;letter-spacing:.04em;font-weight:600}
+.stat b{font-size:28px;line-height:1.15;font-variant-numeric:tabular-nums;color:var(--ink)}
+.stat.run{--c:var(--teal)}.stat.need{--c:var(--coral)}.stat.err{--c:var(--amber)}.stat.prof{--c:var(--sky)}.stat.stock{--c:#a78bfa}
+.stat.need b:not(:empty){color:var(--coral)}
+.box{border-radius:var(--r)}
+.cols.even{grid-template-columns:repeat(2,minmax(0,1fr))}
+.toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.toolbar input[type=search]{flex:1 1 220px;max-width:360px}
+.toolbar .toggle{min-height:34px;font-size:13px;color:var(--mute)}
+.grow{flex:1}
+.bulkbar{display:flex;gap:8px;align-items:center;padding:8px 10px;border-radius:8px;background:#16304f;border:1px solid #23466f}
+.bulkbar[hidden]{display:none}
+.bulkbar b{margin-right:6px}
+.tbl.mon td:nth-child(1){width:30px}.tbl.mon td:nth-child(2){max-width:320px}.tbl.mon td:nth-child(3){max-width:150px}
+.tbl.mon td:nth-child(7){max-width:240px}
+.tbl.mon th:first-child input,.tbl.mon td:first-child input{width:16px;height:16px;accent-color:var(--teal);vertical-align:middle}
+.tbl tr.sel td{background:#1b2c40}
+.tbl tr.grp td{background:none;padding:10px 4px 2px;font-weight:600;color:var(--ink);font-size:13px}
+.pill{display:inline-flex;align-items:center;gap:6px;line-height:1.5}
+.pill::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.9;flex:none}
+dialog h3{font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--mute);margin:6px 0 0}
+.dlgh{display:flex;align-items:center;gap:12px;justify-content:space-between}
+.dlgh .inline{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--mute)}
+.dlgfoot{align-items:center}
+.dlgfoot input{flex:0 1 200px}
+.checks{display:flex;flex-wrap:wrap;gap:4px 24px}
+details{border:1px solid var(--line);border-radius:8px;padding:8px 12px}
+details summary{cursor:pointer;color:var(--mute);font-size:13px}
+details[open] summary{margin-bottom:10px}
+#newDlg,#histDlg{width:min(760px,94vw)}
+.dgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.dgrid section{background:var(--raise);border-radius:8px;padding:12px}
+.dgrid p{margin:6px 0}
+dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 12px;margin:6px 0 0;font-size:13px}
+dt{color:var(--mute)}dd{margin:0}
+.loglist.short{max-height:140px}
+#tplList .tbl td:last-child{width:1%}
+@media(max-width:900px){
+ body{grid-template-columns:64px minmax(0,1fr)}
+ #nav{padding:14px 8px}#nav .brand span,#nav .status{display:none}
+ #nav button{font-size:0;justify-content:center;gap:0;padding:0}#nav button svg{width:20px;height:20px}
+ #nav .badge:not(:empty){position:absolute;margin:-18px 0 0 18px;font-size:10px}
+ .pane.open{left:64px}
+ .cols.even,.dgrid{grid-template-columns:minmax(0,1fr)}
+ .page{padding:16px}
+}
+/* main list: Task and Status columns take the room that's left and cut off with "…", so the action buttons always fit */
+.tbl.mon td:nth-child(2){max-width:0;width:38%}
+.tbl.mon td:nth-child(7){max-width:0;width:22%}
+.tbl.mon td:nth-child(3){max-width:130px}
+.tbl.mon td:last-child{width:1%}
+.tbl.mon th{white-space:nowrap}
+.stats{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))!important}
+@media(max-width:1100px){.tbl.mon th:nth-child(3),.tbl.mon td:nth-child(3),.tbl.mon th:nth-child(6),.tbl.mon td:nth-child(6){display:none}.tbl.mon td:nth-child(2){min-width:150px}.tbl.mon td:nth-child(7){min-width:90px}}
+@media(max-width:900px){.tbl.mon th:nth-child(5),.tbl.mon td:nth-child(5){display:none}}

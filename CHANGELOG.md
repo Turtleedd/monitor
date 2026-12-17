@@ -2,6 +2,30 @@
 
 ## Desktop app
 
+### 2.4.0 (renderer only, live, no reinstall; needs shell 2.3.0 for sessions and the proxy)
+**Reliability audit.** Checked session save/restore and persistence across restarts, proxy failure and fallback, schedule accuracy, load-slot limits, duplicate notifications and memory during long runs. Fixed:
+- **Schedules** were long timers: they drifted after the computer slept and broke for times more than about 24.8 days ahead. Start and stop are now checked every second.
+- **Duplicate notifications:** one check that tripped several alerts (for example a price drop and a size opening up) sent one notification per alert. It now sends one combined notification.
+- **Assisted watches** re-alerted on every refresh while an item stayed in stock or the text stayed on the page, and page-change watch kept alerting after one change. Each now alerts once per change.
+- **Task file safety:** a damaged `tasks.json` could lose every task. Every save now also keeps a backup copy in the app's storage, used if the file can't be read.
+- **Deleting two tasks within 8 seconds** skipped clearing the first task's browser profile. Fixed.
+- **Ticking a task's checkbox** (new in this version) opened its details. Fixed during testing.
+- Memory: an 8-minute soak with 8 tasks checking every 15 seconds stayed flat (UI heap 10 MB throughout; all logs and lists are capped).
+
+**New task form.** One **+ New task** button opens a single form: product link, name (optional, taken from the product), retailer (filled from the link), variant, check interval, priority, stock and price-drop alerts (on by default), and under More options start and stop times, group, Manual or Assisted, and Qty. Replaces the old inline add row.
+
+**Dashboard organization.** One task list replaces the separate Product monitor, Manual and Assisted boxes. Search by task or product name, filter by retailer and status, sort by priority, most recent activity, name or price, group by retailer (sort and grouping are remembered). Tick tasks to pause, resume or delete them together; delete asks first and has an 8-second Undo for the whole batch.
+
+**Duplicate a task.** Copies every setting into a new, independent task with its own profile, status and history.
+
+**Task templates.** Save settings as a named template from the New task form or from a task's details; pick one in the form; rename, delete or start a task from one on the Tasks page.
+
+**Task details** (replaces History). Product info, current availability, monitoring status, last successful check, next scheduled check, attempts this session, recent errors and the activity history, with a folded Technical details section (profile id, page stage, reading source, load time, slot, saved failures, screenshots). Buttons: Open, Pause/Resume, Duplicate, Save as template, Edit.
+
+**Visual cleanup.** Flat stat cards with a coloured edge instead of gradients, status pills with a dot, one toolbar style, consistent dialog headers and footers, two-column details layout, icon-only sidebar and single-column layouts under 900px wide. No new animations or dependencies.
+
+**Tests.** 7 new end-to-end tests (32 in total) cover the form defaults, templates, duplicate, search/filter/sort/group, bulk actions with Undo, the details dialog, Assisted tasks made from the form, and one-notification-per-check. All existing tests were updated for the new UI.
+
 ### 2.3.0 (shell)
 - **Browser sessions:** Save state and Restore per task (encrypted cookie snapshot, restored into the same task), shown on the Profiles page with each profile's status.
 - **App-wide proxy:** HTTP, HTTPS or SOCKS5, with an encrypted username and password, Test connection, a status pill and sidebar badge, a 5-minute health check, live on/off without a restart, and an optional direct fallback.

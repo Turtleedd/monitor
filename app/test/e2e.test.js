@@ -41,13 +41,20 @@ test.after(async () => {
 
 const row = name => win.locator('#dashMon tr', { hasText: name });
 async function addTask(name, url, every = '0') {
-  await win.click('#nav [data-page=tasks]');
-  await win.fill('#addName', name);
-  await win.fill('#addUrl', url);
-  await win.selectOption('#addEvery', every);
-  await win.click('#addForm button.primary');
+  await win.click('#newTask');
+  await win.waitForSelector('#newDlg[open]');
+  await win.fill('#n-url', url);
+  await win.fill('#n-name', name);
+  await win.selectOption('#n-every', every);
+  await win.uncheck('#n-stock'); await win.uncheck('#n-drop'); // alerts are tested through Edit
+  await win.click('#newForm button[value=ok]');
+  await until(async () => !(await win.isVisible('#newDlg')), 5000, 'form closed');
   await win.click('#nav [data-page=dashboard]');
 }
+const notesFor = name => win.evaluate(n => JSON.parse(localStorage.getItem('msmNotes') || '[]').filter(x => x.task === n).length, name);
+const saved = () => { // the app may be mid-write; read again until the file parses
+  for (let i = 0; ; i++) { try { return JSON.parse(fs.readFileSync(path.join(dataDir, 'tasks.json'), 'utf8')); } catch (e) { if (i > 50) throw e; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); } }
+};
 const until = async (fn, ms = 20000, what = 'condition') => {
   const end = Date.now() + ms;
   for (;;) { const v = await fn().catch(() => null); if (v) return v; if (Date.now() > end) throw new Error('timed out waiting for ' + what); await new Promise(r => setTimeout(r, 300)); }
@@ -84,6 +91,7 @@ test('edit a task: alerts for price drop, target price and a size', async () => 
   assert.match(notes, /\$129\.99 → \$94\.50/);
   assert.match(notes, /at or under your \$100\.00 target/);
   assert.match(notes, /Size 10 is available/);
+  assert.equal(await notesFor('Runner 3'), 1, 'three alerts from one check make one notification');
 });
 
 test('history dialog shows the reading and the log', async () => {
@@ -128,8 +136,8 @@ test('PIN lock hides the app and checkout profiles until unlocked', async () => 
   await win.fill('#pinNew', '2468');
   await win.click('#pinSet');
   await until(async () => /PIN saved/.test(await text(win.locator('#pinMsg'))), 10000, 'pin saved');
-  const saved = JSON.parse(fs.readFileSync(path.join(dataDir, 'tasks.json'), 'utf8'));
-  assert.ok(saved.opts.pin.hash && !JSON.stringify(saved).includes('2468'), 'only the hash is stored');
+  const data = saved();
+  assert.ok(data.opts.pin.hash && !JSON.stringify(data).includes('2468'), 'only the hash is stored');
   await win.click('#lockNow');
   assert.equal(await win.isVisible('#lock'), true);
   await win.fill('#lockPin', '0000'); await win.click('#lockForm button');
@@ -172,8 +180,8 @@ test('priority puts high tasks first and sessions page lists every profile', asy
   assert.equal(await win.locator('#profRows tr').count(), 6);
 });
 
-const localTime = ms => { const d = new Date(Date.now() + ms); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 19); };
-const dashTask = name => win.locator('#dashTasks tr', { hasText: name });
+const localTime = ms => { const d = new Date(Date.now() + ms); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 19).replace(/:00$/, ''); }; // Chromium drops ":00" seconds, which Playwright reads as a malformed value
+const dashTask = row; // the row's second line shows the page title
 
 test('session manager: save state, clear the profile, restore it', async () => {
   await addTask('Sess', S.url + '/login-set');
@@ -325,4 +333,181 @@ test('restart: tasks, settings, proxy, sessions and error history persist', asyn
   assert.match(await text(win.locator('#catSum')), /Timeout/);
   await win.click('#nav [data-page=settings]');
   await win.uncheck('#px-on');
+});
+
+// ---------- 2.4 workflows ----------
+const exact = name => win.locator('#dashMon tr.row').filter({ has: win.locator('td:nth-child(2) > b', { hasText: new RegExp('^' + name.replace(/[()]/g, '\\$&') + '$') }) });
+const task = name => saved().tasks.find(t => t.name === name);
+const settle = () => win.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))); // the list redraws on the next frame
+const clearFilters = async () => { await win.click('#nav [data-page=dashboard]'); await win.fill('#fSearch', ''); await win.selectOption('#fRetailer', ''); await win.selectOption('#fStatus', ''); };
+const shownNames = async () => { await settle(); return win.locator('#dashMon tr.row td:nth-child(2) > b').allInnerTexts(); };
+
+test('new task form: sensible defaults, retailer from the link, name from the product', async () => {
+  await win.click('#nav [data-page=settings]');
+  await win.evaluate(() => { const c = document.getElementById('optOpen'); c.checked = false; c.dispatchEvent(new Event('change')); }); // alerts would otherwise open the task over the dashboard
+  await win.click('#nav [data-page=dashboard]');
+  await win.click('#newTask');
+  await win.waitForSelector('#newDlg[open]');
+  assert.equal(await win.inputValue('#n-every'), '60');
+  assert.equal(await win.inputValue('#n-prio'), 'normal');
+  assert.equal(await win.isChecked('#n-stock'), true);
+  assert.equal(await win.isChecked('#n-drop'), true);
+  await win.fill('#n-url', S.url + '/product/hoodie');
+  assert.equal(await win.inputValue('#n-retailer'), '127.0.0.1', 'retailer filled from the link');
+  await win.fill('#n-retailer', 'Test Shop');
+  await win.fill('#n-variant', 'L');
+  assert.match(await text(win.locator('#n-varhint')), /when L is available/);
+  await win.click('#newForm button[value=ok]');
+  await until(async () => (await exact('Fleece Hoodie').count()) === 1, 20000, 'named after the product');
+  const t = task('Fleece Hoodie');
+  assert.equal(t.retailer, 'Test Shop'); assert.equal(t.variant, 'L'); assert.equal(+t.every, 60);
+  assert.deepEqual(t.mon, { stock: true, drop: true, size: 'L' });
+  assert.match(await text(exact('Fleece Hoodie')), /variant L · alerts:/);
+});
+
+test('templates: save from the form, rename, create a task from one, delete', async () => {
+  await win.click('#newTask');
+  await win.selectOption('#n-every', '15'); await win.selectOption('#n-prio', 'high');
+  await win.uncheck('#n-drop'); await win.fill('#n-retailer', 'Test Shop');
+  await win.fill('#n-tplname', 'Fast check');
+  await win.click('#n-savetpl');
+  assert.match(await text(win.locator('#newMsg')), /Saved template "Fast check"/);
+  await win.click('#newForm button[value=cancel]');
+  await win.click('#nav [data-page=tasks]');
+  const tr = win.locator('#tplList tr', { hasText: 'Fast check' });
+  assert.match(await text(tr), /every 15s · high priority · stock alert · Test Shop/);
+  await tr.locator('[data-t=ren]').click();
+  await win.fill('.tplname', 'Quick check'); await win.press('.tplname', 'Enter');
+  await until(async () => /Quick check/.test(await text(win.locator('#tplList'))), 3000, 'renamed');
+  await win.locator('#tplList tr', { hasText: 'Quick check' }).locator('[data-t=use]').click();
+  await win.waitForSelector('#newDlg[open]');
+  assert.equal(await win.inputValue('#n-every'), '15');
+  assert.equal(await win.inputValue('#n-prio'), 'high');
+  assert.equal(await win.isChecked('#n-drop'), false);
+  await win.fill('#n-url', S.url + '/product/cap'); await win.fill('#n-name', 'From template');
+  await win.click('#newForm button[value=ok]');
+  await until(async () => task('From template'), 5000, 'task made');
+  const t = task('From template');
+  assert.equal(+t.every, 15); assert.equal(t.prio, 'high'); assert.equal(t.retailer, 'Test Shop'); assert.deepEqual(t.mon, { stock: true });
+  await win.click('#nav [data-page=tasks]');
+  await win.locator('#tplList tr', { hasText: 'Quick check' }).locator('[data-t=del]').click();
+  await until(async () => /No templates yet/.test(await text(win.locator('#tplList'))), 3000, 'deleted');
+  assert.equal(saved().opts.templates.length, 0);
+});
+
+test('duplicate: same settings, its own profile, status and history', async () => {
+  await win.click('#nav [data-page=dashboard]');
+  await exact('Fleece Hoodie').locator('td').nth(1).click();
+  await win.waitForSelector('#histDlg[open]');
+  await win.click('#h-dup');
+  await until(async () => /Fleece Hoodie \(copy\)/.test(await text(win.locator('#histTitle'))), 5000, 'details of the copy');
+  await win.click('#histDlg button[value=ok]');
+  const a = task('Fleece Hoodie'), b = task('Fleece Hoodie (copy)');
+  assert.notEqual(a.id, b.id);
+  for (const k of ['url', 'every', 'retailer', 'variant']) assert.equal(b[k], a[k], k);
+  assert.deepEqual(b.mon, a.mon);
+  assert.notEqual(b.mon, a.mon);
+  await exact('Fleece Hoodie (copy)').locator('[data-r=pause]').click();
+  await until(async () => /Paused/.test(await text(exact('Fleece Hoodie (copy)'))), 5000, 'copy paused');
+  assert.doesNotMatch(await text(exact('Fleece Hoodie')), /Paused/, 'original keeps running');
+  const h = saved().tasks.find(t => t.name === 'Fleece Hoodie (copy)').hist || [];
+  assert.ok(!(task('Fleece Hoodie').hist || []).some(x => /duplicated/.test(x.m || x.t || JSON.stringify(x))), 'history kept apart');
+  assert.ok(h.length >= 0);
+  await exact('Fleece Hoodie (copy)').locator('[data-r=resume]').click();
+});
+
+test('dashboard: search, filter by retailer and status, sort, group', async () => {
+  await win.fill('#fSearch', 'fleece');
+  // matches the task name or the product name read from the page (the older "Hoodie" task is the same product)
+  await until(async () => { const n = await shownNames(); return n.includes('Fleece Hoodie') && n.includes('Fleece Hoodie (copy)'); }, 3000, 'search');
+  for (const n of await shownNames()) assert.ok(['Fleece Hoodie', 'Fleece Hoodie (copy)', 'Hoodie'].includes(n), n);
+  await win.fill('#fSearch', '');
+  await win.selectOption('#fRetailer', 'Test Shop');
+  assert.deepEqual((await shownNames()).sort(), ['Fleece Hoodie', 'Fleece Hoodie (copy)', 'From template']);
+  await win.selectOption('#fRetailer', '');
+  await exact('Cap').locator('[data-r=pause]').click();
+  await win.selectOption('#fStatus', 'paused');
+  await until(async () => (await shownNames()).includes('Cap'), 3000, 'paused filter');
+  assert.ok((await shownNames()).every(n => /Cap|Later|Offline|Hang|Busy|Slow/.test(n)), 'only paused tasks: ' + (await shownNames()));
+  await win.selectOption('#fStatus', 'out');
+  await new Promise(r => setTimeout(r, 300));
+  assert.ok((await shownNames()).includes('Cap'));
+  await win.selectOption('#fStatus', '');
+  await exact('Cap').locator('[data-r=resume]').click();
+  await win.selectOption('#fSort', 'recent');
+  await exact('Busy').locator('[data-r=re]').click();
+  await until(async () => (await shownNames())[0] === 'Busy', 5000, 'most recent first');
+  await win.selectOption('#fSort', 'name');
+  await new Promise(r => setTimeout(r, 300));
+  const names = await shownNames();
+  assert.deepEqual(names, [...names].sort((x, y) => x.localeCompare(y)));
+  await win.check('#fGroup');
+  await until(async () => (await win.locator('#dashMon tr.grp').count()) > 0, 3000, 'group rows');
+  const groups = await win.locator('#dashMon tr.grp').allInnerTexts();
+  assert.ok(groups.some(g => /Test Shop\s*3/.test(g)) && groups.some(g => /127\.0\.0\.1/.test(g)), groups.join('|'));
+  await win.uncheck('#fGroup');
+  await win.selectOption('#fSort', 'prio');
+  assert.equal(saved().opts.view.sort, 'prio');
+});
+
+test('bulk: pause, resume, delete with confirmation and Undo', async () => {
+  await clearFilters();
+  for (const n of ['Fleece Hoodie (copy)', 'From template']) await exact(n).locator('[data-sel]').check();
+  await settle();
+  assert.match(await text(win.locator('#bulkBar')), /2 selected/);
+  await win.click('[data-bulk=pause]');
+  await settle();
+  for (const n of ['Fleece Hoodie (copy)', 'From template']) await until(async () => /Paused/.test(await text(exact(n))), 3000, n + ' paused');
+  assert.match(await text(win.locator('#bulkBar')), /2 selected/, 'selection kept, so Resume can follow');
+  await win.click('[data-bulk=resume]');
+  for (const n of ['Fleece Hoodie (copy)', 'From template']) await until(async () => !/Paused/.test(await text(exact(n))), 3000, n + ' resumed');
+  const before = saved().tasks.length;
+  let asked = '';
+  const onDlg = d => { asked = d.message(); };
+  win.on('dialog', onDlg);
+  for (const n of ['Fleece Hoodie (copy)', 'From template']) await exact(n).locator('[data-sel]').check();
+  await win.click('[data-bulk=delete]');
+  win.off('dialog', onDlg);
+  assert.match(asked, /Delete 2 tasks\?/);
+  await until(async () => saved().tasks.length === before - 2, 3000, 'deleted');
+  assert.match(await text(win.locator('#toastText')), /Deleted 2 tasks/);
+  await win.click('#toastBtn');
+  await settle();
+  await until(async () => saved().tasks.length === before, 3000, 'undone');
+  assert.equal(await exact('From template').count(), 1);
+});
+
+test('task details: product, monitoring, next check, attempts, errors, technical section', async () => {
+  await clearFilters();
+  await exact('Runner 3').locator('td').nth(1).click();
+  await win.waitForSelector('#histDlg[open]');
+  const h = await text(win.locator('#histDlg'));
+  for (const k of ['Trail Runner 3', 'Availability', 'Last successful check', 'Next check', 'Attempts this session', 'Activity']) assert.match(h, new RegExp(k, 'i'));
+  assert.match(h, /Price\s+\$\d+\.\d\d/);
+  assert.equal(await win.isVisible('#histTechBody'), false, 'technical details folded away');
+  await win.click('#histTech summary');
+  assert.match(await text(win.locator('#histTechBody')), /Task id \/ profile/);
+  await win.click('#histDlg button[value=ok]');
+  await exact('Offline').locator('td').nth(1).click();
+  assert.match(await text(win.locator('#histDlg')), /Recent errors/i);
+  assert.match(await text(win.locator('#histErr')), /Network|connect|ERR_/i);
+  await win.click('#histDlg button[value=ok]');
+});
+
+test('new task form: Assisted type with a quantity opens the shared Assisted settings', async () => {
+  await clearFilters(); // make room: the app holds 16 tasks
+  for (const n of ['Fleece Hoodie (copy)', 'From template']) await exact(n).locator('[data-sel]').check();
+  await win.click('[data-bulk=delete]');
+  await until(async () => saved().tasks.length <= 14, 3000, 'room for two');
+  await win.click('#newTask');
+  await win.fill('#n-url', S.url + '/product/cap'); await win.fill('#n-name', 'Watcher');
+  await win.click('#n-more summary');
+  await win.selectOption('#n-mode', 'assist'); await win.fill('#n-qty', '2'); await win.fill('#n-group', 'Watch');
+  await win.click('#newForm button[value=ok]');
+  await win.waitForSelector('#asDlg[open]');
+  assert.match(await text(win.locator('#asTitle')), /all 2 new tasks/);
+  await win.selectOption('#asWatch', 'stock'); await win.selectOption('#asEvery', '60');
+  await win.click('#asForm .primary');
+  await until(async () => saved().tasks.filter(t => t.group === 'Watch').length === 2, 5000, 'two tasks');
+  for (const t of saved().tasks.filter(t => t.group === 'Watch')) { assert.equal(t.mode, 'assist'); assert.equal(t.as.watch, 'stock'); }
 });

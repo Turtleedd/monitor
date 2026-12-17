@@ -33,28 +33,27 @@
    <div class="stat stock"><span>In stock</span><b id="sStock">0</b></div>
   </div>
   <p class="lead" id="strictNote" style="margin:8px 0 0"></p>
-  <div class="box" style="margin:14px 0"><div class="boxh"><h2>Product monitor</h2><span class="sub">Stock and price are read from each task's page every time it loads. Click a row for its details and history.</span></div>
-   <div class="tblwrap"><table class="tbl full mon"><thead><tr><th></th><th>Task</th><th>Stock</th><th>Price</th><th>Alerts</th><th>Last check</th><th>Status</th><th></th></tr></thead><tbody id="dashMon"></tbody></table></div></div>
-  <div class="cols">
-   <div><div class="box"><div class="boxh"><h2>Manual tasks</h2><button data-go="tasks">View all</button></div><table class="tbl"><tbody id="dashTasks"></tbody></table></div>
-   <div class="box" style="margin-top:14px"><div class="boxh"><h2>Assisted tasks</h2><button data-go="tasks">View all</button></div><table class="tbl"><tbody id="dashAssist"></tbody></table></div></div>
-   <div><div class="box"><div class="boxh"><h2>Notifications</h2><button id="notesClear">Clear</button></div><ol id="notes" class="loglist"></ol></div>
-   <div class="box" style="margin-top:14px"><div class="boxh"><h2>Activity</h2></div><ol id="log"></ol></div></div>
+  <div class="box mainlist">
+   <div class="toolbar">
+    <input id="fSearch" type="search" placeholder="Search products" aria-label="Search products" spellcheck="false">
+    <select id="fRetailer" aria-label="Retailer"><option value="">All retailers</option></select>
+    <select id="fStatus" aria-label="Status"><option value="">All statuses</option><option value="need">Needs you</option><option value="run">Running</option><option value="in">In stock</option><option value="out">Sold out</option><option value="err">Errors and retries</option><option value="paused">Paused</option><option value="sched">Scheduled</option></select>
+    <select id="fSort" aria-label="Sort"><option value="prio">Sort: priority</option><option value="recent">Sort: recent activity</option><option value="name">Sort: name</option><option value="price">Sort: price</option></select>
+    <label class="toggle"><input type="checkbox" id="fGroup"> Group by retailer</label>
+   </div>
+   <div class="bulkbar" id="bulkBar" hidden><b id="bulkN"></b><button data-bulk="pause">Pause</button><button data-bulk="resume">Resume</button><button data-bulk="delete" class="x">Delete…</button><button data-bulk="none">Clear selection</button></div>
+   <div class="tblwrap"><table class="tbl full mon"><thead><tr><th><input type="checkbox" id="selAll" aria-label="Select all shown"></th><th>Task</th><th>Retailer</th><th>Stock</th><th>Price</th><th>Last check</th><th>Status</th><th></th></tr></thead><tbody id="dashMon"></tbody></table></div>
+  </div>
+  <div class="cols even">
+   <div class="box"><div class="boxh"><h2>Notifications</h2><button id="notesClear">Clear</button></div><ol id="notes" class="loglist"></ol></div>
+   <div class="box"><div class="boxh"><h2>Activity</h2></div><ol id="log"></ol></div>
   </div>
  </section>
 
  <section id="page-tasks" class="page">
-  <form id="addForm" class="addrow">
-   <input id="addName" placeholder="Task name" aria-label="Task name" autocomplete="off">
-   <input id="addGroup" list="groupList" placeholder="Group" aria-label="Group" autocomplete="off" style="flex:0 1 160px">
-   <datalist id="groupList"></datalist>
-   <input id="addUrl" placeholder="Web address, like amazon.com" aria-label="Web address" autocomplete="off" spellcheck="false">
-   <select id="addEvery" aria-label="Auto-refresh"><option value="0">No refresh</option><option value="30">Every 30s</option><option value="60">Every 1m</option><option value="300">Every 5m</option><option value="900">Every 15m</option></select>
-   <label class="qtyf" title="How many identical tasks to add">Qty <input id="addQty" type="number" min="1" max="16" value="1" aria-label="How many tasks"></label>
-   <select id="addMode" aria-label="Task type"><option value="manual">Manual</option><option value="assist">Assisted</option></select>
-   <button class="primary">Add task</button>
-  </form>
+  <datalist id="groupList"></datalist>
   <div id="groups"></div>
+  <div class="box" id="tplBox"><div class="boxh"><h2>Templates</h2><span class="sub">Saved settings for new tasks. Make one from the New task form or from a task's details.</span></div><div id="tplList"></div></div>
   <form id="allForm" class="addrow"><input id="allUrl" placeholder="Open one address in every task" aria-label="Open one address in every task" spellcheck="false"><button>Open in all</button><button type="button" id="reloadAll">Reload all</button></form>
  </section>
 
@@ -250,6 +249,33 @@
   <div class="addrow" style="justify-content:flex-end"><button value="cancel" formnovalidate>Cancel</button><button class="primary" id="cookieGo" value="go">Import</button></div>
  </form>
 </dialog>
+<dialog id="newDlg">
+ <form method="dialog" id="newForm">
+  <div class="dlgh"><h2>New task</h2><label class="inline">Template <select id="n-tpl" aria-label="Template"><option value="">None</option></select></label></div>
+  <div class="wgrid">
+   <label style="grid-column:1/-1">Product link<input id="n-url" placeholder="https://store.example.com/product/…" spellcheck="false" autocomplete="off"></label>
+   <label>Product name<input id="n-name" placeholder="Read from the page if left empty" autocomplete="off"></label>
+   <label>Retailer<input id="n-retailer" placeholder="From the link" autocomplete="off" list="retailerList"></label>
+   <label>Variant (size or color)<input id="n-variant" placeholder="for example 10, or Black" autocomplete="off"></label>
+   <label>Check every<select id="n-every"><option value="15">15 seconds</option><option value="30">30 seconds</option><option value="60">1 minute</option><option value="300">5 minutes</option><option value="900">15 minutes</option><option value="0">Don't check</option></select></label>
+   <label>Priority<select id="n-prio"><option value="high">High</option><option value="normal">Normal</option><option value="low">Low</option></select></label>
+  </div>
+  <datalist id="retailerList"></datalist>
+  <div class="checks"><label class="toggle"><input type="checkbox" id="n-stock"> Alert me when it's in stock<span class="sub" id="n-varhint"></span></label>
+  <label class="toggle"><input type="checkbox" id="n-drop"> Alert me when the price drops</label></div>
+  <details id="n-more"><summary>Schedule and more options</summary>
+   <div class="wgrid">
+    <label>Start at (optional)<input type="datetime-local" id="n-start" step="1"></label>
+    <label>Stop at (optional)<input type="datetime-local" id="n-stop" step="1"></label>
+    <label>Group<input id="n-group" list="groupList" placeholder="Main" autocomplete="off"></label>
+    <label>Type<select id="n-mode"><option value="manual">Manual</option><option value="assist">Assisted (finder, queue, fill)</option></select></label>
+    <label>How many copies<input id="n-qty" type="number" min="1" max="16" value="1"></label>
+   </div>
+  </details>
+  <p class="sub" id="newMsg"></p>
+  <div class="addrow dlgfoot"><input id="n-tplname" placeholder="Template name" aria-label="Template name" autocomplete="off"><button type="button" id="n-savetpl">Save as template</button><span class="grow"></span><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">Create task</button></div>
+ </form>
+</dialog>
 <dialog id="editDlg">
  <form method="dialog" id="editForm">
   <h2 id="editTitle">Edit task</h2>
@@ -280,10 +306,12 @@
 </dialog>
 <dialog id="histDlg">
  <form method="dialog">
-  <h2 id="histTitle">Task history</h2>
+  <div class="dlgh"><h2 id="histTitle">Task</h2><span id="histPill" class="pill"></span></div>
   <div id="histNow"></div>
-  <ol id="histList" class="loglist"></ol>
-  <div class="addrow" style="justify-content:flex-end"><button type="button" id="h-shot">Take screenshot</button><button type="button" id="h-edit">Edit task</button><button class="primary" value="ok">Close</button></div>
+  <h3>Recent errors</h3><ol id="histErr" class="loglist short"></ol>
+  <h3>Activity</h3><ol id="histList" class="loglist"></ol>
+  <details id="histTech"><summary>Technical details</summary><div id="histTechBody"></div></details>
+  <div class="addrow dlgfoot"><button type="button" id="h-open">Open browser</button><button type="button" id="h-pause"></button><button type="button" id="h-dup">Duplicate</button><button type="button" id="h-tpl">Save as template</button><button type="button" id="h-edit">Edit</button><span class="grow"></span><button class="primary" value="ok">Close</button></div>
  </form>
 </dialog>
 <div id="lock" hidden>

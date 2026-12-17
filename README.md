@@ -29,7 +29,29 @@ See **[ARCHITECTURE.md](ARCHITECTURE.md)** for how it fits together, and **[CHAN
 
 **Install.** Download the zip for your computer from the project, unzip it, and open **Multi-site Monitor**. On a Mac, run `xattr -cr "/Applications/Multi-site Monitor.app"` once, because the build is unsigned.
 
-**Add tasks.** On **Tasks**, type a name and a web address, then press **Add task**. Each task gets its own browser profile, so sign in to a store once inside that task and it stays signed in. Use **Qty** to add several identical tasks, and **Group** to keep them together.
+**Add tasks.** Press **+ New task** (top right, on every page). Paste the product link; that's the only required field. The form fills in the rest with sensible defaults:
+- **Name:** leave it blank and the task takes the product's name from the page.
+- **Retailer:** filled from the link, and you can type your own (for example "Nike").
+- **Variant:** a size or colour. With the stock alert on, it also alerts when that variant is available.
+- **Check every:** your default interval (1 minute unless changed). **Priority:** Normal.
+- **Alert me when it's in stock** and **when the price drops** are on.
+- **More options** has start and stop times, group, Manual or Assisted, and Qty (several identical tasks).
+
+Each task gets its own browser profile, so sign in to a store once inside that task and it stays signed in.
+
+**Templates.** In the New task form, type a name next to **Save as template** to keep the current settings (interval, priority, alerts, retailer, variant, group, type). Pick a template at the top of the form to fill it in. Templates are listed on the **Tasks** page, where you can rename or delete them, or start a new task from one. **Save as template** in a task's details does the same from an existing task.
+
+**Duplicate.** **Duplicate** in a task's details makes a copy with the same settings. The copy is a separate task with its own browser profile, status and history.
+
+**Dashboard.** One task list with stock, price, last check and status for every task. Above it:
+- **Search** by task or product name.
+- **Filter** by retailer and by status (needs you, running, in stock, sold out, errors, paused, scheduled).
+- **Sort** by priority, most recent activity, name or price, and **Group by retailer**. Sort and grouping are remembered.
+- Tick tasks (or the header box for all shown) to **Pause**, **Resume** or **Delete** them together. Delete asks first and can be undone for 8 seconds.
+
+Notifications and Activity sit below the list.
+
+**Task details.** Click a task's row. The details show the product (name, retailer, variant, availability, price, sizes), monitoring (status, alerts, last successful check, next check, attempts this session, retries, schedule), recent errors and the activity history. **Technical details** (folded) has the profile id, page stage, reading source, load time, loading slot, saved failure counts and screenshots. Buttons: Open, Pause/Resume, Duplicate, Save as template, Edit.
 
 **Watch a product.** Open the product page in a task and press **Edit** on the Dashboard or Tasks page. Under **Alert me when**, pick any of the following:
 - it's in stock (or back in stock)
@@ -40,13 +62,13 @@ See **[ARCHITECTURE.md](ARCHITECTURE.md)** for how it fits together, and **[CHAN
 - some text appears
 - the page changes
 
-The task then checks the page on its interval. Turning on an alert sets checks to every minute if they were off. Every load reads the product's name, price, stock and sizes. The reading comes from the store's structured product data where there is some, and from the visible page otherwise. The **Product monitor** table on the Dashboard shows the reading for every task.
+The task then checks the page on its interval. Turning on an alert sets checks to every minute if they were off. Every load reads the product's name, price, stock and sizes. The reading comes from the store's structured product data where there is some, and from the visible page otherwise. The Dashboard list shows the reading for every task. One check that trips several alerts sends one notification, and the same alert isn't repeated until you've dealt with it.
 
 **When something needs you.** Alerts go to **Notifications** on the Dashboard and to **Needs you**. They can also play a sound, show a desktop notification and open the task (turn these on in **Needs you**). When a task hits a robot check or a blocked page, it **holds**: nothing refreshes and its page stays open for you. Solve the check yourself in the task. When the check is gone, the status says **Step cleared: press Resume**, and **Resume** carries on.
 
-**Controls per task:** Edit (name, address, group, check interval, priority, start and stop times, Manual or Assisted, alerts), Pause and Resume, Refresh, History (log, readings, per-session stats, saved failure counts and screenshots), and Close.
+**Controls per task:** Edit (name, address, retailer, variant, group, check interval, priority, start and stop times, Manual or Assisted, alerts), Pause and Resume, Refresh, Details, Duplicate, and Close.
 
-**Schedules.** Each task has its own check interval, plus an optional **Start at** (the page opens at that moment) and **Stop at** (the task pauses itself). Set them in **Edit**.
+**Schedules.** Each task has its own check interval, plus an optional **Start at** (the page opens at that moment) and **Stop at** (the task pauses itself). Set them in the New task form or in **Edit**. Start and stop times are checked every second, so they stay accurate after the computer sleeps and work any distance ahead.
 
 **Browser sessions** (Profiles page). Each task is its own browser profile. Cookies, sign-ins and storage are kept between restarts and never shared with another task. The sessions table shows each profile's status, cookies and last load. It has these buttons:
 - **Open:** the live browser, which you can use yourself.
