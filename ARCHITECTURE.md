@@ -84,7 +84,7 @@ Task object: `{id, name, url, every, zoom, c, group, wallet, mode: 'manual'|'ass
   - `highlightCart` / `pointAtCart` / `pointAtSize` outline elements and never click them.
   - `startAssist` / `stopAssist` start and stop tasks.
 - **Queue rule:** when `rt[id].st.stage === 'queue'`, nothing refreshes or navigates that task (`arm`, `kwStep`, `helpers` all check `inQueue`).
-- **Drop alerts:** `pollFeed` checks one account per tick in the `xfeed` webview. `readPosts` parses `article` elements. `onPost` decides what happens with a new post. `taskForLink` creates or opens a task, capped per site. `openSend` / `sendPlan` handle sending a link to several tasks. `STRICT_SITES` lists sites capped at `STRICT_CAP` tasks (1 by default, 2 at most, set from Drop alerts > Tasks per site), enforced in `add()`, `taskForLink()` and `sendPlan()`. Pages detected as blocked set `rt[id].blockUntil` (5-minute no-refresh cool-down) and pause Assisted.
+- **Drop alerts:** `pollFeed` checks one account per tick in the `xfeed` webview. `readPosts` parses `article` elements. `onPost` decides what happens with a new post. `taskForLink` creates or opens a task, capped per site. `openSend` / `sendPlan` handle sending a link to several tasks. `STRICT_SITES` lists sites capped at `STRICT_CAP` = 2 tasks, enforced in `add()`, `taskForLink()` and `sendPlan()`. Pages detected as blocked set `rt[id].blockUntil` (5-minute no-refresh cool-down) and pause Assisted.
 - Page-side helper functions are injected with `webview.executeJavaScript('(' + fn.toString() + ')(args)')`, so they must be self-contained, with no outside variables.
 
 ## Product limits (keep these)

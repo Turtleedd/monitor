@@ -2,7 +2,7 @@
 const KEY = 'msm-app-v1', MAX = 16;
 // Strict sites that flag many concurrent sessions. Hard cap enforced on create + drop-alert.
 const STRICT_SITES = ['pokemoncenter.com'];
-let STRICT_CAP = 1; // set from Drop alerts > Tasks per site (1 or 2); never more than 2
+const STRICT_CAP = 2;
 // Gentler crawl defaults to reduce "unusual activity" flags.
 const CRAWL_MAX = 12;
 const CRAWL_GAP = 4000; // fixed pause between pages
@@ -161,15 +161,18 @@ const timers = {};
 function arm(t) {
   clearInterval(timers[t.id]);
   if (!+t.every) return;
-  const interval = t.every * 1000;
+  // Jitter the interval slightly so multiple tasks don't fire in lockstep.
+  const base = t.every * 1000;
+  const jitter = Math.floor(base * 0.15);
+  const interval = base + Math.floor(Math.random() * jitter) - Math.floor(jitter / 2);
   timers[t.id] = setInterval(() => {
     const w = rt[t.id]?.wv, s = rt[t.id]?.st || {}, r = rt[t.id];
     if (!w) return;
     // Never refresh while holding a queue place, blocked, or on a page that already needs attention.
     if (s.stage === 'queue' || s.stage === 'blocked') return;
     if (t.mode === 'assist' && (t.paused || s.need || s.captcha || /^(searching|crawling|opening)$/.test(r?.kw || ''))) return;
-    // Don't reload cart / checkout pages (it can wipe what you've typed). Product pages still refresh so stock watching works.
-    if (['cart', 'checkout', 'filling', 'confirmed'].includes(s.stage)) return;
+    // Skip reload when already on a useful page (product / cart / checkout).
+    if (['product', 'cart', 'checkout', 'filling', 'confirmed'].includes(s.stage)) return;
     // Respect a recent block cool-down.
     if (r?.blockUntil && Date.now() < r.blockUntil) return;
     try { w.reload(); } catch (e) {}
@@ -874,7 +877,6 @@ function stopAssist(t) {
 // Opens each account's X page in its own signed-in profile, one at a time, and reads the newest posts.
 // A new post with a link and a drop/queue word sets up a task on that link. You join the queue yourself.
 const F = S.opts.feed;
-STRICT_CAP = Math.max(1, Math.min(2, +F.perSite || 1));
 let feedWv = null, feedItems = [], feedSeen = new Set(JSON.parse(localStorage.getItem('feedSeen') || '[]')), feedIdx = 0, feedTimer = null, feedPrimed = new Set();
 const feedUrl = a => /^https?:\/\//.test(a) ? a : 'https://x.com/' + a.replace(/^@/, '');
 function feedView() {
@@ -1002,7 +1004,6 @@ document.addEventListener('click', async e => {
 });
 function saveFeed() {
   F.on = $('feedOn').checked; F.every = +$('feedEvery').value || 60;
-  STRICT_CAP = Math.max(1, Math.min(2, +$('feedPer').value || 1));
   F.words = $('feedWords').value; F.sites = $('feedSites').value; F.perSite = +$('feedPer').value || 1; F.auto = $('feedAuto').checked;
   save(); feedView(); clearTimeout(feedTimer); if (F.on) pollFeed(); drawFeed();
   $('feedStatus').textContent = F.on ? 'Watching. The first check only notes the existing posts; alerts start with the next new post.' : 'Not watching.';
