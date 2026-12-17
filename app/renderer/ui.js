@@ -228,7 +228,7 @@ function paint() {
       ${full ? `<td><select class="wsel" data-r="wallet" aria-label="Checkout profile for ${esc(t.name)}">${walletOpts(t.wallet)}</select></td>` : ''}
       <td><span class="pill ${k}">${esc(l)}</span></td>
       ${full ? `<td class="sub">${ago(s.at)}</td><td class="sub">${every(t.every)}</td>` : ''}
-      <td><span class="acts">${s.captcha ? '<button data-r="open">Solve</button>' : `${full ? `<button data-r="peek">${S.peekId === t.id ? 'Hide preview' : 'Preview'}</button>` : ''}<button data-r="open">Expand</button>`}${t.mode === 'assist' && full ? '<button data-r="assist">Settings</button>' : ''}<button data-r="re">Refresh</button><button class="x" data-r="del" title="Close and delete this task">Close</button></span></td>
+      <td><span class="acts">${s.captcha ? '<button data-r="open">Solve</button>' : `${full ? `<button data-r="peek">${S.peekId === t.id ? 'Hide preview' : 'Preview'}</button>` : ''}<button data-r="open">Expand</button>`}${full ? (t.mode === 'assist' ? '<button data-r="assist">Settings</button>' : '<button data-r="assist" title="Turn on keywords, queue waiting, watching and auto-fill">Make assisted</button>') : ''}<button data-r="re">Refresh</button><button class="x" data-r="del" title="Close and delete this task">Close</button></span></td>
     </tr>${S.peekId === t.id ? `<tr class="peekrow"><td colspan="8"><div class="peekbar"><span class="sub">Live preview of ${esc(t.name)}, still running. Page scale</span>
       <select data-peek="scale" aria-label="Preview page scale">${[['fit', 'Fit page'], ['1', '100%'], ['0.75', '75%'], ['0.5', '50%'], ['0.33', '33%']].map(([v, l]) => `<option value="${v}" ${String(S.opts.peekScale) === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
       <select data-peek="size" aria-label="Preview size">${[['320', 'Small'], ['460', 'Medium'], ['640', 'Large']].map(([v, l]) => `<option value="${v}" ${String(S.opts.peekH || 460) === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
@@ -546,7 +546,7 @@ async function assistAfterLoad(t, prev, stage) {
 let asEditing = null;
 function editAssist(t) {
   asEditing = t; const a = t.as || {};
-  $('asTitle').textContent = 'Assisted settings: ' + t.name;
+  $('asTitle').textContent = (t.mode === 'assist' ? 'Assisted settings: ' : 'Make assisted: ') + t.name;
   $('asKw').value = a.keywords || ''; $('asStart').value = a.start || ''; $('asWatch').value = a.watch || ''; $('asText').value = a.text || ''; $('asEvery').value = String(t.every || 0);
   $('asCookies').checked = a.cookies !== false; $('asRegion').value = a.region || ''; $('asPay').checked = a.fillPay !== false; $('asLogin').checked = a.fillLogin !== false;
   $('asWallet').innerHTML = walletOpts(t.wallet); $('asText').hidden = $('asWatch').value !== 'text';
@@ -555,6 +555,7 @@ function editAssist(t) {
 $('asWatch').onchange = () => { $('asText').hidden = $('asWatch').value !== 'text'; if ($('asWatch').value && !+$('asEvery').value) $('asEvery').value = '30'; };
 $('asForm').onsubmit = e => {
   const t = asEditing; if (!t || e.submitter?.value === 'cancel') return;
+  t.mode = 'assist';
   t.as = { keywords: $('asKw').value.trim(), start: $('asStart').value, watch: $('asWatch').value, text: $('asText').value.trim(), cookies: $('asCookies').checked, region: $('asRegion').value.trim(), fillPay: $('asPay').checked, fillLogin: $('asLogin').checked };
   if (t.as.region) S.opts.region = t.as.region;
   t.every = +$('asEvery').value; t.wallet = $('asWallet').value || undefined;
