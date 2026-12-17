@@ -100,7 +100,7 @@ body.gridview .pane{position:relative;left:auto;top:auto;width:auto;height:var(-
 body.gridview .pane.out{position:fixed;left:-30000px;visibility:hidden}
 body.gridview .pane.alert{border-color:var(--coral);box-shadow:0 0 0 2px var(--coral)}
 body.gridview .pbar{padding:6px 8px;flex-wrap:wrap}
-body.gridview .pbar select,body.gridview .pbar .min,body.gridview .pbar [data-a=close]{display:none}
+body.gridview .pbar select,body.gridview .pbar .min,body.gridview .pbar form{display:none}
 body.gridview .pbar .nm{cursor:pointer;text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:3px}
 body.gridview .pstat{padding:4px 10px}
 .gridbar .field{gap:8px}
@@ -109,3 +109,20 @@ dialog{background:var(--card);color:var(--ink);border:1px solid var(--line);bord
 dialog::backdrop{background:#000a}
 dialog form{display:flex;flex-direction:column;gap:12px}
 textarea{background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:10px;font:12px/1.5 ui-monospace,Menlo,monospace;resize:vertical}
+
+/* checkout profiles */
+.wlist{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px}
+.wcard{background:var(--raise);border-radius:12px;padding:12px 14px;display:grid;gap:4px}
+.wcard b{font-size:14px}.wcard .acts{margin-top:6px}
+.wgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px}
+.wgrid label{display:grid;gap:4px;font-size:12px;color:var(--mute)}
+.wgrid label.wide{grid-column:span 2}
+.wgrid input{color:var(--ink)}
+h3{font-size:13px;margin:6px 0 0;color:var(--mute);font-weight:600}
+.pbar .lbl{width:auto;padding:0 10px;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;color:var(--ink);border-color:var(--line);background:var(--card)}
+.pbar .lbl svg{width:14px;height:14px}
+[hidden]{display:none!important}
+.pbar .lbl:hover{background:var(--raise)}
+.pbar .fill{background:var(--acc);border-color:var(--acc);color:#04221c;font-weight:600}
+.pbar .wsel{max-width:150px}
+body.gridview .pbar .wsel{display:none}

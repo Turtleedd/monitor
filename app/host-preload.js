@@ -8,5 +8,7 @@ contextBridge.exposeInMainWorld('monitorApp', {
   load: () => ipcRenderer.invoke('store-load'),
   save: text => ipcRenderer.invoke('store-save', text),
   version: () => ipcRenderer.invoke('app-version'),
-  importCookies: (id, list) => ipcRenderer.invoke('cookies-import', id, list)
+  importCookies: (id, list) => ipcRenderer.invoke('cookies-import', id, list),
+  secureLoad: () => ipcRenderer.invoke('secure-load'),
+  secureSave: text => ipcRenderer.invoke('secure-save', text)
 });

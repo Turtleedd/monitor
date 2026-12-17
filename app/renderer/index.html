@@ -53,6 +53,42 @@
   <div id="gridHost"></div>
  </section>
  <section id="page-profiles" class="page">
+  <div class="box"><div class="boxh"><h2>Checkout profiles</h2><button id="wNew">+ New checkout profile</button></div>
+   <p class="lead">Saved shipping, billing and card details, encrypted on this computer. Assign one to a task, then press <b>Autofill</b> on a checkout page to fill the form. You review and place the order yourself. The card security code (CVV) is never saved, so you type it at checkout.</p>
+   <div id="wList" class="wlist"></div>
+  </div>
+  <form id="wForm" class="box" hidden>
+   <div class="boxh"><h2 id="wTitle">New checkout profile</h2></div>
+   <div class="wgrid">
+    <label>Profile name<input id="w-label" required placeholder="Home address, Visa"></label>
+    <label>Email<input id="w-email" type="email" autocomplete="off"></label>
+    <label>Phone<input id="w-phone" autocomplete="off"></label>
+   </div>
+   <h3>Shipping address</h3>
+   <div class="wgrid">
+    <label>First name<input id="w-s-first"></label><label>Last name<input id="w-s-last"></label>
+    <label class="wide">Address line 1<input id="w-s-line1"></label><label class="wide">Address line 2<input id="w-s-line2"></label>
+    <label>City<input id="w-s-city"></label><label>State or province<input id="w-s-state"></label>
+    <label>ZIP or postal code<input id="w-s-zip"></label><label>Country<input id="w-s-country" placeholder="US"></label>
+   </div>
+   <label class="toggle"><input type="checkbox" id="w-same" checked> Billing address is the same as shipping</label>
+   <div class="wgrid" id="wBill" hidden>
+    <label>First name<input id="w-b-first"></label><label>Last name<input id="w-b-last"></label>
+    <label class="wide">Address line 1<input id="w-b-line1"></label><label class="wide">Address line 2<input id="w-b-line2"></label>
+    <label>City<input id="w-b-city"></label><label>State or province<input id="w-b-state"></label>
+    <label>ZIP or postal code<input id="w-b-zip"></label><label>Country<input id="w-b-country"></label>
+   </div>
+   <h3>Card</h3>
+   <div class="wgrid">
+    <label>Name on card<input id="w-c-name" autocomplete="off"></label>
+    <label>Card number<input id="w-c-number" inputmode="numeric" autocomplete="off"></label>
+    <label>Expiry month<input id="w-c-month" inputmode="numeric" placeholder="MM" maxlength="2"></label>
+    <label>Expiry year<input id="w-c-year" inputmode="numeric" placeholder="YYYY" maxlength="4"></label>
+   </div>
+   <p class="sub" id="wMsg"></p>
+   <div class="addrow" style="justify-content:flex-end"><button type="button" id="wCancel">Cancel</button><button class="primary">Save profile</button></div>
+  </form>
+  <h2 style="margin-top:6px">Browser profiles</h2>
   <p class="lead">Every task has its own browser profile, like a separate Chrome user. Logins, cookies, saved data and cache never mix between tasks. Clearing a profile signs that task out of everything.</p>
   <div class="box"><table class="tbl full"><thead><tr><th></th><th>Profile</th><th>Used by</th><th>Saved data</th><th></th></tr></thead><tbody id="profRows"></tbody></table></div>
  </section>

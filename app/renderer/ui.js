@@ -18,7 +18,7 @@ if (!S || !Array.isArray(S.tasks)) S = { tasks: [], opts: {} };
 S.tasks.forEach(t => { t.group = t.group || 'Main'; });
 S.opts = Object.assign({ sound: false, notify: false, open: true, every: 0, zoom: 1 }, S.opts);
 const rt = {}; // runtime state per task id (not saved)
-const save = () => { const j = JSON.stringify({ tasks: S.tasks.map(({ id, name, url, every, zoom, c, group }) => ({ id, name, url, every, zoom, c, group })), opts: S.opts }); try { API.save ? API.save(j) : localStorage.setItem(KEY, j); } catch (e) {} };
+const save = () => { const j = JSON.stringify({ tasks: S.tasks.map(({ id, name, url, every, zoom, c, group, wallet }) => ({ id, name, url, every, zoom, c, group, wallet })), opts: S.opts }); try { API.save ? API.save(j) : localStorage.setItem(KEY, j); } catch (e) {} };
 const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return ''; } };
 const norm = v => { v = v.trim(); if (!v) return ''; if (!/^https?:\/\//i.test(v)) v = /\s/.test(v) || !/\./.test(v) ? 'https://www.bing.com/search?q=' + encodeURIComponent(v) : 'https://' + v; return v; };
 const time = t => t ? new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' }) : '';
@@ -35,6 +35,7 @@ function label(t) {
   if (!t.url) return ['', 'Empty'];
   if (s.captcha) return ['bad', 'Needs you: ' + s.captcha];
   if (s.err) return ['bad', 'Error: ' + s.err];
+  if (s.stage && STAGES[s.stage]) return STAGES[s.stage];
   if (s.signin) return ['warn', 'Sign-in page'];
   if (s.state === 'loading') return ['load', 'Loading'];
   if (s.state === 'loaded') return ['ok', 'Running'];
@@ -65,13 +66,15 @@ function build(t) {
   el.className = 'pane'; el.id = 'pane-' + t.id;
   el.innerHTML = `<div class="pbar">
     <span class="dot" style="background:${COLORS[t.c]}"></span><span class="nm">${esc(t.name)}</span>
-    <button class="ib" data-a="back" title="Back">${ic('back')}</button><button class="ib" data-a="fwd" title="Forward">${ic('fwd')}</button><button class="ib" data-a="re" title="Reload">${ic('re')}</button>
+    <button class="ib" data-a="back" title="Back">${ic('back')}</button><button class="ib" data-a="fwd" title="Forward">${ic('fwd')}</button><button class="ib lbl" data-a="re" title="Refresh this task">${ic('re')} Refresh</button>
     <form><input class="url" id="url-${t.id}" spellcheck="false" placeholder="Type a web address or search" aria-label="Address"></form>
     <select class="every" id="every-${t.id}" aria-label="Auto-refresh"><option value="0">Refresh off</option><option value="30">Every 30s</option><option value="60">Every 1m</option><option value="300">Every 5m</option><option value="900">Every 15m</option></select>
     <select class="zoom" id="zoom-${t.id}" aria-label="Zoom"><option value="1">100%</option><option value="0.9">90%</option><option value="0.75">75%</option><option value="0.6">60%</option><option value="0.5">50%</option></select>
     <button class="ib" data-a="out" title="Open in your normal browser">${ic('out')}</button>
+    <select class="wsel" id="wsel-${t.id}" aria-label="Checkout profile" title="Checkout profile used by Autofill"></select>
+    <button class="fill" data-a="fill" title="Fill this page's checkout form from the task's checkout profile">Autofill</button>
     <button class="min" data-a="min" title="Minimize, keeps running">Minimize</button>
-    <button class="ib" data-a="close" title="Delete task">${ic('x')}</button>
+    <button class="ib lbl" data-a="close" title="Close and delete this task">${ic('x')} Close</button>
   </div>
   <div class="pstat"><span>Profile: ${esc(t.name)}</span><span class="pst"></span></div>
   <div class="stage"></div>`;
@@ -92,7 +95,9 @@ function build(t) {
     if (a === 'out' && (rt[t.id].st.live || t.url)) window.open(rt[t.id].st.live || t.url);
     if (a === 'min') openTask(null);
     if (a === 'close') remove(t);
+    if (a === 'fill') autofill(t);
   });
+  el.querySelector('.wsel').onchange = e => { t.wallet = e.target.value || undefined; save(); draw(); };
   el.querySelector('.nm').onclick = () => { if (document.body.classList.contains('gridview')) openTask(t.id); };
   panes.appendChild(el);
   rt[t.id] = { el, st: {}, wv: null };
@@ -117,9 +122,9 @@ function load(t, force) {
       setSt(t, { live: u });
     };
     w.addEventListener('did-start-loading', () => setSt(t, { state: 'loading', err: '' }));
-    w.addEventListener('did-stop-loading', () => { const first = r.st.state !== 'loaded'; setSt(t, { state: 'loaded', at: Date.now() }); if (first && !r.st.err) log(t, 'loaded ' + host(r.st.live || t.url)); });
+    w.addEventListener('did-stop-loading', () => { classify(t); const first = r.st.state !== 'loaded'; setSt(t, { state: 'loaded', at: Date.now() }); if (first && !r.st.err) log(t, 'loaded ' + host(r.st.live || t.url)); });
     w.addEventListener('did-fail-load', e => { if (e.isMainFrame && e.errorCode !== -3) setSt(t, { err: (e.errorDescription || "page didn't load").replace(/^ERR_/, '').replace(/_/g, ' ').toLowerCase() }); });
-    w.addEventListener('did-navigate', e => nav(e.url));
+    w.addEventListener('did-navigate', e => { r.code = e.httpResponseCode; nav(e.url); });
     w.addEventListener('did-navigate-in-page', e => { if (e.isMainFrame) nav(e.url); });
     w.addEventListener('page-title-updated', e => setSt(t, { title: String(e.title || '').slice(0, 200) }));
     w.addEventListener('dom-ready', () => { try { w.setZoomFactor(+t.zoom || 1); } catch (e) {} });
@@ -184,16 +189,16 @@ function paint() {
       <td><span class="dot" style="background:${COLORS[t.c]}"></span></td>
       <td><b>${esc(t.name)}</b>${s.title ? `<div class="sub">${esc(s.title)}</div>` : ''}</td>
       <td>${esc(host(s.live || t.url) || '—')}</td>
-      ${full ? `<td class="sub">${esc(t.name)}</td>` : ''}
+      ${full ? `<td><select class="wsel" data-r="wallet" aria-label="Checkout profile for ${esc(t.name)}">${walletOpts(t.wallet)}</select></td>` : ''}
       <td><span class="pill ${k}">${esc(l)}</span></td>
       ${full ? `<td class="sub">${ago(s.at)}</td><td class="sub">${every(t.every)}</td>` : ''}
-      <td><span class="acts">${s.captcha ? '<button data-r="open">Solve</button>' : `<button data-r="open">${S.openId === t.id ? 'Minimize' : 'Open'}</button>`}${full ? `<button data-r="re">Reload</button><button class="x" data-r="del" title="Delete task">Delete</button>` : ''}</span></td>
+      <td><span class="acts">${s.captcha ? '<button data-r="open">Solve</button>' : `<button data-r="open">${S.openId === t.id ? 'Minimize' : 'Open'}</button>`}<button data-r="re">Refresh</button><button class="x" data-r="del" title="Close and delete this task">Close</button></span></td>
     </tr>`;
   };
   const none = `<tr><td colspan="8" class="empty">No tasks yet. Add one with + New task.</td></tr>`;
   $('dashTasks').innerHTML = T.length ? T.map(t => row(t, false)).join('') : none;
   const G = [...new Set(T.map(t => t.group))];
-  $('groups').innerHTML = T.length ? G.map(g => { const ts = T.filter(t => t.group === g); return `<div class="box group"><div class="ghead"><h2>${esc(g)}</h2><span class="sub">${ts.length} task${ts.length === 1 ? '' : 's'}</span><button data-g="grid" data-group="${esc(g)}">View in grid</button><button data-g="cookies" data-group="${esc(g)}">Import cookies</button></div><table class="tbl full"><thead><tr><th></th><th>Task</th><th>Site</th><th>Profile</th><th>Status</th><th>Last loaded</th><th>Refresh</th><th></th></tr></thead><tbody>${ts.map(t => row(t, true)).join('')}</tbody></table></div>`; }).join('') : `<div class="box"><table class="tbl"><tbody>${none}</tbody></table></div>`;
+  $('groups').innerHTML = T.length ? G.map(g => { const ts = T.filter(t => t.group === g); return `<div class="box group"><div class="ghead"><h2>${esc(g)}</h2><span class="sub">${ts.length} task${ts.length === 1 ? '' : 's'}</span><button data-g="grid" data-group="${esc(g)}">View in grid</button><button data-g="cookies" data-group="${esc(g)}">Import cookies</button></div><table class="tbl full"><thead><tr><th></th><th>Task</th><th>Site</th><th>Checkout profile</th><th>Status</th><th>Last loaded</th><th>Refresh</th><th></th></tr></thead><tbody>${ts.map(t => row(t, true)).join('')}</tbody></table></div>`; }).join('') : `<div class="box"><table class="tbl"><tbody>${none}</tbody></table></div>`;
   $('groupList').innerHTML = G.map(g => `<option value="${esc(g)}">`).join('');
   const gg = $('gridGroup'), keep = gg.value;
   gg.innerHTML = '<option value="">All groups</option>' + G.map(g => `<option value="${esc(g)}">${esc(g)}</option>`).join('');
@@ -203,6 +208,8 @@ function paint() {
   $('capList').innerHTML = need.length ? need.map(t => `<div class="capitem"><span class="dot" style="background:${COLORS[t.c]}"></span><b>${esc(t.name)}</b><span>${esc(st(t).captcha)} on ${esc(host(st(t).live || t.url))}</span><button class="primary" data-id="${esc(t.id)}">Solve</button></div>`).join('') : '<p class="empty">Nothing needs you right now. When a task shows a CAPTCHA or an "are you a robot" check, it appears here.</p>';
   $('profRows').innerHTML = T.length ? T.map(t => `<tr data-id="${esc(t.id)}"><td><span class="dot" style="background:${COLORS[t.c]}"></span></td><td><b>${esc(t.name)}</b><div class="sub">Own cookies, logins and storage</div></td><td>${esc(host(st(t).live || t.url) || '—')}</td><td class="sub">${st(t).signin ? 'Showing a sign-in page' : rt[t.id]?.cookies == null ? '…' : rt[t.id].cookies ? rt[t.id].cookies + ' cookies saved' : 'No cookies yet'}</td><td><span class="acts"><button data-r="open">Open</button><button class="x" data-r="wipe">Clear profile</button></span></td></tr>`).join('') : none;
   $('newTask').disabled = T.length >= MAX;
+  for (const t of T) { const sel = rt[t.id]?.el.querySelector('.wsel'); if (sel && document.activeElement !== sel) sel.innerHTML = walletOpts(t.wallet); }
+  drawWallets();
 }
 async function profInfo() {
   for (const t of S.tasks) {
@@ -210,6 +217,121 @@ async function profInfo() {
     if (n && rt[t.id]) rt[t.id].cookies = n.cookies;
   }
   draw();
+}
+
+// ---------- page stages (read from the address, title, status code and page text) ----------
+const STAGES = {
+  blocked: ['bad', 'Blocked by site'], queue: ['warn', 'In queue'], confirmed: ['ok', 'Order confirmed'],
+  checkout: ['load', 'At checkout'], filling: ['load', 'Checkout: entering details'], cart: ['load', 'In cart'], product: ['ok', 'On product page']
+};
+async function classify(t) {
+  const r = rt[t.id]; if (!r?.wv) return;
+  let info = {};
+  try { info = await r.wv.executeJavaScript(`(() => { const v = el => { const b = el.getBoundingClientRect(); return b.width > 0 && b.height > 0; };
+    const f = [...document.querySelectorAll('input,select')].filter(v).map(i => ((i.autocomplete||'') + ' ' + (i.name||'') + ' ' + (i.id||'')).toLowerCase()).join(' ');
+    return { title: document.title, text: (document.body ? document.body.innerText : '').slice(0, 4000).toLowerCase(), addr: /address|postal|zip|shipping/.test(f), card: /cc-|card|cvv|cvc/.test(f) }; })()`); } catch (e) {}
+  const u = (r.st.live || t.url || '').toLowerCase(), ti = (info.title || '').toLowerCase(), tx = info.text || '';
+  let st = '';
+  if ([401, 403, 429].includes(r.code) || /access denied|you have been blocked|request blocked|forbidden|not allowed to access/.test(ti + ' ' + tx.slice(0, 600))) st = 'blocked';
+  else if (/queue-it|waiting ?room|\/queue/.test(u) || /you are (now )?in (the )?(line|queue)|waiting room/.test(ti + ' ' + tx.slice(0, 800))) st = 'queue';
+  else if (/thank-?you|order-?confirm|confirmation|order-?complete|receipt/.test(u) || /thank you for your (order|purchase)|order (is )?confirmed|order number/.test(ti + ' ' + tx.slice(0, 1500))) st = 'confirmed';
+  else if (/checkout|\/shipping|\/payment|\/billing/.test(u)) st = info.addr || info.card ? 'filling' : 'checkout';
+  else if (/\/cart|\/basket|\/bag(\/|$|\?)/.test(u)) st = 'cart';
+  else if (/\/(product|products|p|dp|item|itm|ip)\/|\/sku\//.test(u)) st = 'product';
+  if (st !== (r.st.stage || '')) { if (st) log(t, STAGES[st][1].toLowerCase(), st === 'blocked'); setSt(t, { stage: st }); }
+}
+
+// ---------- checkout profiles (encrypted on this computer, no CVV) ----------
+let W = [];
+const walletOpts = sel => `<option value="">No checkout profile</option>` + W.map(w => `<option value="${esc(w.id)}" ${w.id === sel ? 'selected' : ''}>${esc(w.label)}</option>`).join('');
+const saveW = () => API.secureSave ? API.secureSave(JSON.stringify(W)) : Promise.resolve(false);
+const FIELDS = ['label','email','phone','s-first','s-last','s-line1','s-line2','s-city','s-state','s-zip','s-country','b-first','b-last','b-line1','b-line2','b-city','b-state','b-zip','b-country','c-name','c-number','c-month','c-year'];
+let editing = null;
+function drawWallets() {
+  const L = $('wList'); if (!L) return;
+  L.innerHTML = !API.secureSave ? '<p class="empty">Checkout profiles need app version 2.2. Download it from your project, then come back here.</p>'
+    : W.length ? W.map(w => { const used = S.tasks.filter(t => t.wallet === w.id).length; return `<div class="wcard"><b>${esc(w.label)}</b><span class="sub">${esc([w['s-first'], w['s-last']].join(' ').trim() || 'No name')} · ${esc(w['s-city'] || 'no city')}</span><span class="sub">${w['c-number'] ? 'Card ending ' + esc(String(w['c-number']).replace(/\D/g, '').slice(-4)) : 'No card'} · used by ${used} task${used === 1 ? '' : 's'}</span><span class="acts"><button data-w="edit" data-id="${esc(w.id)}">Edit</button><button class="x" data-w="del" data-id="${esc(w.id)}">Delete</button></span></div>`; }).join('')
+    : '<p class="empty">No checkout profiles yet.</p>';
+}
+function editWallet(w) {
+  editing = w ? w.id : null; $('wForm').hidden = false; $('wTitle').textContent = w ? 'Edit ' + w.label : 'New checkout profile'; $('wMsg').textContent = '';
+  for (const f of FIELDS) $('w-' + f).value = w ? (w[f] || '') : '';
+  $('w-same').checked = w ? w.same !== false : true; $('wBill').hidden = $('w-same').checked;
+  $('w-label').focus();
+}
+$('wNew').onclick = () => API.secureSave ? editWallet(null) : null;
+$('wCancel').onclick = () => { $('wForm').hidden = true; };
+$('w-same').onchange = () => { $('wBill').hidden = $('w-same').checked; };
+$('wForm').onsubmit = async e => {
+  e.preventDefault();
+  const w = editing ? W.find(x => x.id === editing) : { id: Date.now().toString(36) };
+  for (const f of FIELDS) w[f] = $('w-' + f).value.trim();
+  w.same = $('w-same').checked;
+  if (!editing) W.push(w);
+  const ok = await saveW();
+  if (!ok) { $('wMsg').textContent = "Couldn't save securely on this computer, so nothing was stored."; if (!editing) W.pop(); return; }
+  $('wForm').hidden = true; log(null, 'Saved checkout profile ' + w.label); draw();
+};
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-w]'); if (!b) return;
+  const w = W.find(x => x.id === b.dataset.id); if (!w) return;
+  if (b.dataset.w === 'edit') editWallet(w);
+  if (b.dataset.w === 'del' && confirm(`Delete checkout profile ${w.label}?`)) { W = W.filter(x => x !== w); S.tasks.forEach(t => { if (t.wallet === w.id) t.wallet = undefined; }); save(); await saveW(); draw(); }
+});
+document.addEventListener('change', e => {
+  const sel = e.target.closest('select[data-r=wallet]'); if (!sel) return;
+  const t = S.tasks.find(x => x.id === sel.closest('tr[data-id]')?.dataset.id); if (!t) return;
+  t.wallet = sel.value || undefined; save(); draw();
+});
+// Fills the visible form on the task's current page, like a browser's autofill. It never submits.
+async function autofill(t) {
+  const w = W.find(x => x.id === t.wallet), r = rt[t.id];
+  if (!w) { alert('Pick a checkout profile for this task first (the menu next to Autofill).'); return; }
+  if (!r?.wv) return;
+  const b = k => w.same ? w['s-' + k] : w['b-' + k];
+  const data = { email: w.email, phone: w.phone, ship: { first: w['s-first'], last: w['s-last'], line1: w['s-line1'], line2: w['s-line2'], city: w['s-city'], state: w['s-state'], zip: w['s-zip'], country: w['s-country'] },
+    bill: { first: b('first'), last: b('last'), line1: b('line1'), line2: b('line2'), city: b('city'), state: b('state'), zip: b('zip'), country: b('country') },
+    card: { name: w['c-name'], number: String(w['c-number'] || '').replace(/\s/g, ''), month: w['c-month'], year: w['c-year'] } };
+  const code = `(${fillPage.toString()})(${JSON.stringify(data)})`;
+  let n = 0; try { n = await r.wv.executeJavaScript(code); } catch (e) {}
+  log(t, n ? `autofilled ${n} field${n === 1 ? '' : 's'} with ${w.label}` : 'autofill found no form fields on this page', !n);
+}
+function fillPage(d) {
+  const vis = el => { const b = el.getBoundingClientRect(); return b.width > 0 && b.height > 0 && !el.disabled && !el.readOnly; };
+  const setv = (el, v) => {
+    if (v == null || v === '') return false;
+    if (el.tagName === 'SELECT') {
+      const want = String(v).toLowerCase(), o = [...el.options].find(o => o.value.toLowerCase() === want || o.text.toLowerCase() === want || (want.length > 2 && o.text.toLowerCase().startsWith(want)));
+      if (!o) return false; el.value = o.value;
+    } else {
+      const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, String(v));
+    }
+    el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  };
+  const ac = { 'given-name': 'first', 'family-name': 'last', 'address-line1': 'line1', 'street-address': 'line1', 'address-line2': 'line2', 'address-level2': 'city', 'address-level1': 'state', 'postal-code': 'zip', 'country': 'country', 'country-name': 'country' };
+  const rx = [[/first.?name|fname|given/, 'first'], [/last.?name|lname|surname|family/, 'last'], [/address.?(line)?.?2|apt|suite|unit/, 'line2'], [/address|street|line.?1|addr1/, 'line1'], [/city|town|locality/, 'city'], [/state|province|region/, 'state'], [/zip|postal|postcode/, 'zip'], [/country/, 'country']];
+  let n = 0;
+  for (const el of document.querySelectorAll('input,select,textarea')) {
+    if (!vis(el) || /hidden|submit|button|checkbox|radio|password/.test(el.type) || el.value) continue;
+    const a = (el.autocomplete || '').toLowerCase(), key = [a, el.name, el.id, el.placeholder, el.getAttribute('aria-label'), el.labels?.[0]?.textContent].join(' ').toLowerCase();
+    const addr = /billing/.test(key) ? d.bill : d.ship;
+    let v;
+    if (/cvv|cvc|security.?code|csc/.test(key)) continue; // the CVV is never stored; you type it
+    if (/cc-number|card.?number|cardnum/.test(key)) v = d.card.number;
+    else if (/cc-name|name.?on.?card|card.?holder/.test(key)) v = d.card.name;
+    else if (/cc-exp-month|exp.*month|month/.test(key)) v = d.card.month;
+    else if (/cc-exp-year|exp.*year|year/.test(key)) v = d.card.year;
+    else if (/cc-exp|expir/.test(key)) v = d.card.month && d.card.year ? d.card.month.padStart(2, '0') + '/' + String(d.card.year).slice(-2) : '';
+    else if (/email/.test(key)) v = d.email;
+    else if (/tel|phone|mobile/.test(key)) v = d.phone;
+    else if (a.split(' ').some(p => ac[p])) v = addr[ac[a.split(' ').find(p => ac[p])]];
+    else if (rx.some(([re]) => re.test(key))) v = addr[rx.find(([re]) => re.test(key))[1]];
+    else if (/full.?name|\bname\b/.test(key) && !/user|company/.test(key)) v = [addr.first, addr.last].filter(Boolean).join(' ');
+    if (setv(el, v)) n++;
+  }
+  return n;
 }
 
 // ---------- grid view ----------
@@ -284,6 +406,7 @@ document.addEventListener('click', e => {
   const tr = e.target.closest('tr[data-id]'); if (!tr) return;
   const t = S.tasks.find(x => x.id === tr.dataset.id); if (!t) return;
   const a = e.target.closest('[data-r]')?.dataset.r || 'open';
+  if (a === 'wallet') return;
   if (a === 'open') openTask(S.openId === t.id ? null : t.id);
   if (a === 're') rt[t.id].wv ? rt[t.id].wv.reload() : load(t, true);
   if (a === 'del') remove(t);
@@ -315,6 +438,7 @@ setInterval(() => {
   if (tick % 10 === 0 && page === 'profiles') profInfo();
 }, 1000);
 
+try { W = JSON.parse((API.secureLoad && await API.secureLoad()) || '[]'); } catch (e) { W = []; }
 S.tasks.forEach(build);
 draw();
 

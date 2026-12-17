@@ -2,7 +2,7 @@
 // Every task runs in a <webview> with its own persistent partition
 // ("persist:task-<id>"), so each task has separate cookies, logins,
 // local storage, IndexedDB and cache, like a separate Chrome user.
-const { app, BrowserWindow, ipcMain, session, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, session, shell, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
@@ -103,6 +103,26 @@ ipcMain.handle('cookies-import', async (e, id, list) => {
   }
   await s.cookies.flushStore().catch(() => {});
   return { ok, failed };
+});
+
+// Encrypted storage for checkout profiles (addresses, card details without CVV).
+// Encrypted with the operating system's keychain via safeStorage; never leaves this computer.
+const walletFile = () => path.join(app.getPath('userData'), 'wallet.bin');
+ipcMain.handle('secure-load', async () => {
+  try {
+    if (!fs.existsSync(walletFile()) || !(await safeStorage.isAsyncEncryptionAvailable())) return null;
+    const { result, shouldReEncrypt } = await safeStorage.decryptStringAsync(fs.readFileSync(walletFile()));
+    if (shouldReEncrypt) fs.writeFileSync(walletFile(), await safeStorage.encryptStringAsync(result));
+    return result;
+  } catch (e) { return null; }
+});
+ipcMain.handle('secure-save', async (e, text) => {
+  try {
+    if (typeof text !== 'string' || text.length > 1e6) return false;
+    if (!(await safeStorage.isAsyncEncryptionAvailable())) return false;
+    fs.writeFileSync(walletFile(), await safeStorage.encryptStringAsync(text));
+    return true;
+  } catch (e) { return false; }
 });
 
 ipcMain.handle('profile-info', async (e, id) => {
