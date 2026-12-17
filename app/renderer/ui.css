@@ -88,3 +88,24 @@ webview{position:absolute;inset:0;width:100%;height:100%;border:0}
 #toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--raise);border:1px solid var(--line);border-radius:10px;padding:6px 6px 6px 14px;display:none;align-items:center;gap:10px;box-shadow:0 10px 30px #000a;z-index:20}
 #toast.on{display:flex}
 @media(max-width:1000px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.cols{grid-template-columns:minmax(0,1fr)}}
+
+/* groups */
+.group{gap:8px}
+.ghead{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ghead h2{margin-right:auto}.ghead .sub{margin-right:8px}
+/* grid view: every task's browser tiled; panes move, never reparent, so nothing reloads */
+#gridHost{flex:1;min-height:60vh}
+body.gridview #panes{position:fixed;display:grid;gap:10px;overflow:auto;align-content:start;z-index:4}
+body.gridview .pane{position:relative;left:auto;top:auto;width:auto;height:var(--tile-h,340px);visibility:visible;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+body.gridview .pane.out{position:fixed;left:-30000px;visibility:hidden}
+body.gridview .pane.alert{border-color:var(--coral);box-shadow:0 0 0 2px var(--coral)}
+body.gridview .pbar{padding:6px 8px;flex-wrap:wrap}
+body.gridview .pbar select,body.gridview .pbar .min,body.gridview .pbar [data-a=close]{display:none}
+body.gridview .pbar .nm{cursor:pointer;text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:3px}
+body.gridview .pstat{padding:4px 10px}
+.gridbar .field{gap:8px}
+/* cookie import dialog */
+dialog{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:14px;padding:20px;width:min(640px,92vw)}
+dialog::backdrop{background:#000a}
+dialog form{display:flex;flex-direction:column;gap:12px}
+textarea{background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:10px;font:12px/1.5 ui-monospace,Menlo,monospace;resize:vertical}

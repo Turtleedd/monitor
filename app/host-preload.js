@@ -7,5 +7,6 @@ contextBridge.exposeInMainWorld('monitorApp', {
   profileInfo: id => ipcRenderer.invoke('profile-info', id),
   load: () => ipcRenderer.invoke('store-load'),
   save: text => ipcRenderer.invoke('store-save', text),
-  version: () => ipcRenderer.invoke('app-version')
+  version: () => ipcRenderer.invoke('app-version'),
+  importCookies: (id, list) => ipcRenderer.invoke('cookies-import', id, list)
 });

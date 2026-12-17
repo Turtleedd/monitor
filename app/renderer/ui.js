@@ -15,9 +15,10 @@ const ic = n => `<svg viewBox="0 0 24 24" aria-hidden="true">${I[n]}</svg>`;
 let S;
 try { S = JSON.parse((API.load && await API.load()) || localStorage.getItem(KEY)); } catch (e) {}
 if (!S || !Array.isArray(S.tasks)) S = { tasks: [], opts: {} };
+S.tasks.forEach(t => { t.group = t.group || 'Main'; });
 S.opts = Object.assign({ sound: false, notify: false, open: true, every: 0, zoom: 1 }, S.opts);
 const rt = {}; // runtime state per task id (not saved)
-const save = () => { const j = JSON.stringify({ tasks: S.tasks.map(({ id, name, url, every, zoom, c }) => ({ id, name, url, every, zoom, c })), opts: S.opts }); try { API.save ? API.save(j) : localStorage.setItem(KEY, j); } catch (e) {} };
+const save = () => { const j = JSON.stringify({ tasks: S.tasks.map(({ id, name, url, every, zoom, c, group }) => ({ id, name, url, every, zoom, c, group })), opts: S.opts }); try { API.save ? API.save(j) : localStorage.setItem(KEY, j); } catch (e) {} };
 const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return ''; } };
 const norm = v => { v = v.trim(); if (!v) return ''; if (!/^https?:\/\//i.test(v)) v = /\s/.test(v) || !/\./.test(v) ? 'https://www.bing.com/search?q=' + encodeURIComponent(v) : 'https://' + v; return v; };
 const time = t => t ? new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' }) : '';
@@ -52,7 +53,7 @@ function setSt(t, o) {
 }
 let actx;
 function alarm(t) {
-  if (S.opts.open) openTask(t.id);
+  if (S.opts.open && page !== 'grid') openTask(t.id);
   if (S.opts.sound) { try { actx = actx || new AudioContext(); const o = actx.createOscillator(), g = actx.createGain(); o.frequency.value = 880; g.gain.value = .08; o.connect(g).connect(actx.destination); o.start(); o.stop(actx.currentTime + .25); } catch (e) {} }
   if (S.opts.notify) { try { new Notification(t.name + ' needs you', { body: (rt[t.id].st.captcha || 'A robot check') + ' is waiting to be solved.' }); } catch (e) {} }
 }
@@ -92,6 +93,7 @@ function build(t) {
     if (a === 'min') openTask(null);
     if (a === 'close') remove(t);
   });
+  el.querySelector('.nm').onclick = () => { if (document.body.classList.contains('gridview')) openTask(t.id); };
   panes.appendChild(el);
   rt[t.id] = { el, st: {}, wv: null };
   load(t);
@@ -138,15 +140,16 @@ const timers = {};
 function arm(t) { clearInterval(timers[t.id]); if (+t.every) timers[t.id] = setInterval(() => { const w = rt[t.id]?.wv; if (w) try { w.reload(); } catch (e) {} }, t.every * 1000); }
 function openTask(id) {
   S.openId = id;
+  document.body.classList.toggle('gridview', page === 'grid' && !id); place();
   for (const t of S.tasks) rt[t.id].el.classList.toggle('open', t.id === id);
   draw();
 }
 
 // ---------- add / remove ----------
-function add(name, url, ev) {
+function add(name, url, ev, group) {
   if (S.tasks.length >= MAX) return;
   const used = S.tasks.map(t => t.c);
-  const t = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: name || 'Task ' + (S.tasks.length + 1), url: norm(url || ''), every: +(ev ?? S.opts.every) || 0, zoom: +S.opts.zoom || 1, c: Math.max(0, COLORS.findIndex((_, k) => !used.includes(k))) };
+  const t = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: name || 'Task ' + (S.tasks.length + 1), url: norm(url || ''), every: +(ev ?? S.opts.every) || 0, zoom: +S.opts.zoom || 1, c: Math.max(0, COLORS.findIndex((_, k) => !used.includes(k))), group: (group || '').trim() || 'Main' };
   S.tasks.push(t); save(); build(t); log(t, 'task added');
   return t;
 }
@@ -189,7 +192,13 @@ function paint() {
   };
   const none = `<tr><td colspan="8" class="empty">No tasks yet. Add one with + New task.</td></tr>`;
   $('dashTasks').innerHTML = T.length ? T.map(t => row(t, false)).join('') : none;
-  $('taskRows').innerHTML = T.length ? T.map(t => row(t, true)).join('') : none;
+  const G = [...new Set(T.map(t => t.group))];
+  $('groups').innerHTML = T.length ? G.map(g => { const ts = T.filter(t => t.group === g); return `<div class="box group"><div class="ghead"><h2>${esc(g)}</h2><span class="sub">${ts.length} task${ts.length === 1 ? '' : 's'}</span><button data-g="grid" data-group="${esc(g)}">View in grid</button><button data-g="cookies" data-group="${esc(g)}">Import cookies</button></div><table class="tbl full"><thead><tr><th></th><th>Task</th><th>Site</th><th>Profile</th><th>Status</th><th>Last loaded</th><th>Refresh</th><th></th></tr></thead><tbody>${ts.map(t => row(t, true)).join('')}</tbody></table></div>`; }).join('') : `<div class="box"><table class="tbl"><tbody>${none}</tbody></table></div>`;
+  $('groupList').innerHTML = G.map(g => `<option value="${esc(g)}">`).join('');
+  const gg = $('gridGroup'), keep = gg.value;
+  gg.innerHTML = '<option value="">All groups</option>' + G.map(g => `<option value="${esc(g)}">${esc(g)}</option>`).join('');
+  gg.value = G.includes(keep) ? keep : '';
+  for (const t of T) rt[t.id]?.el.classList.toggle('out', !!gg.value && t.group !== gg.value);
   $('log').innerHTML = LOG.length ? LOG.map(l => `<li><time>${time(l.at)}</time><span class="${l.bad ? 'bad' : ''}">${esc(l.text)}</span></li>`).join('') : '<li class="empty">Activity shows up here as tasks load.</li>';
   $('capList').innerHTML = need.length ? need.map(t => `<div class="capitem"><span class="dot" style="background:${COLORS[t.c]}"></span><b>${esc(t.name)}</b><span>${esc(st(t).captcha)} on ${esc(host(st(t).live || t.url))}</span><button class="primary" data-id="${esc(t.id)}">Solve</button></div>`).join('') : '<p class="empty">Nothing needs you right now. When a task shows a CAPTCHA or an "are you a robot" check, it appears here.</p>';
   $('profRows').innerHTML = T.length ? T.map(t => `<tr data-id="${esc(t.id)}"><td><span class="dot" style="background:${COLORS[t.c]}"></span></td><td><b>${esc(t.name)}</b><div class="sub">Own cookies, logins and storage</div></td><td>${esc(host(st(t).live || t.url) || '—')}</td><td class="sub">${st(t).signin ? 'Showing a sign-in page' : rt[t.id]?.cookies == null ? '…' : rt[t.id].cookies ? rt[t.id].cookies + ' cookies saved' : 'No cookies yet'}</td><td><span class="acts"><button data-r="open">Open</button><button class="x" data-r="wipe">Clear profile</button></span></td></tr>`).join('') : none;
@@ -203,6 +212,58 @@ async function profInfo() {
   draw();
 }
 
+// ---------- grid view ----------
+function place() {
+  const on = document.body.classList.contains('gridview'), ps = panes.style;
+  if (!on) { ps.cssText = ''; return; }
+  const r = $('gridHost').getBoundingClientRect(), size = +$('gridSize').value;
+  Object.assign(ps, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: Math.max(200, innerHeight - r.top - 12) + 'px', gridTemplateColumns: `repeat(auto-fill,minmax(${size}px,1fr))` });
+  ps.setProperty('--tile-h', Math.round(size * .78) + 'px');
+}
+addEventListener('resize', place);
+$('content').addEventListener('scroll', place);
+$('gridSize').onchange = place;
+$('gridGroup').onchange = () => { draw(); };
+
+// ---------- cookie import (cookies you exported yourself) ----------
+function parseCookies(text) {
+  text = text.trim(); if (!text) return [];
+  if (text[0] === '[' || text[0] === '{') {
+    let j = JSON.parse(text); if (!Array.isArray(j)) j = j.cookies || [j];
+    return j.filter(c => c && c.name && c.domain);
+  }
+  return text.split(/\r?\n/).map(l => {
+    let httpOnly = false;
+    if (l.startsWith('#HttpOnly_')) { httpOnly = true; l = l.slice(10); }
+    if (!l.trim() || l.startsWith('#')) return null;
+    const f = l.split('\t'); if (f.length < 7) return null;
+    return { domain: f[0], hostOnly: f[1] !== 'TRUE', path: f[2], secure: f[3] === 'TRUE', expirationDate: +f[4] || undefined, name: f[5], value: f.slice(6).join('\t'), httpOnly };
+  }).filter(Boolean);
+}
+let cookieGroup = null;
+function openCookies(g) {
+  cookieGroup = g;
+  const n = S.tasks.filter(t => t.group === g).length;
+  $('cookieTitle').textContent = `Import cookies into ${g} (${n} task${n === 1 ? '' : 's'})`;
+  $('cookieText').value = ''; $('cookieFile').value = ''; $('cookieMsg').textContent = API.importCookies ? '' : 'This needs the updated app (version 2.1). Download it from your project.';
+  $('cookieGo').disabled = !API.importCookies;
+  $('cookieDlg').showModal();
+}
+$('cookieFile').onchange = async () => { const f = $('cookieFile').files[0]; if (f) $('cookieText').value = await f.text(); };
+$('cookieForm').onsubmit = async e => {
+  if (e.submitter?.value !== 'go') return;
+  e.preventDefault();
+  let list;
+  try { list = parseCookies($('cookieText').value); } catch (err) { $('cookieMsg').textContent = "That doesn't look like a cookie export. Check the format and try again."; return; }
+  if (!list.length) { $('cookieMsg').textContent = 'No cookies found in that text.'; return; }
+  const ts = S.tasks.filter(t => t.group === cookieGroup);
+  $('cookieMsg').textContent = 'Importing…';
+  let ok = 0, failed = 0;
+  for (const t of ts) { const r = await API.importCookies(t.id, list); ok += r.ok; failed += r.failed; log(t, `imported ${r.ok} cookie${r.ok === 1 ? '' : 's'}`); if (rt[t.id].wv) rt[t.id].wv.reload(); }
+  $('cookieDlg').close();
+  log(null, `Imported ${list.length} cookies into ${ts.length} task${ts.length === 1 ? '' : 's'} in ${cookieGroup}${failed ? `, ${failed} skipped` : ''}`, !!failed);
+};
+
 // ---------- events ----------
 let page = 'dashboard';
 function go(p) {
@@ -210,12 +271,15 @@ function go(p) {
   document.querySelectorAll('#nav [data-page]').forEach(b => b.classList.toggle('on', b.dataset.page === p));
   document.querySelectorAll('.page').forEach(s => s.classList.toggle('on', s.id === 'page-' + p));
   $('pageTitle').textContent = p[0].toUpperCase() + p.slice(1);
+  document.body.classList.toggle('gridview', p === 'grid'); place();
   draw();
   if (p === 'profiles') setTimeout(profInfo, 50);
 }
 document.querySelectorAll('#nav [data-page]').forEach(b => b.onclick = () => go(b.dataset.page));
 document.addEventListener('click', e => {
   const g = e.target.closest('[data-go]'); if (g) return go(g.dataset.go);
+  const gb = e.target.closest('[data-g]');
+  if (gb) { if (gb.dataset.g === 'cookies') openCookies(gb.dataset.group); else { go('grid'); $('gridGroup').value = gb.dataset.group; draw(); } return; }
   const cap = e.target.closest('#capList [data-id]'); if (cap) return openTask(cap.dataset.id);
   const tr = e.target.closest('tr[data-id]'); if (!tr) return;
   const t = S.tasks.find(x => x.id === tr.dataset.id); if (!t) return;
@@ -232,7 +296,7 @@ document.addEventListener('keydown', e => {
 $('newTask').onclick = () => { go('tasks'); $('addName').focus(); };
 $('addForm').onsubmit = e => {
   e.preventDefault();
-  const t = add($('addName').value.trim(), $('addUrl').value, $('addEvery').value);
+  const t = add($('addName').value.trim(), $('addUrl').value, $('addEvery').value, $('addGroup').value);
   if (t) { $('addName').value = ''; $('addUrl').value = ''; }
 };
 $('addEvery').value = String(S.opts.every);

@@ -14,6 +14,7 @@
  <div class="status"><b>All systems running</b><span id="ver">Desktop app</span><span class="live">Profiles isolated</span></div>
  <button data-page="dashboard" class="on"><svg viewBox="0 0 24 24"><path d="M4 13h7V4H4zM13 20h7v-9h-7zM4 20h7v-5H4zM13 4v5h7V4z"/></svg>Dashboard</button>
  <button data-page="tasks"><svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>Tasks</button>
+ <button data-page="grid"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/></svg>Grid</button>
  <button data-page="profiles"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>Profiles</button>
  <button data-page="captcha"><svg viewBox="0 0 24 24"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"/><path d="M9 12l2 2 4-4"/></svg>Captcha<span id="capBadge" class="badge"></span></button>
  <button data-page="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 0 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 0 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 0 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 0 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>Settings</button>
@@ -37,14 +38,20 @@
  <section id="page-tasks" class="page">
   <form id="addForm" class="addrow">
    <input id="addName" placeholder="Task name" aria-label="Task name" autocomplete="off">
+   <input id="addGroup" list="groupList" placeholder="Group" aria-label="Group" autocomplete="off" style="flex:0 1 160px">
+   <datalist id="groupList"></datalist>
    <input id="addUrl" placeholder="Web address, like amazon.com" aria-label="Web address" autocomplete="off" spellcheck="false">
    <select id="addEvery" aria-label="Auto-refresh"><option value="0">No refresh</option><option value="30">Every 30s</option><option value="60">Every 1m</option><option value="300">Every 5m</option><option value="900">Every 15m</option></select>
    <button class="primary">Add task</button>
   </form>
-  <div class="box"><table class="tbl full"><thead><tr><th></th><th>Task</th><th>Site</th><th>Profile</th><th>Status</th><th>Last loaded</th><th>Refresh</th><th></th></tr></thead><tbody id="taskRows"></tbody></table></div>
+  <div id="groups"></div>
   <form id="allForm" class="addrow"><input id="allUrl" placeholder="Open one address in every task" aria-label="Open one address in every task" spellcheck="false"><button>Open in all</button><button type="button" id="reloadAll">Reload all</button></form>
  </section>
 
+ <section id="page-grid" class="page">
+  <div class="addrow gridbar"><label class="field">Show <select id="gridGroup"><option value="">All groups</option></select></label><label class="field">Tile size <select id="gridSize"><option value="300">Small</option><option value="420" selected>Medium</option><option value="600">Large</option></select></label><span class="sub">Every task keeps running here. Click a tile's name to open it full size.</span></div>
+  <div id="gridHost"></div>
+ </section>
  <section id="page-profiles" class="page">
   <p class="lead">Every task has its own browser profile, like a separate Chrome user. Logins, cookies, saved data and cache never mix between tasks. Clearing a profile signs that task out of everything.</p>
   <div class="box"><table class="tbl full"><thead><tr><th></th><th>Profile</th><th>Used by</th><th>Saved data</th><th></th></tr></thead><tbody id="profRows"></tbody></table></div>
@@ -69,6 +76,15 @@
 </div>
 
 <div id="panes"></div>
+<dialog id="cookieDlg">
+ <form method="dialog" id="cookieForm">
+  <h2 id="cookieTitle">Import cookies</h2>
+  <p class="lead">Paste cookies exported from a browser (for example with a cookie-export extension), or choose a file. JSON and Netscape cookies.txt both work. The same cookies are added to each task's own profile in this group.</p>
+  <textarea id="cookieText" rows="9" spellcheck="false" placeholder='[{"domain":".example.com","name":"session","value":"...","path":"/","secure":true}]'></textarea>
+  <div class="addrow"><input type="file" id="cookieFile" accept=".json,.txt,application/json,text/plain"><span id="cookieMsg" class="sub"></span></div>
+  <div class="addrow" style="justify-content:flex-end"><button value="cancel" formnovalidate>Cancel</button><button class="primary" id="cookieGo" value="go">Import</button></div>
+ </form>
+</dialog>
 <div id="toast" role="status"><span id="toastText"></span><button id="toastBtn">Undo</button></div>
 <script src="ui.js"></script>
 </body>

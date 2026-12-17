@@ -81,6 +81,30 @@ ipcMain.handle('store-load', () => { try { return fs.readFileSync(storeFile(), '
 ipcMain.handle('store-save', (e, text) => { if (typeof text === 'string' && text.length < 2e6) fs.writeFileSync(storeFile(), text); return true; });
 ipcMain.handle('app-version', () => require('./package.json').version);
 
+// Import cookies the user supplies (from a browser export) into one task's profile.
+ipcMain.handle('cookies-import', async (e, id, list) => {
+  if (!/^[\w-]+$/.test(String(id)) || !Array.isArray(list) || list.length > 5000) return { ok: 0, failed: 0 };
+  const s = session.fromPartition('persist:task-' + id);
+  const same = { no_restriction: 'no_restriction', none: 'no_restriction', lax: 'lax', strict: 'strict' };
+  let ok = 0, failed = 0;
+  for (const c of list) {
+    try {
+      const domain = String(c.domain || '').trim(), host = domain.replace(/^\./, '');
+      if (!host || !c.name) { failed++; continue; }
+      const p = String(c.path || '/');
+      const d = { url: (c.secure ? 'https://' : 'http://') + host + p, name: String(c.name), value: String(c.value ?? ''), path: p, secure: !!c.secure, httpOnly: !!c.httpOnly };
+      if (!c.hostOnly) d.domain = domain;
+      const exp = +(c.expirationDate ?? c.expires);
+      if (exp > 0) d.expirationDate = exp;
+      const ss = same[String(c.sameSite || '').toLowerCase()];
+      if (ss) d.sameSite = ss;
+      await s.cookies.set(d); ok++;
+    } catch (err) { failed++; }
+  }
+  await s.cookies.flushStore().catch(() => {});
+  return { ok, failed };
+});
+
 ipcMain.handle('profile-info', async (e, id) => {
   if (!/^[\w-]+$/.test(String(id))) return null;
   const cookies = await session.fromPartition('persist:task-' + id).cookies.get({});
