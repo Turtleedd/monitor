@@ -496,7 +496,7 @@ test('task details: product, monitoring, next check, attempts, errors, technical
 });
 
 test('new task form: Assisted type with a quantity opens the shared Assisted settings', async () => {
-  await clearFilters(); // make room: the app holds 16 tasks
+  await clearFilters(); // tidy up two tasks before adding more
   for (const n of ['Fleece Hoodie (copy)', 'From template']) await exact(n).locator('[data-sel]').check();
   await win.click('[data-bulk=delete]');
   await until(async () => saved().tasks.length <= 14, 3000, 'room for two');

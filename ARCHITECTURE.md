@@ -117,6 +117,13 @@ The PIN lock only protects the app window on this computer account. It is not en
 - **Drop alerts:** `pollFeed` checks one account per tick in the `xfeed` webview. `readPosts` parses `article` elements. `onPost` decides what happens with a new post. `taskForLink` creates or opens a task, capped per site. `openSend` / `sendPlan` handle sending a link to several tasks. `STRICT_SITES` lists sites capped at `STRICT_CAP` = 2 tasks, enforced in `add()`, `taskForLink()` and `sendPlan()`. Pages detected as blocked set `rt[id].blockUntil` (5-minute no-refresh cool-down) and pause Assisted.
 - Page-side helper functions are injected with `webview.executeJavaScript('(' + fn.toString() + ')(args)')`, so they must be self-contained, with no outside variables.
 
+### Task management (saved tasks vs running browsers)
+
+- No saved-task limit (the old `MAX = 16` and `STRICT_SITES`/`STRICT_CAP` are gone). `S.opts.maxRun` (Settings → Browsers open at once, 0 = none) is checked in `load()`: a task that would create a webview over the limit is parked (`park()`, `st.state = 'parked'`, no webview). `admit()` runs every second and after a browser closes, starting parked tasks by priority through `gate()`. `enforce()` runs when the limit changes and parks the lowest-priority idle browsers.
+- `closeBrowser(t)` is the one cleanup path: frees the load slot, drops queue entries, retries and finder timers, removes the webview. The partition (`persist:task-<id>`) stays, so cookies survive. `pauseTask` uses it when `S.opts.freePaused` is on; `load()` won't open a paused task's browser unless forced.
+- Site restrictions: `sessions` in a retailer description (retailers.js). `siteWarn(t)` notifies when more of that retailer's tasks have a webview than `sessions`. It never blocks.
+- Replace: `replaceTask(old, make)` deletes the old task with `removeMany` (8s Undo, profile wiped after) and puts the new one at its index; `undo.made` lets Undo `purge()` the replacement. `fillReplace()` fills the New task form from `taskCfg(old)`.
+
 ### 3.0 additions in `ui.js`
 
 - **Retailers:** `retailerSpec(t)` (respects `S.opts.rset[id].off`), `minEveryOf(t)` (used by `arm`), `noteHealth` fills `RH` and notifies once when an integration falls back. `t.hint` remembers what the page said about itself (Shopify). `t.last.sku`, `t.last.via`.

@@ -194,7 +194,7 @@
   </div>
   <div class="box"><div class="boxh"><h2>Retailers</h2></div>
    <p class="lead">Each supported retailer has its own integration that reads that site's product data. Other sites use the generic reader (structured product data, then the visible page). A retailer's minimum check interval slows down any faster task on that site.</p>
-   <div class="tblwrap"><table class="tbl full"><thead><tr><th>Retailer</th><th>Integration</th><th>Minimum interval</th><th>Task limit</th><th>Health</th><th>Use</th></tr></thead><tbody id="rsRows"></tbody></table></div>
+   <div class="tblwrap"><table class="tbl full"><thead><tr><th>Retailer</th><th>Integration</th><th>Minimum interval</th><th>Site restriction</th><th>Health</th><th>Use</th></tr></thead><tbody id="rsRows"></tbody></table></div>
   </div>
   <div class="box"><div class="boxh"><h2>Retries</h2></div>
    <p class="lead">When a page fails to load or the site says to slow down (a rate limit, HTTP 429), the task waits and tries again, doubling the wait each time up to the longest wait. Pages that block you (access denied, robot checks) are not retried; they alert you instead.</p>
@@ -204,6 +204,9 @@
   </div>
   <div class="box"><div class="boxh"><h2>Performance</h2></div>
    <p class="lead">Limits how many tasks load a page at the same moment, which keeps the app light on slower computers. Automatic loads (opening the app, auto-refresh and retries) wait their turn, high-priority tasks first. A page that keeps loading past the timeout is stopped and retried like any other failure.</p>
+   <label class="field">Browsers open at once <select id="optMaxRun"><option value="0">No limit</option><option value="1">1</option><option value="2">2</option><option value="4">4</option><option value="6">6</option><option value="8">8</option><option value="12">12</option><option value="16">16</option><option value="24">24</option><option value="32">32</option><option value="48">48</option></select></label>
+   <label class="toggle"><input type="checkbox" id="optFreePaused"> Close a paused task's browser to free memory (sign-ins are kept)</label>
+   <p class="sub">These are the app's own limits, for your computer's memory and CPU. You can save any number of tasks: ones over the limit wait as "Saved" with no browser and start by themselves when one frees up, high priority first. Retailer rules are separate: a site that limits sessions per shopper (shown under Retailers) still enforces that whatever you set here.</p>
    <label class="field">Pages loading at once <select id="optConc"><option value="0">No limit</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="6">6</option><option value="8">8</option></select></label>
    <label class="field">Page load timeout <select id="optTimeout"><option value="15">15 seconds</option><option value="30">30 seconds</option><option value="60">1 minute</option><option value="120">2 minutes</option><option value="0">No timeout</option></select></label>
   </div>
@@ -301,7 +304,8 @@
     <label>Stop at (optional)<input type="datetime-local" id="n-stop" step="1"></label>
     <label>Group<input id="n-group" list="groupList" placeholder="Main" autocomplete="off"></label>
     <label>Type<select id="n-mode"><option value="manual">Manual</option><option value="assist">Assisted (finder, queue, fill)</option></select></label>
-    <label>How many copies<input id="n-qty" type="number" min="1" max="16" value="1"></label>
+    <label>How many copies<input id="n-qty" type="number" min="1" max="50" value="1"></label>
+    <label style="grid-column:1/-1">Replace a task (optional)<select id="n-replace"><option value="">Nothing: add a new task</option></select><span class="sub">For a task that's stuck or broken: it is stopped and deleted, and this one takes its place with its settings. Undo is offered.</span></label>
    </div>
   </details>
   <p class="sub" id="newMsg"></p>
@@ -345,7 +349,7 @@
   <h3>Recent errors</h3><ol id="histErr" class="loglist short"></ol>
   <h3>Activity</h3><ol id="histList" class="loglist"></ol>
   <details id="histTech"><summary>Technical details</summary><div id="histTechBody"></div></details>
-  <div class="addrow dlgfoot"><button type="button" id="h-open">Open browser</button><button type="button" id="h-pause"></button><button type="button" id="h-dup">Duplicate</button><button type="button" id="h-tpl">Save as template</button><button type="button" id="h-edit">Edit</button><span class="grow"></span><button class="primary" value="ok">Close</button></div>
+  <div class="addrow dlgfoot"><button type="button" id="h-open">Open browser</button><button type="button" id="h-pause"></button><button type="button" id="h-dup">Duplicate</button><button type="button" id="h-replace" title="Stop and delete this task and set up a new one with the same settings">Replace…</button><button type="button" id="h-tpl">Save as template</button><button type="button" id="h-edit">Edit</button><span class="grow"></span><button class="primary" value="ok">Close</button></div>
  </form>
 </dialog>
 <div id="lock" hidden>
@@ -359,8 +363,8 @@
  </form>
 </div>
 <div id="toast" role="status"><span id="toastText"></span><button id="toastBtn">Undo</button></div>
-<script src="lib.js?v=3"></script>
-<script src="retailers.js?v=3"></script>
-<script src="ui.js?v=3"></script>
+<script src="lib.js?v=4"></script>
+<script src="retailers.js?v=4"></script>
+<script src="ui.js?v=4"></script>
 </body>
 </html>

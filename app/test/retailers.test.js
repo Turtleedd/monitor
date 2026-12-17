@@ -110,10 +110,10 @@ test('changed layout: the generic reader stands in and the integration is flagge
 test('retailer settings: minimum interval and compatibility are shown and enforced', async () => {
   await win.click('#nav [data-page=settings]');
   const row = win.locator('#rsRows tr', { hasText: 'Pokémon Center' });
-  assert.match(await row.innerText(), /1m \(default\)[\s\S]*2 tasks/);
+  assert.match(await row.innerText(), /1m \(default\)[\s\S]*limits sessions per shopper \(about 2\)[\s\S]*never blocks/);
   await win.click('#nav [data-page=tasks]');
   await win.locator('#dashMon tr.row', { hasText: 'PC' }).locator('td').nth(1).click();
-  assert.match(await win.locator('#histDlg').innerText(), /Pokémon Center integration.*strict site, 2 tasks max · checks at least every 1m/);
+  assert.match(await win.locator('#histDlg').innerText(), /Pokémon Center integration.*site restriction: Pokémon Center allows about 2 sessions per shopper \(\d running now; the app warns above that\) · checks at least every 1m/);
   await win.click('#histDlg button[value=ok]');
   await win.click('#newTask'); await win.fill('#n-url', 'https://www.bestbuy.com/site/x/1.p');
   assert.match(await win.locator('#n-compat').innerText(), /Best Buy integration/);
@@ -124,13 +124,17 @@ test('retailer settings: minimum interval and compatibility are shown and enforc
   await win.click('#newForm button[value=cancel]');
 });
 
-test('strict site full: offers to replace one of its tasks instead of exceeding the limit', async () => {
+test('Pokémon Center: no hard task count; a 3rd running task is saved and runs, with a site-restriction warning', async () => {
   await win.click('#nav [data-page=tasks]');
   await add('PC2', 'https://www.pokemoncenter.com/product/2');
-  await win.click('#newTask'); await win.fill('#n-url', 'https://www.pokemoncenter.com/product/3'); await win.fill('#n-name', 'PC3');
-  await win.click('#newForm button[value=ok]');
-  assert.match(await win.locator('#newMsg').innerText(), /already has 2 tasks[\s\S]*Replace PC /);
-  await win.click('#newMsg [data-replace]:has-text("Replace PC2")');
-  await until(async () => task('PC3') && !task('PC2'), 5000, 'replaced');
-  assert.equal(saved().tasks.filter(t => /pokemoncenter/.test(t.url)).length, 2, 'still 2');
+  await add('PC3', 'https://www.pokemoncenter.com/product/3');
+  assert.equal(saved().tasks.filter(t => /pokemoncenter/.test(t.url)).length, 3, 'all three saved');
+  await until(async () => win.evaluate(id => !!document.querySelector(`#pane-${id} webview`), task('PC3').id), 8000, 'PC3 running');
+  await until(async () => (await win.evaluate(() => JSON.parse(localStorage.getItem('msmNotes') || '[]'))).some(n => /3 Pokémon Center tasks are running at once[\s\S]*limits sessions per shopper[\s\S]*doesn't change the site's rules/.test(n.text)), 5000, 'warning');
+  await win.click('#nav [data-page=dashboard]');
+  assert.match(await win.locator('#strictNote').innerText(), /App limit: \d+ of 16 browsers open[\s\S]*Site restrictions: Pokémon Center 3 running, the site allows about 2 per shopper \(over/);
+  // New-task form shows the site restriction, and the send dialog warns, but neither blocks
+  await win.click('#newTask'); await win.fill('#n-url', 'https://www.pokemoncenter.com/product/4');
+  assert.match(await win.locator('#n-compat').innerText(), /allows about 2 sessions per shopper \(3 running now/);
+  await win.click('#newForm button[value=cancel]');
 });

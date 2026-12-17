@@ -50,11 +50,17 @@ The app has five sections.
 
 The task list has search, retailer and status filters, sort (priority, recent activity, name, price), group by retailer, and checkboxes for bulk pause, resume and delete (delete asks first and can be undone for 8 seconds). Click a row for **details**: product, availability, SKU, checkout progress, monitoring status, last successful check, next check, attempts, site setup needs, interventions, recent errors, activity, and folded technical details (with the trace in debug mode). Buttons: Open, Pause or Resume, Duplicate, Save as template, Edit, and **Select <variant> on the page** (it selects; you add to cart). The **Grid** tab shows every task's live page; **Drop alerts** watches X accounts for drop links. **Groups, Assisted controls and preview** (folded) has per-group start/stop, cookie import and inline previews.
 
+**Saved tasks and running browsers.** You can save any number of tasks. Only running tasks have a browser open. **Settings → Performance → Browsers open at once** (default 16, or No limit) is the app's limit on that: tasks over it show **Saved: waiting for a free browser** and start on their own, high priority first, when a task is paused, deleted or stops. Lowering the limit closes the lowest-priority idle browsers straight away; a task that needs you (held, in a queue, in cart or checkout, or showing an alert) keeps its browser. **Paused tasks close their browser** to free memory (a switch in the same box turns this off); Resume reopens it in the same profile, so sign-ins and cookies are kept. The Dashboard shows how many browsers are open against the limit.
+
+**App limits vs site restrictions.** The browser limit above is the app's, for your computer's memory and CPU. Site restrictions are the retailer's: Pokémon Center limits sessions per shopper (about 2). The app no longer refuses tasks for it. It warns (a notification, the Dashboard line, the New task form, the Send dialog) when more than 2 of its tasks are running at once. Changing the app's limit doesn't change the site's rules: the site can still block, queue or cancel extra sessions, and every task uses the same connection, so the site sees all of them.
+
+**Replace.** For a task that's stuck or broken: open its details and press **Replace…** (or pick it under **Replace a task** in the New task form). The form fills in with that task's link, name and settings; change what you need, usually the link. The old task is stopped and deleted (browser closed, retries, timers and queue entries cleared, profile wiped after 8 seconds) and the new one takes its place in the list, keeping priority, group, interval, alerts, retailer, variant, Assisted settings, checkout profile, zoom, mute and stop time. **Undo** removes the replacement and brings the original back in its own profile.
+
 **Profiles.** Checkout profiles and saved logins (encrypted with your computer's keychain; the card security code is never stored), and the browser sessions table: open a profile, reload, save or restore its state, or clear it.
 
 **Activity.** **Notifications** (filter by kind, unread only, mark all read), **Needs you** (tasks waiting for you, plus the intervention history), **Logs** (activity, saved error history by type, screenshots), and **Analytics** (measured performance per task and per retailer integration).
 
-**Settings.** Defaults; **Notifications** (sound, desktop, open the task, and which kinds do that); **Shopping preferences** (country, postcode, currency); **Retailers** (each integration's minimum interval, task limit, health, and an on/off switch to fall back to the generic reader); Retries; Performance (pages loading at once, timeout); **Network proxy**; Security (PIN lock, auto-lock); **Diagnostics** (debug mode, export report).
+**Settings.** Defaults; **Notifications** (sound, desktop, open the task, and which kinds do that); **Shopping preferences** (country, postcode, currency); **Retailers** (each integration's minimum interval, site restriction, health, and an on/off switch to fall back to the generic reader); Retries; Performance (browsers open at once, close paused browsers, pages loading at once, timeout); **Network proxy**; Security (PIN lock, auto-lock); **Diagnostics** (debug mode, export report).
 
 ### When something needs you
 When a task meets a robot check, a blocked page, a sign-in page, an age check, or crashes three times in ten minutes, it **holds**: nothing refreshes and its page stays open. You get a notification that says why. Do the step yourself in the task's page. The app notices when it's done (the status says **Step cleared: press Resume**), and **Resume** carries on. The app never solves, skips or outsources a robot check.
@@ -65,7 +71,7 @@ One proxy for all tasks, for networks where you're required or allowed to use on
 ### Troubleshooting
 - **A task shows "Layout changed" for its retailer** (Analytics, Settings → Retailers): the site changed its page. Readings still work through the generic reader; the integration needs an update (see docs/RETAILERS.md). You can switch the integration off in Settings → Retailers meanwhile.
 - **"Paused for you" and nothing happens:** open the task (Needs you → Open), finish the step on the page, then press Resume.
-- **Rate limited or blocked:** the app waits at least 5 minutes on HTTP 429/503 and never retries a block automatically. Fewer tasks per site and longer intervals help; the strict-site limit (2 tasks for Pokémon Center) is on purpose.
+- **Rate limited or blocked:** the app waits at least 5 minutes on HTTP 429/503 and never retries a block automatically. Fewer tasks per site and longer intervals help. Pokémon Center limits sessions per shopper (about 2); running more than that is allowed but the site may block or queue the extras.
 - **Proxy failing:** Settings → Network proxy → Test connection shows the reason. Turn on direct fallback or switch the proxy off.
 - **Something else:** Settings → Diagnostics → turn on Debug mode, reproduce it, then **Export diagnostic report** and share the file. Passwords, card details, cookies, emails and sign-in tokens are removed from it.
 
@@ -80,7 +86,7 @@ One proxy for all tasks, for networks where you're required or allowed to use on
 ### Known limitations
 - Retailer integrations are tested against simulated copies of each site's page structure, not the live sites (this build environment can't reach them). Real pages can differ; the layout-change fallback and the Analytics health column are there to catch that.
 - No automatic add-to-cart, checkout submission, CAPTCHA solving, terms or age acceptance, per-task proxies, proxy rotation, or fingerprint changes. These are deliberate.
-- Up to 16 tasks; strict sites (Pokémon Center) 2 tasks.
+- No limit on saved tasks. Each running task's browser uses about 125 MB, so set **Browsers open at once** to what your computer can hold. Site restrictions (Pokémon Center) are warnings only; the site still enforces them.
 - Memory and CPU per task need app 3.0; older apps show the screen's own memory only.
 - Mac builds are unsigned.
 
@@ -112,6 +118,7 @@ To run with **your local UI edits** instead of the live site, temporarily point 
 - a full restart, which checks that tasks, settings, proxy, sign-ins and error history persist
 - the 2.4 workflows: new-task form, templates, duplicate, search/filter/sort/group, bulk actions, details
 - retailer integrations against simulated retailer sites (`test/retail-sim.js`, HTTPS with a test-only certificate in `test/fixtures/`, mapped with `--host-resolver-rules`)
+- task management (`test/tasks.test.js`): the browser limit drives the scheduler, saved tasks wait without a browser, pause frees the browser and keeps cookies, 30 saved tasks with 4 running, lowering the limit, Replace keeping settings plus Undo; Pokémon Center 3rd task runs with a warning (retailers tests)
 - 3.0: sign-in and age holds, terms flagged, cookie decline, country pick, browser crash recovery, network outage recovery, notifications, dashboard, analytics, diagnostics redaction, damaged task file recovery
 
 **Performance runs:** `npm run perf -- <minutes> <tasks> <every> <slots>` (for example `npm run perf -- 12 16 15 4`) prints startup times, response times, check counts, uptime, memory and CPU every 30 seconds, with a network outage in the middle. On headless Linux, run `xvfb-run -a npm test`. The tests set `MSM_LOCAL_UI=1` (use the bundled UI) and `MSM_USER_DATA=<temp dir>` (throwaway data folder). You can use the same variables yourself for local UI work, instead of editing `REMOTE`. Set `MSM_TEST_DEBUG=1` to print the UI's console output.

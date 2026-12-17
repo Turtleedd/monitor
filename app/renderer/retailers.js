@@ -17,7 +17,7 @@
   const RETAILERS = [
     {
       id: 'pokemoncenter', name: 'Pokémon Center', hosts: ['pokemoncenter.com'],
-      strict: true, minEvery: 60, // a strict site: few tasks, gentle checks (see STRICT_CAP in ui.js)
+      strict: true, sessions: 2, minEvery: 60, // the site limits sessions per shopper (about 2); the app warns above that, it never blocks
       state: { script: '#__NEXT_DATA__', paths: { product: '*:name,price' } },
       sel: { name: 'h1', price: '[class*=price i]', buy: 'button[class*=add-to-cart i],button[data-testid*=add-to-cart i]', soldOut: '[class*=sold-out i],[class*=out-of-stock i]' }
     },

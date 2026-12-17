@@ -1,8 +1,8 @@
 (async () => {
-const KEY = 'msm-app-v1', MAX = 16;
-// Strict sites that flag many concurrent sessions. Hard cap enforced on create + drop-alert.
-const STRICT_SITES = ['pokemoncenter.com'];
-const STRICT_CAP = 2;
+const KEY = 'msm-app-v1';
+// There is no limit on saved tasks. How many have a browser open at once is the app's own limit (Settings → Performance,
+// S.opts.maxRun). Retailer rules, such as Pokémon Center limiting sessions per shopper, come from retailers.js (`sessions`)
+// and only produce a warning: the site still enforces them, and nothing here gets around them.
 // Gentler crawl defaults to reduce "unusual activity" flags.
 const CRAWL_MAX = 12;
 const CRAWL_GAP = 4000; // fixed pause between pages
@@ -27,7 +27,7 @@ try { S = JSON.parse((API.load && await API.load()) || 'null'); } catch (e) { S 
 if (!S || !Array.isArray(S.tasks)) { try { const b = JSON.parse(localStorage.getItem(KEY)); if (b && Array.isArray(b.tasks)) { S = b; console.warn('tasks.json unreadable; restored from backup'); } } catch (e) {} }
 if (!S || !Array.isArray(S.tasks)) S = { tasks: [], opts: {} };
 S.tasks.forEach(t => { t.group = t.group || 'Main'; });
-S.opts = Object.assign({ feed: { on: false, accounts: ['PokemonFindr', 'PokeTCGAlerts'], every: 60, words: 'queue, waiting room, live, drop, restock, in stock', sites: '', perSite: 1, auto: true }, retry: { base: 30, max: 600, limit: 8 }, lockAfter: 0, concurrency: 0, timeout: 60, templates: [], view: { sort: 'prio', group: false }, rset: {}, nk: {}, shop: null, debug: false, sound: false, notify: false, open: true, every: 0, zoom: 1, gridCols: 0, gridScale: 'fit', peekScale: 'fit' }, S.opts);
+S.opts = Object.assign({ feed: { on: false, accounts: ['PokemonFindr', 'PokeTCGAlerts'], every: 60, words: 'queue, waiting room, live, drop, restock, in stock', sites: '', perSite: 1, auto: true }, retry: { base: 30, max: 600, limit: 8 }, lockAfter: 0, concurrency: 0, maxRun: 16, freePaused: true, timeout: 60, templates: [], view: { sort: 'prio', group: false }, rset: {}, nk: {}, shop: null, debug: false, sound: false, notify: false, open: true, every: 0, zoom: 1, gridCols: 0, gridScale: 'fit', peekScale: 'fit' }, S.opts);
 const rt = {}; // runtime state per task id (not saved)
 const save = () => { const j = JSON.stringify({ tasks: S.tasks.map(({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio, start, stop, retailer, variant, autoName, okAt, hint, mute }) => ({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio, start, stop, retailer, variant, autoName, okAt, hint, mute })), opts: S.opts }); try { if (API.save) API.save(j); localStorage.setItem(KEY, j); } catch (e) {} };
 const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return ''; } };
@@ -94,7 +94,8 @@ function label(t) {
   const r = rt[t.id];
   if (r?.hold) return r.hold.cleared ? ['warn', 'Step cleared: press Resume'] : ['bad', 'Paused for you: ' + r.hold.why];
   if (s.captcha) return ['bad', 'Needs you: ' + s.captcha];
-  if (t.paused) return ['', 'Paused'];
+  if (t.paused) return ['', r && !r.wv ? 'Paused (browser closed)' : 'Paused'];
+  if (s.state === 'parked') return ['', `Saved: waiting for a free browser (app limit ${maxRun()})`];
   if (r?.retryAt > Date.now()) return ['warn', `${r.retryWhy || 'Error'}: retry ${r.fails}/${retryLimit() || '∞'} in ${M.dur((r.retryAt - Date.now()) / 1000)}`];
   if (s.need) return ['warn', s.need];
   if (s.state === 'waiting') return ['warn', 'Starts ' + whenTxt(startOf(t))];
@@ -180,6 +181,8 @@ function load(t, force) {
   r.el.querySelector('.url').value = t.url;
   if (!t.url) { st.innerHTML = '<div class="blank">Type an address above to start this task.</div>'; r.wv = null; setSt(t, { state: '' }); return false; }
   if (!r.wv && waitStart(t)) return false;
+  if (!r.wv && t.paused && S.opts.freePaused && !force) { st.innerHTML = `<div class="blank">Paused. Its browser stays closed to save memory; Resume opens it with the same sign-ins.</div>`; setSt(t, { state: '' }); return false; }
+  if (!r.wv && maxRun() && openCount() >= maxRun()) { park(t); return false; } // app limit reached: saved, starts when a browser is free
   if (!r.wv) {
     st.innerHTML = '';
     const w = document.createElement('webview');
@@ -212,9 +215,10 @@ function load(t, force) {
     });
     w.src = t.url; st.appendChild(w); r.wv = w;
     setSt(t, { state: 'loading', title: '', captcha: '', signin: false, err: '' });
+    siteWarn(t);
     return true;
   }
-  if (force) { setSt(t, { state: 'loading', captcha: '', err: '' }); try { r.wv.loadURL(t.url); } catch (e) { r.wv.src = t.url; } return true; }
+  if (force) { setSt(t, { state: 'loading', captcha: '', err: '' }); try { r.wv.loadURL(t.url); } catch (e) { r.wv.src = t.url; } siteWarn(t); return true; }
   return false;
 }
 // ---------- browser crash recovery ----------
@@ -231,6 +235,47 @@ function crashed(t, w, reason) {
   if (r.crashes.length >= 3) { r.el.querySelector('.stage').innerHTML = '<div class="blank">This task\'s browser crashed 3 times in 10 minutes. Press Resume to open it again.</div>'; hold(t, 'its browser keeps crashing', 'crash'); setSt(t, { state: '', err: 'browser crashed' }); return; }
   setSt(t, { state: 'loading', err: '' });
   setTimeout(() => { if (rt[t.id] && !r.wv && !t.paused) gate(t, () => { const ok = load(t, true); if (ok) { stat0('recovered'); log(t, 'browser reopened after a crash'); } return ok; }); }, 1500);
+}
+// ---------- running browsers: saved tasks vs open browsers (Settings → Performance) ----------
+// Any number of tasks can be saved. Only running tasks hold a browser. A task over the "Browsers open at once" limit waits
+// as "Saved" with no browser and starts (high priority first) as soon as one is free. Paused tasks close their browser too
+// (unless switched off in Settings). The profile (persist:task-<id>) stays on disk, so sign-ins and cookies are kept.
+const maxRun = () => +S.opts.maxRun || 0; // 0 = no limit
+const openCount = () => S.tasks.filter(t => rt[t.id]?.wv).length;
+function closeBrowser(t) { // stops everything a task's browser is doing and frees it; the profile is kept
+  const r = rt[t.id]; if (!r) return;
+  done(t); Q = Q.filter(x => x.t !== t); clearTimeout(r.retryT); r.retryAt = 0; clearTimeout(r.kwT);
+  if (r.wv) { const w = r.wv; r.wv = null; try { w.remove(); } catch (e) {} }
+}
+function park(t) {
+  const r = rt[t.id]; closeBrowser(t);
+  r.el.querySelector('.stage').innerHTML = `<div class="blank">Saved, not running: ${maxRun()} browsers are open, the app limit in Settings → Performance. It starts by itself when one is free.</div>`;
+  setSt(t, { state: 'parked', err: '', captcha: '', stage: '', need: '', title: '', signin: false });
+}
+// Starts saved tasks while browsers are free. Runs every second and whenever a browser closes.
+function admit() {
+  const lim = maxRun(), opening = S.tasks.filter(t => !rt[t.id]?.wv && (inflight.has(t.id) || Q.some(x => x.t === t))).length;
+  let room = lim ? lim - openCount() - opening : Infinity;
+  for (const t of S.tasks.filter(x => rt[x.id]?.st.state === 'parked' && !x.paused && !rt[x.id].wv).sort(byPrio)) {
+    if (room <= 0) break; room--;
+    setSt(t, { state: '' }); gate(t, () => load(t));
+  }
+}
+// Lowering the limit closes the lowest-priority browsers that aren't busy with you (held, queued, cart, checkout, open on screen).
+function enforce() {
+  const lim = maxRun(); if (!lim) return admit();
+  let over = openCount() - lim; if (over <= 0) return admit();
+  const busy = t => { const r = rt[t.id]; return r.hold || r.st.captcha || r.st.need || ['queue', 'cart', 'checkout', 'filling'].includes(r.st.stage) || S.openId === t.id; };
+  for (const t of S.tasks.filter(x => rt[x.id]?.wv && !busy(x)).sort((a, b) => byPrio(b, a))) { if (over-- <= 0) break; park(t); log(t, 'browser closed: over the app limit of ' + lim + ' open browsers'); }
+}
+// Site restrictions are the retailer's, not the app's: warn when more of a site's tasks are running than it allows per shopper.
+const siteLimit = url => MSR.retailerFor(url).sessions || 0;
+const runningOn = url => { const x = MSR.retailerFor(url); return S.tasks.filter(t => rt[t.id]?.wv && MSR.retailerFor(rt[t.id].st.live || t.url) === x).length; };
+function siteWarn(t) {
+  const u = rt[t.id]?.st.live || t.url, lim = siteLimit(u); if (!lim) return;
+  const n = runningOn(u), x = MSR.retailerFor(u); if (n <= lim) return;
+  log(t, `${x.name}: ${n} tasks running at once. The site limits sessions per shopper (about ${lim}) and may block, queue or cancel the extra ones`, true);
+  note(t, `${n} ${x.name} tasks are running at once. ${x.name} limits sessions per shopper (about ${lim}), so it may block, queue or cancel some of them. The app's own limit doesn't change the site's rules.`, 'fail');
 }
 const timers = {};
 function arm(t) {
@@ -330,7 +375,7 @@ function pump() {
 }
 let DUPS = 0; // automatic loads skipped because one was already running (Analytics)
 function done(t) { if (inflight.delete(t.id)) pump(); }
-window.msmDebug = () => ({ queued: Q.map(x => x.t.name), loading: [...inflight.keys()].map(id => S.tasks.find(t => t.id === id)?.name || id), counters: { ...ST0, dups: DUPS } }); // for tests and troubleshooting
+window.msmDebug = () => ({ queued: Q.map(x => x.t.name), loading: [...inflight.keys()].map(id => S.tasks.find(t => t.id === id)?.name || id), open: S.tasks.filter(t => rt[t.id]?.wv).map(t => ({ name: t.name, stage: rt[t.id].st.stage || '', need: rt[t.id].st.need || '', hold: !!rt[t.id].hold })), counters: { ...ST0, dups: DUPS } }); // for tests and troubleshooting
 // Page-load timeout: a load still spinning after the limit is stopped and counted as a failure (then retried with backoff).
 function checkTimeouts() {
   const lim = (+S.opts.timeout || 0) * 1000, now = Date.now();
@@ -509,20 +554,11 @@ function openTask(id) {
 
 // ---------- add / remove ----------
 function add(name, url, ev, group, mode) {
-  if (S.tasks.length >= MAX) return;
   const u = norm(url || '');
-  const site = host(u).replace(/^www\./, '');
-  if (site && STRICT_SITES.some(s => site.endsWith(s))) {
-    const n = siteCount(site);
-    if (n >= STRICT_CAP) {
-      log(null, `${site}: already has ${n} task${n === 1 ? '' : 's'} (limit ${STRICT_CAP}). Close one before opening another.`, true);
-      return;
-    }
-  }
   const used = S.tasks.map(t => t.c);
-  const t = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: name || 'Task ' + (S.tasks.length + 1), url: u, every: +(ev ?? S.opts.every) || 0, zoom: +S.opts.zoom || 1, c: Math.max(0, COLORS.findIndex((_, k) => !used.includes(k))), group: (group || '').trim() || 'Main' };
+  const t = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: name || 'Task ' + (S.tasks.length + 1), url: u, every: +(ev ?? S.opts.every) || 0, zoom: +S.opts.zoom || 1, c: (k => k < 0 ? S.tasks.length % COLORS.length : k)(COLORS.findIndex((_, k) => !used.includes(k))), group: (group || '').trim() || 'Main' };
   if (mode === 'assist') { t.mode = 'assist'; t.as = { cookies: true, fillPay: true, fillLogin: true, watch: '', text: '', region: S.opts.region || '', start: '' }; }
-  S.tasks.push(t); save(); build(t); log(t, 'task added' + (site && STRICT_SITES.some(s => site.endsWith(s)) ? ` (${siteCount(site)}/${STRICT_CAP} on ${site})` : ''));
+  S.tasks.push(t); save(); build(t); log(t, 'task added');
   return t;
 }
 let undo;
@@ -533,21 +569,40 @@ function removeMany(ts) {
   const list = [];
   for (const t of ts) {
     const i = S.tasks.indexOf(t); if (i < 0) continue;
-    clearInterval(timers[t.id]); done(t); Q = Q.filter(x => x.t !== t); rt[t.id].el.remove(); delete rt[t.id];
+    clearInterval(timers[t.id]); clearTimeout(startTimers[t.id]); closeBrowser(t); rt[t.id].el.remove(); delete rt[t.id];
     S.tasks.splice(i, 1); if (S.openId === t.id) S.openId = null; SEL.delete(t.id);
     list.push({ t, i }); log(t, 'task deleted');
   }
   if (!list.length) return;
-  save(); draw();
+  save(); draw(); admit();
   undo = { list, timer: setTimeout(() => { list.forEach(x => API.clearProfile(x.t.id)); undo = null; $('toast').classList.remove('on'); }, 8000) };
   $('toastText').textContent = list.length === 1 ? `Deleted ${list[0].t.name}` : `Deleted ${list.length} tasks`; $('toast').classList.add('on');
 }
 $('toastBtn').onclick = () => {
   if (!undo) return; clearTimeout(undo.timer);
-  const { list } = undo; undo = null; $('toast').classList.remove('on');
+  const { list, made } = undo; undo = null; $('toast').classList.remove('on');
+  for (const n of made || []) purge(n); // Undo of a Replace: the replacement goes away completely
   for (const { t, i } of [...list].reverse()) { S.tasks.splice(Math.min(i, S.tasks.length), 0, t); build(t); log(t, 'task restored'); }
   save(); draw();
 };
+
+// Deletes a task straight away (no Undo), including its profile. Used to take back a replacement.
+function purge(t) {
+  const i = S.tasks.indexOf(t); if (i < 0) return;
+  clearInterval(timers[t.id]); clearTimeout(startTimers[t.id]); closeBrowser(t); rt[t.id].el.remove(); delete rt[t.id];
+  S.tasks.splice(i, 1); if (S.openId === t.id) S.openId = null; SEL.delete(t.id); API.clearProfile(t.id); log(t, 'replacement removed');
+}
+// Replace: the old task is stopped and deleted (browser closed, timers, retries and queue entries cleared, profile wiped
+// when the Undo window closes) and the new one takes its place in the list with its settings. Undo brings the old one back.
+function replaceTask(old, make) {
+  const i = S.tasks.indexOf(old); if (i < 0) return null;
+  removeMany([old]); // frees its browser first, so the replacement can use it
+  const n = make(); if (!n) return null;
+  S.tasks.splice(S.tasks.indexOf(n), 1); S.tasks.splice(Math.min(i, S.tasks.length), 0, n);
+  undo.made = [n]; $('toastText').textContent = `Replaced ${old.name}`;
+  log(n, 'replaced ' + old.name + ' (settings kept, fresh profile)'); save(); draw();
+  return n;
+}
 
 // ---------- drawing ----------
 let pending = false;
@@ -625,21 +680,16 @@ function paint() {
   if (page === 'stats') drawStats();
   if (page === 'settings') drawRetailers();
   document.title = need.length ? `(${need.length}) Needs you - Multi-site Monitor` : 'Multi-site Monitor';
-  // Strict-site occupancy note on Dashboard
+  // Browsers open (the app's limit) and site restrictions (the retailer's), shown apart on the Dashboard
   const sn = $('strictNote');
   if (sn) {
-    const bits = STRICT_SITES.map(s => {
-      const n = siteCount(s);
-      return n ? `${s}: ${n}/${STRICT_CAP}` : null;
-    }).filter(Boolean);
-    sn.textContent = bits.length
-      ? 'Strict sites (keep low to reduce blocks): ' + bits.join(' · ')
-      : 'Strict sites (pokemoncenter.com etc.): no tasks open yet. Limit is ' + STRICT_CAP + ' concurrent per site.';
-    sn.style.color = bits.some(b => {
-      const m = b.match(/(\d+)\/(\d+)/);
-      return m && +m[1] >= +m[2];
-    }) ? 'var(--bad, #ff6b5b)' : '';
+    const open = openCount(), lim = maxRun(), waiting = S.tasks.filter(t => rt[t.id]?.st.state === 'parked' && !t.paused).length;
+    const sites = MSR.RETAILERS.filter(x => x.sessions).map(x => ({ x, n: S.tasks.filter(t => rt[t.id]?.wv && MSR.retailerFor(rt[t.id].st.live || t.url) === x).length })).filter(o => o.n);
+    sn.textContent = `App limit: ${open} of ${lim || 'unlimited'} browsers open${waiting ? `, ${waiting} saved task${waiting === 1 ? '' : 's'} waiting for one` : ''} (Settings → Performance).` +
+      (sites.length ? ' Site restrictions: ' + sites.map(o => `${o.x.name} ${o.n} running, the site allows about ${o.x.sessions} per shopper${o.n > o.x.sessions ? ' (over: expect blocks or queue issues)' : ''}`).join(' · ') + '.' : '');
+    sn.style.color = sites.some(o => o.n > o.x.sessions) ? 'var(--warn, #f4b740)' : '';
   }
+
   const row = (t, full) => {
     const [k, l] = label(t), s = st(t);
     return `<tr class="row ${s.captcha || s.err || s.need ? 'alert' : ''}" data-id="${esc(t.id)}" tabindex="0" title="Click to open">
@@ -690,7 +740,7 @@ function paint() {
   if (page === 'captcha') $('ivList').innerHTML = IVH.length ? IVH.slice(0, 50).map(x => `<li><time>${new Date(x.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</time><span class="pill warn">${esc(IVK[x.kind] || x.kind)}</span><span><b>${esc(x.task)}</b> ${esc(x.why)}${x.done ? ` · resumed after ${M.dur((x.done - x.at) / 1000)}` : x.cleared ? ' · done, waiting for Resume' : ' · waiting for you'}</span></li>`).join('') : '<li class="empty">No interventions yet.</li>';
   $('capList').innerHTML = need.length ? need.map(t => `<div class="capitem"><span class="dot" style="background:${COLORS[t.c]}"></span><b>${esc(t.name)}</b><span>${esc(rt[t.id]?.hold ? label(t)[1] : st(t).need || st(t).captcha)} on ${esc(host(st(t).live || t.url))}</span><span class="acts"><button class="primary" data-id="${esc(t.id)}">${st(t).need || rt[t.id]?.hold ? 'Open' : 'Solve'}</button>${rt[t.id]?.hold ? `<button data-unhold="${esc(t.id)}">Resume</button>` : ''}<button data-g="grid" data-group="${esc(t.group)}" title="Show this group in Grid">Grid</button></span></div>`).join('') : '<p class="empty">Nothing needs you right now. CAPTCHAs, robot checks, and Assisted task alerts (in stock, through the queue, page changed, checkout ready) show up here.</p>';
   $('profRows').innerHTML = T.length ? T.map(t => `<tr data-id="${esc(t.id)}"><td><span class="dot" style="background:${COLORS[t.c]}"></span></td><td><b>${esc(t.name)}</b><div class="sub">Own cookies, logins and storage</div></td><td>${esc(host(st(t).live || t.url) || '—')}</td><td class="sub">${st(t).signin ? 'Showing a sign-in page' : rt[t.id]?.cookies == null ? '…' : rt[t.id].cookies ? rt[t.id].cookies + (rt[t.id].cookies === 1 ? ' cookie saved' : ' cookies saved') : 'No cookies yet'}</td><td class="sub">${!API.saveSession ? 'Needs app 2.3' : rt[t.id]?.snap ? 'Saved ' + new Date(rt[t.id].snap.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'None'}</td><td><span class="pill ${label(t)[0]}">${esc(label(t)[1])}</span></td><td class="sub">${ago(st(t).at)}</td><td><span class="acts"><button data-r="open">Open</button><button data-r="re">Reload</button>${API.saveSession ? `<button data-r="ssave" title="Keep an encrypted copy of this task's cookies">Save state</button><button data-r="srestore" ${rt[t.id]?.snap ? '' : 'disabled'} title="Put the saved cookies back into this task">Restore</button>` : ''}<button class="x" data-r="wipe">Clear profile</button></span></td></tr>`).join('') : none;
-  $('newTask').disabled = T.length >= MAX; if (!tplRen) drawTpl();
+  if (!tplRen) drawTpl();
   for (const t of T) { const sel = rt[t.id]?.el.querySelector('.wsel'); if (sel && document.activeElement !== sel) sel.innerHTML = walletOpts(t.wallet); }
   drawWallets(); drawLogins();
   placePeek();
@@ -768,7 +818,7 @@ function drawRetailers() {
   $('rsRows').innerHTML = MSR.RETAILERS.map(x => { const o = S.opts.rset[x.id] || {}, h = RH[x.id], me = +(o.minEvery ?? x.minEvery);
     return `<tr data-rs="${esc(x.id)}"><td><b>${esc(x.name)}</b><div class="sub">${esc(x.hosts.join(', ') || 'detected from the page')}</div></td><td class="sub">Dedicated · tested on simulated pages</td>
     <td><select data-rsk="minEvery" aria-label="Minimum interval for ${esc(x.name)}">${[[x.minEvery, every(x.minEvery) + ' (default)'], [15, '15s'], [30, '30s'], [60, '1m'], [120, '2m'], [300, '5m']].filter((v, i, a) => a.findIndex(y => y[0] === v[0]) === i && v[0] >= x.minEvery).map(([v, l]) => `<option value="${v}" ${me === v ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
-    <td class="sub">${x.strict ? STRICT_CAP + ' tasks' : '—'}</td>
+    <td class="sub">${x.sessions ? `Site limits sessions per shopper (about ${x.sessions}). The app warns above that, never blocks.` : '—'}</td>
     <td>${h ? `<span class="pill ${h.last === 'ok' ? 'ok' : h.last === 'fallback' ? 'warn' : 'bad'}">${h.last === 'ok' ? 'Working' : h.last === 'fallback' ? 'Layout changed' : 'No product found'}</span>` : '<span class="sub">not used yet</span>'}</td>
     <td><label class="toggle"><input type="checkbox" data-rsk="on" ${o.off ? '' : 'checked'}> On</label></td></tr>`; }).join('');
 }
@@ -1335,11 +1385,6 @@ async function highlightCart(t) {
 }
 const inQueue = t => rt[t.id]?.st.stage === 'queue';
 const isBlocked = t => rt[t.id]?.st.stage === 'blocked';
-const siteCount = site => {
-  if (!site) return 0;
-  const s = site.replace(/^www\./, '');
-  return S.tasks.filter(t => host(rt[t.id]?.st.live || t.url).replace(/^www\./, '').endsWith(s)).length;
-};
 async function kwStep(t) {
   const r = rt[t.id], a = t.as || {}, q = findWords(a); if (!r?.wv || !q || r.kw === 'found' || t.paused || r.hold) return;
   if (inQueue(t)) return; // never move a task that is holding a place in line
@@ -1481,12 +1526,12 @@ function onPost(acct, p) {
   }
   drawFeed();
 }
-// Strict sites (e.g. Pokémon Center) are hard-capped. Prefer reusing a non-queue task over opening more sessions.
+// Automatic tasks from drop alerts follow the "tasks per site" setting on the Drop alerts page (the same for every site).
+// It prefers reusing a task that isn't in a queue over opening another session.
 function taskForLink(item) {
   const siteOfLink = x => (x.label.match(/[a-z0-9-]+(\.[a-z0-9-]+)+/i)?.[0] || host(x.link) || '').replace(/^www\./, '').toLowerCase();
   const site = siteOfLink(item);
-  const strict = STRICT_SITES.some(s => site.endsWith(s));
-  const cap = strict ? STRICT_CAP : Math.max(1, Math.min(2, +F.perSite || 1));
+  const cap = Math.max(1, +F.perSite || 1);
   const same = S.tasks.filter(t => site && host(rt[t.id]?.st.live || t.url).replace(/^www\./, '').endsWith(site));
   let t;
   if (same.length >= cap) {
@@ -1494,7 +1539,6 @@ function taskForLink(item) {
     if (!t) { log(null, `${site}: already at limit (${cap}) and all are in queue — not opening another`, true); return ''; }
     t.url = item.link; save(); load(t, true); log(t, 're-used existing task for alert link');
   } else {
-    if (S.tasks.length >= MAX) { log(null, `Drop alert: no room for a new task (${MAX} max)`, true); return ''; }
     t = add((site || 'Drop') + ' alert', item.link, 0, 'Alerts');
     if (!t) return '';
     log(t, 'set up from a drop alert');
@@ -1516,7 +1560,7 @@ function drawFeed() {
 function sendToTask(item, url, taskId) {
   let t = S.tasks.find(x => x.id === taskId);
   if (t) { t.url = url; save(); load(t, true); log(t, 'opened a link from the alerts feed'); }
-  else { if (S.tasks.length >= MAX) { alert(`You have ${MAX} tasks. Close one first, or pick an existing task.`); return; } t = add((host(url) || 'Drop') + ' alert', url, 0, 'Alerts'); }
+  else t = add((host(url) || 'Drop') + ' alert', url, 0, 'Alerts');
   item.task = t.name; openTask(t.id); drawFeed();
 }
 document.addEventListener('click', async e => {
@@ -1563,29 +1607,20 @@ function openSend(item, url) {
   const G = [...new Set(S.tasks.map(t => t.group))];
   $('sendList').innerHTML = (S.tasks.length ? G.map(g => `<fieldset><legend><label><input type="checkbox" data-sg="${esc(g)}"> ${esc(g)}</label></legend>${S.tasks.filter(t => t.group === g).map(t => `<label class="sendrow"><input type="checkbox" data-st="${esc(t.id)}" data-group="${esc(g)}"> ${esc(t.name)} <span class="sub">${esc(host(rt[t.id]?.st.live || t.url))}${rt[t.id]?.st.stage === 'queue' ? ' · in queue' : ''}</span></label>`).join('')}</fieldset>`).join('') : '<p class="sub">No tasks yet.</p>');
   // Default: create 1 new Manual task when nothing is selected / no tasks exist.
-  // For strict sites, respect the remaining room under the hard cap.
-  const site = host(url).replace(/^www\./, '');
-  const strict = STRICT_SITES.some(s => site.endsWith(s));
-  const already = siteCount(site);
-  const room = strict ? Math.max(0, STRICT_CAP - already) : 2;
-  $('sendNew').value = String(Math.min(1, room));
+  $('sendNew').value = '1';
   sendWarn(); $('sendDlg').showModal();
 }
 function sendPlan() {
   const ids = [...document.querySelectorAll('#sendList [data-st]:checked')].map(c => c.dataset.st);
-  const site = host(sendCtx.url).replace(/^www\./, ''), strict = STRICT_SITES.some(s => site.endsWith(s));
-  const cap = strict ? STRICT_CAP : Infinity;
-  const others = S.tasks.filter(t => !ids.includes(t.id) && host(rt[t.id]?.st.live || t.url).replace(/^www\./, '').endsWith(site)).length;
-  const room = Math.max(0, cap - others);
-  const fresh = Math.min(+$('sendNew').value || 0, MAX - S.tasks.length);
-  const total = ids.length + fresh, allowed = Math.min(total, room);
-  return { ids, fresh, site, strict, cap, others, total, allowed };
+  const site = host(sendCtx.url).replace(/^www\./, ''), lim = siteLimit(sendCtx.url);
+  const fresh = Math.max(0, +$('sendNew').value || 0), total = ids.length + fresh;
+  const others = lim ? S.tasks.filter(t => !ids.includes(t.id) && rt[t.id]?.wv && MSR.retailerFor(rt[t.id].st.live || t.url) === MSR.retailerFor(sendCtx.url)).length : 0;
+  return { ids, fresh, site, lim, others, total, allowed: total };
 }
 function sendWarn() {
   const p = sendPlan();
-  $('sendMsg').textContent = !p.total ? 'Tick tasks or choose new tasks.' : p.strict && p.total > p.allowed
-    ? `${p.site} is strict (limit ${p.cap} concurrent tasks). You already have ${p.others}. ${p.allowed ? `Only the first ${p.allowed} will receive this link.` : 'Close a task on that site first.'}`
-    : `Sends to ${p.total} task${p.total === 1 ? '' : 's'}. Each keeps its own profile.`;
+  $('sendMsg').textContent = !p.total ? 'Tick tasks or choose new tasks.' : `Sends to ${p.total} task${p.total === 1 ? '' : 's'}. Each keeps its own profile.` +
+    (p.lim && p.others + p.total > p.lim ? ` Site restriction: ${p.site} allows about ${p.lim} sessions per shopper and ${p.others} already run there, so it may block, queue or cancel some of these.` : '');
 }
 $('sendList').addEventListener('change', e => {
   const g = e.target.closest('[data-sg]'); if (g) document.querySelectorAll(`#sendList [data-st][data-group="${CSS.escape(g.dataset.sg)}"]`).forEach(c => { c.checked = g.checked; });
@@ -1688,7 +1723,9 @@ function pauseTask(t) {
   const r = rt[t.id]; if (!r) return;
   if (t.mode === 'assist') stopAssist(t); else t.paused = true;
   clearTimeout(r.retryT); r.retryAt = 0;
-  save(); log(t, 'paused: no refreshes, retries or alerts until you resume'); setSt(t, {});
+  if (S.opts.freePaused && r.wv) { closeBrowser(t); r.el.querySelector('.stage').innerHTML = '<div class="blank">Paused. Its browser is closed to save memory; Resume opens it again with the same sign-ins.</div>'; setSt(t, { state: '', stage: '', err: '', captcha: '', need: '', title: '' }); admit(); }
+  if (r.st.state === 'parked') setSt(t, { state: '' });
+  save(); log(t, 'paused: no refreshes, retries or alerts until you resume' + (r.wv ? '' : '; browser closed')); setSt(t, {});
 }
 function resumeTask(t) {
   const r = rt[t.id]; if (!r) return;
@@ -1714,10 +1751,7 @@ function editTask(t) {
 }
 $('editForm').onsubmit = e => {
   const t = editT; if (!t || e.submitter?.value === 'cancel') return;
-  const url = norm($('e-url').value), site = host(url);
-  if (url && site && STRICT_SITES.some(x => site.endsWith(x)) && S.tasks.filter(x => x !== t && host(rt[x.id]?.st.live || x.url).endsWith(site)).length >= STRICT_CAP) {
-    e.preventDefault(); $('editMsg').textContent = `${site} already has ${STRICT_CAP} tasks (the limit for this site). Close one first.`; return;
-  }
+  const url = norm($('e-url').value);
   if ($('e-name').value.trim() && $('e-name').value.trim() !== t.name) t.autoName = undefined;
   t.name = $('e-name').value.trim() || t.name; t.group = $('e-group').value.trim() || 'Main';
   t.prio = $('e-prio').value === 'normal' ? undefined : $('e-prio').value;
@@ -1799,7 +1833,7 @@ function drawHist() {
 }
 $('histDlg').addEventListener('close', () => { histId = null; });
 const IVK = { captcha: 'Robot check', blocked: 'Blocked', auth: 'Sign-in', gate: 'Age check', crash: 'Crashes' };
-const compat = t => { const x = MSR.retailerFor(t.url, t.hint), o = S.opts.rset[x.id] || {}, h = RH[x.id]; return x.id === 'generic' ? 'Generic reader (works on most product pages with structured data)' : `${x.name} integration${o.off ? ' (switched off: generic reader)' : ''}${h?.last === 'fallback' ? ', layout changed: generic reader standing in' : h?.last === 'ok' ? ', working' : ''}${x.strict ? ` · strict site, ${STRICT_CAP} tasks max` : ''} · checks at least every ${every(minEveryOf(t))}`; };
+const compat = t => { const x = MSR.retailerFor(t.url, t.hint), o = S.opts.rset[x.id] || {}, h = RH[x.id]; return x.id === 'generic' ? 'Generic reader (works on most product pages with structured data)' : `${x.name} integration${o.off ? ' (switched off: generic reader)' : ''}${h?.last === 'fallback' ? ', layout changed: generic reader standing in' : h?.last === 'ok' ? ', working' : ''}${x.sessions ? ` · site restriction: ${x.name} allows about ${x.sessions} sessions per shopper (${runningOn(t.url)} running now; the app warns above that)` : ''} · checks at least every ${every(minEveryOf(t))}`; };
 // Checkout progress from the page stage. The last step is always yours.
 function steps(t) {
   const s = rt[t.id]?.st || {}, order = ['product', 'cart', 'checkout', 'filling', 'confirmed'], i = order.indexOf(s.stage);
@@ -1824,12 +1858,15 @@ document.addEventListener('click', async e => {
 });
 $('h-open').onclick = () => { const t = histT(); $('histDlg').close(); if (t) openTask(t.id); };
 $('h-pause').onclick = () => { const t = histT(); if (!t) return; if (rt[t.id]?.hold) unhold(t); else if (t.paused) resumeTask(t); else pauseTask(t); drawHist(); };
+$('h-replace').onclick = () => { const t = histT(); if (!t) return; $('histDlg').close(); openNew(null, t); };
 $('h-dup').onclick = () => { const t = histT(); if (!t) return; const n = dupTask(t); if (n) openHist(n); };
 $('h-tpl').onclick = () => { const t = histT(); if (!t) return; const name = t.name.replace(/ \(copy\)$/, '') + ' settings'; saveTpl(name, taskCfg(t)); $('histPill').textContent = `Saved template "${name}"`; };
 $('h-edit').onclick = () => { const t = S.tasks.find(x => x.id === histId); $('histDlg').close(); if (t) editTask(t); };
 $('logFilter').onchange = $('logTask').onchange = $('logCat').onchange = draw;
 $('errClear').onclick = () => { if (!confirm('Clear the saved error history?')) return; ERRS = []; localStorage.setItem('msmErrors', '[]'); draw(); };
 document.addEventListener('click', e => { const c = e.target.closest('#catSum [data-cat]'); if (!c) return; $('logFilter').value = 'bad'; $('logCat').value = c.dataset.cat; draw(); });
+$('optMaxRun').value = String(S.opts.maxRun); $('optMaxRun').onchange = () => { S.opts.maxRun = +$('optMaxRun').value; save(); log(null, `Browsers open at once: ${S.opts.maxRun || 'no limit'}`); enforce(); draw(); };
+$('optFreePaused').checked = !!S.opts.freePaused; $('optFreePaused').onchange = () => { S.opts.freePaused = $('optFreePaused').checked; save(); if (S.opts.freePaused) S.tasks.filter(t => t.paused && rt[t.id]?.wv && !rt[t.id].hold).forEach(t => { closeBrowser(t); setSt(t, { state: '' }); }); admit(); draw(); };
 for (const [id, k] of [['optConc', 'concurrency'], ['optTimeout', 'timeout']]) { $(id).value = String(S.opts[k]); $(id).onchange = () => { S.opts[k] = +$(id).value; save(); pump(); }; }
 $('notesClear').onclick = () => { NOTES = []; localStorage.setItem('msmNotes', '[]'); draw(); };
 
@@ -1957,7 +1994,7 @@ document.addEventListener('click', e => {
   const gb = e.target.closest('[data-g]');
   if (gb && /^(start|stop)$/.test(gb.dataset.g)) {
     const ts = S.tasks.filter(t => t.mode === 'assist' && (gb.dataset.group === '*' || t.group === gb.dataset.group));
-    ts.forEach(t => gb.dataset.g === 'start' ? startAssist(t) : stopAssist(t));
+    ts.forEach(t => gb.dataset.g === 'start' ? startAssist(t) : pauseTask(t));
     log(null, `${gb.dataset.g === 'start' ? 'Started' : 'Stopped'} ${ts.length} assisted task${ts.length === 1 ? '' : 's'}${gb.dataset.group === '*' ? '' : ' in ' + gb.dataset.group}`);
     save(); draw(); return;
   }
@@ -1995,12 +2032,15 @@ document.addEventListener('change', e => {
 });
 // ---------- New task: one form, sensible defaults ----------
 const defEvery = () => String(+S.opts.every || 60);
-function openNew(tpl) {
+function openNew(tpl, rep) {
   $('newForm').reset(); $('newMsg').textContent = '';
+  $('n-replace').innerHTML = '<option value="">Nothing: add a new task</option>' + S.tasks.map(t => `<option value="${esc(t.id)}">${esc(t.name)} (${esc(label(t)[1])})</option>`).join('');
+  $('n-qty').disabled = false; $('newDlg').querySelector('button[value=ok]').textContent = 'Create task';
   $('n-every').value = defEvery(); $('n-prio').value = 'normal'; $('n-stock').checked = true; $('n-drop').checked = true; $('n-qty').value = '1'; $('n-mode').value = 'manual';
   $('n-more').open = false; $('n-varhint').textContent = '';
   $('n-tpl').innerHTML = '<option value="">None</option>' + S.opts.templates.map(x => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('');
   if (tpl) { $('n-tpl').value = tpl.id; applyTpl(tpl); }
+  if (rep) { $('n-replace').value = rep.id; fillReplace(); }
   $('newDlg').showModal(); $('n-url').focus();
 }
 function applyTpl(x) {
@@ -2011,6 +2051,16 @@ function applyTpl(x) {
   $('n-group').value = c.group || ''; $('n-mode').value = c.mode || 'manual';
   if (c.group || c.mode === 'assist') $('n-more').open = true;
 }
+// Picking a task to replace fills the form with its link, name and settings; change what you need (usually the link).
+function fillReplace() {
+  const t = S.tasks.find(x => x.id === $('n-replace').value);
+  $('n-qty').disabled = !!t; $('newDlg').querySelector('button[value=ok]').textContent = t ? 'Replace task' : 'Create task';
+  if (!t) return;
+  applyTpl({ cfg: taskCfg(t) }); $('n-stock').checked = !!t.mon?.stock; $('n-drop').checked = !!t.mon?.drop;
+  $('n-url').value = rt[t.id]?.st.live || t.url; $('n-name').value = t.autoName ? '' : t.name; $('n-qty').value = '1'; $('n-more').open = true;
+  $('newMsg').textContent = `${t.name} will be stopped and deleted (browser closed, profile cleared after 8 seconds) and the new task takes its place with these settings. You can Undo.`;
+}
+$('n-replace').onchange = fillReplace;
 $('n-tpl').onchange = () => { const x = S.opts.templates.find(y => y.id === $('n-tpl').value); if (x) applyTpl(x); };
 $('n-url').addEventListener('input', () => { const u = norm($('n-url').value); $('n-compat').textContent = !$('n-url').value.trim() ? '' : !u ? 'Use a web address that starts with http:// or https://.' : compat({ url: u }); });
 $('n-url').oninput = () => { const h = host(norm($('n-url').value)); if (h && (!$('n-retailer').value || $('n-retailer').dataset.auto === '1')) { $('n-retailer').value = h; $('n-retailer').dataset.auto = '1'; } };
@@ -2035,10 +2085,19 @@ $('newForm').onsubmit = e => {
   if (e.submitter?.value === 'cancel') return;
   e.preventDefault();
   const url = norm($('n-url').value); if (!url) { $('newMsg').textContent = $('n-url').value.trim() ? 'That isn\'t a web address. Paste a link that starts with http:// or https://.' : 'Paste the product link first.'; $('n-url').focus(); return; }
-  const c = formCfg(), want = Math.max(1, Math.min(MAX, +$('n-qty').value || 1)), n = Math.min(want, MAX - S.tasks.length);
-  if (n < 1) { $('newMsg').textContent = `You already have ${MAX} tasks. Close some first.`; return; }
+  const old = S.tasks.find(x => x.id === $('n-replace').value);
+  const c = formCfg(), want = old ? 1 : Math.max(1, Math.min(50, +$('n-qty').value || 1)), n = want;
   const base = $('n-name').value.trim(), made = [];
-  for (let i = 1; i <= n; i++) {
+  if (old) { // Replace: same settings as the old task (the form starts from them), plus its checkout profile, zoom, alerts, mute and stop time
+    const nt = replaceTask(old, () => { const t = add(base || old.name, url, c.every, c.group, c.mode); if (!t) return null; setup(t, { ...taskCfg(old), ...c, as: old.as ? { ...old.as, start: '' } : undefined });
+      t.wallet = old.wallet; t.zoom = old.zoom; t.mute = old.mute;
+      const m = { ...(old.mon || {}) }; delete m.stock; delete m.drop; Object.assign(m, t.mon || {}); t.mon = Object.keys(m).length ? m : undefined; // price/size/text alerts carry over; the two boxes in the form decide stock and drop
+      t.stop = $('n-stop').value || (old.stop && new Date(old.stop) > Date.now() ? old.stop : undefined);
+      if ($('n-start').value) { if (t.mode === 'assist') t.as.start = $('n-start').value; else t.start = $('n-start').value; const r = rt[t.id]; if (r.wv && waitStart(t)) r.wv = null; }
+      return t; });
+    if (nt) made.push(nt);
+  }
+  for (let i = 1; i <= n && !old; i++) {
     const t = add(n > 1 ? `${base || retailerOf({ url }) || 'Task'} ${i}` : base || '', url, c.every, c.group, c.mode); if (!t) break;
     if (!base && n === 1) { t.name = (c.retailer || host(url)) + ' task'; t.autoName = true; rt[t.id].el.querySelector('.nm').textContent = t.name; }
     setup(t, c);
@@ -2047,19 +2106,14 @@ $('newForm').onsubmit = e => {
     made.push(t);
   }
   save(); draw();
-  if (!made.length) {
-    // A strict site is full: offer to replace one of its tasks (for example one that stopped working) instead of exceeding the limit.
-    const site = host(url).replace(/^www\./, ''), on = S.tasks.filter(t => host(rt[t.id]?.st.live || t.url).replace(/^www\./, '').endsWith(STRICT_SITES.find(x => site.endsWith(x)) || '\u0000'));
-    $('newMsg').innerHTML = on.length ? `${esc(site)} already has ${STRICT_CAP} tasks, the most this site allows before it starts blocking. Replace one of them:<span class="acts" style="margin-top:6px;display:flex;flex-wrap:wrap">${on.map(t => `<button type="button" data-replace="${esc(t.id)}">Replace ${esc(t.name)} (${esc(label(t)[1])})</button>`).join('')}</span>` : 'Not created: this site is at its task limit (see Activity).';
-    return;
-  }
+  if (!made.length) { $('newMsg').textContent = 'The task could not be created. See Activity for details.'; return; }
   $('newDlg').close();
-  if (made.length < want) alert(`Added ${made.length} of ${want}: the app holds up to ${MAX} tasks, and some sites are limited.`);
+  const waiting = made.filter(t => rt[t.id]?.st.state === 'parked').length;
+  if (waiting) log(null, `${waiting} new task${waiting === 1 ? ' is' : 's are'} saved and waiting for a free browser (app limit ${maxRun()}, Settings → Performance)`);
   if (made.length > 1) log(null, `Added ${made.length} tasks, each with its own browser profile`);
   if (made[0].mode === 'assist') { asBatch = made; editAssist(made[0]); if (made.length > 1) $('asTitle').textContent = `Assisted settings for all ${made.length} new tasks`; }
 };
 document.addEventListener('click', e => { if (e.target.closest('[data-new]') || e.target.id === 'newTask') openNew(); });
-document.addEventListener('click', e => { const b = e.target.closest('[data-replace]'); if (!b) return; const t = S.tasks.find(x => x.id === b.dataset.replace); if (!t) return; removeMany([t]); $('newForm').requestSubmit($('newForm').querySelector('button[value=ok]')); });
 
 // ---------- templates ----------
 function saveTpl(name, cfg) {
@@ -2124,7 +2178,7 @@ async function pollMetrics() {
 let tick = 0;
 setInterval(() => {
   for (const t of S.tasks) { const r = rt[t.id]; if (r?.st.captcha && Date.now() - (r.capSeen || 0) > 8000) setSt(t, { captcha: '' }); }
-  checkTimeouts(); checkSchedules();
+  checkTimeouts(); checkSchedules(); admit();
   for (const t of S.tasks) { const r = rt[t.id]; if (!r?.stats || t.paused) continue; r.stats.alive = (r.stats.alive || 0) + 1; if (r.wv && !r.hold && !r.st.err && !r.retryAt && r.st.state !== 'waiting') r.stats.up = (r.stats.up || 0) + 1; } // uptime, in seconds
   if (tick % 5 === 0) { recheckHolds(); pollMetrics(); }
   if (tick % 15 === 0 && API.proxyGet && PX) API.proxyGet().then(p => { PX = p; drawProxy(); }).catch(() => {});

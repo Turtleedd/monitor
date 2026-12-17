@@ -2,6 +2,13 @@
 
 ## Desktop app
 
+### 3.1.0 (renderer only, live without a new download)
+**Task management.** Saved tasks are separate from running browsers. No limit on saved tasks (was 16). New **Settings → Performance → Browsers open at once** (default 16) drives the scheduler: tasks over it wait as "Saved" with no browser and start by priority when one frees up; lowering it closes idle browsers. Paused tasks close their browser by default (switchable); sessions are kept in the profile.
+
+**Pokémon Center.** The hardcoded 2-task limit is removed from task creation, editing, drop alerts and the Send dialog. It is now a site restriction (`sessions: 2` in retailers.js) that warns when more than 2 Pokémon Center tasks run at once. The site's own limits still apply.
+
+**Replace.** Available from task details and the New task form for any task. Keeps the old task's settings, stops and cleans it up fully, and can be undone. The old "site is full, replace one" message is gone.
+
 ### 3.0.0 (shell and renderer; download the new app for memory/CPU measurements and atomic saves)
 **Retailer integrations.** New `retailers.js`: one description per retailer (Pokémon Center, Target, Walmart, Best Buy, GameStop, any Shopify store) read by one page-side reader, with the generic reader filling gaps. Reads SKU and variant SKUs. Detects a changed site layout (the integration finds nothing, the generic reader stands in) and notifies once. Per-retailer minimum check interval and on/off in Settings → Retailers; compatibility shown in the New task form and task details. Guide: docs/RETAILERS.md.
 

@@ -20,7 +20,8 @@ A reading is `{ name, price, currency, avail: 'in' | 'out' | '', sizes: [{ v, in
 | `hosts` | Hostnames without `www.`. Subdomains match; look-alike domains don't. |
 | `detect` | Matches by page hint instead of host (only `'shopify'` today). |
 | `minEvery` | Minimum seconds between checks for any task on this site. Users can raise it, not lower it below this. |
-| `strict` | Marks a site that blocks people who open many sessions. The task limit itself is `STRICT_SITES` / `STRICT_CAP` in `ui.js`; keep both in step. |
+| `strict` | Marks a site that blocks people who open many sessions. |
+| `sessions` | The site's own limit on sessions per shopper (Pokémon Center: 2). The app never blocks tasks for it; it warns when more of the site's tasks are running at once, and shows it under Settings → Retailers and in the New task form. |
 | `shopify: true` | Read `<product path>.js`, Shopify's documented public product JSON (title, variants with `available`, `sku`, `price` in cents). |
 | `state: { script, paths }` | A JSON blob the page embeds, found with the CSS selector `script` (for example `#__NEXT_DATA__`). `paths` maps fields (`name`, `price`, `currency`, `avail`, `sku`) to dotted paths in it. A path `'*:name,price'` searches the blob for the first object that has all those keys and reads name, price, currency, availability, SKU and variants from it. |
 | `sel: { name, price, sku, buy, buyAttr, soldOut }` | CSS selectors on the visible page. `buy` is the add-to-cart button: present and enabled means in stock. `buyAttr: [attribute, value]` must also match (Best Buy's `data-button-state="ADD_TO_CART"`). A visible `soldOut` element means out of stock. |
