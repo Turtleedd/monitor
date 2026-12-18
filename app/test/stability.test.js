@@ -128,3 +128,19 @@ test('a change in what the browser presents is recorded and reported; the app ne
   assert.match(task('Acct').envRef.k, /Chrome\/999/, 'new configuration recorded');
   await app.evaluate(({ session, webContents }, [id, ua]) => { const s = session.fromPartition('persist:task-' + id); s.setUserAgent(ua); webContents.getAllWebContents().filter(w => w.session === s).forEach(w => w.setUserAgent(ua)); }, [id, ua]);
 });
+
+test('notifications have a Copy link button; the browser limit goes to 100 with a memory estimate', async () => {
+  await win.click('#nav [data-page=activity]');
+  const li = win.locator('#notes li', { hasText: 'Acct' }).first();
+  const btn = li.locator('[data-ncopy]');
+  assert.match(await btn.getAttribute('data-ncopy'), /\/product\/cap$/);
+  await btn.click();
+  await until(async () => (await btn.innerText()) === 'Copied', 3000, 'copied');
+  assert.match(await app.evaluate(({ clipboard }) => clipboard.readText()), /\/product\/cap$/);
+  assert.equal(await win.locator('#histDlg').isVisible(), false, 'copying does not open the task');
+  await win.click('#nav [data-page=settings]');
+  await win.selectOption('#optMaxRun', '100');
+  assert.match(await win.locator('#maxRunMem').innerText(), /About [\d.]+ GB of memory with 100 open/);
+  assert.equal(saved().opts.maxRun, 100);
+  await win.selectOption('#optMaxRun', '16');
+});

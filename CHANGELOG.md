@@ -2,6 +2,10 @@
 
 ## Desktop app
 
+### 3.1.2 renderer (live)
+- **Copy link** on every notification (Dashboard and Activity): copies the product link the alert is about without opening the task.
+- **Browsers open at once** now goes up to 100 (64, 80, 100 added), with a memory estimate next to it, measured per browser on your computer once tasks are running.
+
 ### 3.1.1 renderer: stability (live without a new download)
 - **Shared checks.** When several tasks watch the same product page, one checks it (highest priority, then first in the list) and the others take its reading and run their own alerts, instead of each reloading the page. Their pages, carts and sign-ins aren't touched. Tasks that watch page text or page changes, or are held, on another page or paused, check for themselves. If the leader pauses or fails, the next task takes over. Settings → Performance has a switch, and Analytics counts the page loads saved.
 - **Offline.** When the computer goes offline, refreshes and retries wait instead of failing and using up retry attempts. When it's back, tasks with errors load again, and both events are notified.

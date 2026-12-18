@@ -82,7 +82,8 @@ function note(t, text, kind) {
   kind = { captcha: 'need', cleared: 'need', error: 'fail' }[kind] || kind || 'need'; text = redact(text);
   const id = t?.id || '', dup = NOTES.find(n => n.id === id && n.text === text && !n.read && Date.now() - n.at < 600000);
   if (dup) { dup.n = (dup.n || 1) + 1; dup.last = Date.now(); saveNotes(); draw(); return false; }
-  NOTES.unshift({ at: Date.now(), id, task: t?.name || '', text, kind, read: false }); NOTES.length = Math.min(NOTES.length, 300);
+  const url = t ? (rt[t.id]?.st.live || t.url || '') : '';
+  NOTES.unshift({ at: Date.now(), id, task: t?.name || '', text, kind, read: false, url: /^https?:/.test(url) ? url : undefined }); NOTES.length = Math.min(NOTES.length, 300);
   stat0('notes'); saveNotes(); draw(); return true;
 }
 let histId = null;
@@ -814,7 +815,9 @@ async function profInfo() {
 
 // ---------- dashboard ----------
 const NOTE_ICON = { stock: 'ok', price: 'ok', need: 'warn', fail: 'bad', network: 'bad', crash: 'bad', integration: 'warn' };
-const noteLi = n => `<li data-note="${esc(n.id)}" data-at="${n.at}" class="${n.read ? 'read' : 'unread'}"><time>${time(n.last || n.at)}</time><span class="pill ${NOTE_ICON[n.kind] || ''}">${esc((NK[n.kind] || n.kind || '').split(' ')[0])}</span><span>${n.task ? `<b>${esc(n.task)}</b> ` : ''}${esc(n.text)}${n.n > 1 ? ` <span class="sub">×${n.n}</span>` : ''}</span></li>`;
+const noteLi = n => `<li data-note="${esc(n.id)}" data-at="${n.at}" class="${n.read ? 'read' : 'unread'}"><time>${time(n.last || n.at)}</time><span class="pill ${NOTE_ICON[n.kind] || ''}">${esc((NK[n.kind] || n.kind || '').split(' ')[0])}</span><span>${n.task ? `<b>${esc(n.task)}</b> ` : ''}${esc(n.text)}${n.n > 1 ? ` <span class="sub">×${n.n}</span>` : ''}</span>${noteUrl(n) ? `<button type="button" class="ncopy" data-ncopy="${esc(noteUrl(n))}" title="${esc(noteUrl(n))}">Copy link</button>` : ''}</li>`;
+// The product link a notification is about: saved with it, or (older ones) the task's current page
+function noteUrl(n) { if (n.url) return n.url; const t = n.id && S.tasks.find(x => x.id === n.id); const u = t && (rt[t.id]?.st.live || t.url); return /^https?:/.test(u || '') ? u : ''; }
 function drawNotes() {
   const k = $('noteKind').value, u = $('noteUnread').checked;
   const L = NOTES.filter(n => (!k || n.kind === k) && (!u || !n.read));
@@ -841,7 +844,13 @@ function drawDash(T, need, errs) {
   const worst = bits.some(b => b[0] === 'bad') ? 'bad' : bits.some(b => b[0] === 'warn') ? 'warn' : 'ok';
   $('health').innerHTML = `<b class="pill ${worst}">${worst === 'ok' ? 'All systems normal' : worst === 'warn' ? 'Needs a look' : 'Problem'}</b>` + bits.map(([k, l]) => `<span class="pill ${k}">${esc(l)}</span>`).join('');
 }
-document.addEventListener('click', e => {
+document.addEventListener('click', async e => {
+  const c = e.target.closest('[data-ncopy]');
+  if (c) { // copy the link without opening the task
+    e.stopPropagation(); const u = c.dataset.ncopy;
+    try { await navigator.clipboard.writeText(u); } catch (err) { const i = document.createElement('textarea'); i.value = u; document.body.appendChild(i); i.select(); document.execCommand('copy'); i.remove(); }
+    c.textContent = 'Copied'; setTimeout(() => { c.textContent = 'Copy link'; }, 1500); return;
+  }
   const a = e.target.closest('[data-attn]'); if (a) return openTask(a.dataset.attn);
   const n = e.target.closest('[data-note]'); if (!n) return;
   const x = NOTES.find(y => String(y.at) === n.dataset.at && y.id === n.dataset.note); if (x && !x.read) { x.read = true; saveNotes(); }
@@ -1935,7 +1944,12 @@ $('h-edit').onclick = () => { const t = S.tasks.find(x => x.id === histId); $('h
 $('logFilter').onchange = $('logTask').onchange = $('logCat').onchange = draw;
 $('errClear').onclick = () => { if (!confirm('Clear the saved error history?')) return; ERRS = []; localStorage.setItem('msmErrors', '[]'); draw(); };
 document.addEventListener('click', e => { const c = e.target.closest('#catSum [data-cat]'); if (!c) return; $('logFilter').value = 'bad'; $('logCat').value = c.dataset.cat; draw(); });
-$('optMaxRun').value = String(S.opts.maxRun); $('optMaxRun').onchange = () => { S.opts.maxRun = +$('optMaxRun').value; save(); log(null, `Browsers open at once: ${S.opts.maxRun || 'no limit'}`); enforce(); draw(); };
+// Memory estimate for the browser limit: measured per-task memory once there is some, otherwise about 125 MB a browser.
+function maxRunMem() {
+  const v = +$('optMaxRun').value, ms = S.tasks.map(t => rt[t.id]?.mem).filter(x => x > 0), per = ms.length ? Math.round(ms.reduce((a, b) => a + b, 0) / ms.length) : 125;
+  $('maxRunMem').textContent = v ? `About ${(v * per / 1024).toFixed(v * per >= 10240 ? 0 : 1)} GB of memory with ${v} open (${per} MB each, ${ms.length ? 'measured on this computer' : 'typical'}), plus about 300 MB for the app.${v * per > 8192 ? ' Make sure your computer has that much free.' : ''}` : 'No limit: each open browser uses about ' + per + ' MB.';
+}
+$('optMaxRun').value = String(S.opts.maxRun); maxRunMem(); $('optMaxRun').oninput = maxRunMem; $('optMaxRun').onchange = () => { maxRunMem(); S.opts.maxRun = +$('optMaxRun').value; save(); log(null, `Browsers open at once: ${S.opts.maxRun || 'no limit'}`); enforce(); draw(); };
 $('optShare').checked = S.opts.share !== false; $('optShare').onchange = () => { S.opts.share = $('optShare').checked; save(); log(null, 'Shared checks ' + (S.opts.share ? 'on' : 'off')); draw(); };
 $('optFreePaused').checked = !!S.opts.freePaused; $('optFreePaused').onchange = () => { S.opts.freePaused = $('optFreePaused').checked; save(); if (S.opts.freePaused) S.tasks.filter(t => t.paused && rt[t.id]?.wv && !rt[t.id].hold).forEach(t => { closeBrowser(t); setSt(t, { state: '' }); }); admit(); draw(); };
 for (const [id, k] of [['optConc', 'concurrency'], ['optTimeout', 'timeout']]) { $(id).value = String(S.opts[k]); $(id).onchange = () => { S.opts[k] = +$(id).value; save(); pump(); }; }

@@ -290,3 +290,4 @@ dt{color:var(--mute)}dd{margin:0}
 #grpBox>summary{font-weight:600;color:var(--ink)}
 #n-compat{display:block;margin-top:4px}
 .pane.snap{pointer-events:none}
+.loglist li .ncopy{margin-left:auto;flex:none;font-size:12px;padding:2px 8px;align-self:center}
