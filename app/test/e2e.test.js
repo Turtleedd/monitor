@@ -360,6 +360,7 @@ test('new task form: sensible defaults, retailer from the link, name from the pr
   assert.match(await text(win.locator('#n-varhint')), /when L is available/);
   await win.click('#newForm button[value=ok]');
   await until(async () => (await exact('Fleece Hoodie').count()) === 1, 20000, 'named after the product');
+  await win.evaluate(() => window.msmFlushSave()); // the rename comes from a product reading: engine changes are written within a second, folded together
   const t = task('Fleece Hoodie');
   assert.equal(t.retailer, 'Test Shop'); assert.equal(t.variant, 'L'); assert.equal(+t.every, 60);
   assert.deepEqual(t.mon, { stock: true, drop: true, size: 'L' });

@@ -2,6 +2,34 @@
 
 ## Desktop app
 
+### 3.3.0 shell + renderer: execution engine efficiency (renderer part live; download the new app for the shell part)
+Measured with the new `npm run scale` (75 monitoring tasks, 10 hosts, 30s checks, app limits opened up, 4-core machine):
+
+| | 3.2.1 | 3.3.0 |
+|---|---|---|
+| UI thread busy (scheduler, events, drawing) | 54% | 18% |
+| UI event-loop lag p95 / max | 76 / 661 ms | 17 / 404 ms |
+| Whole-app CPU | 32.6% | 22.9% |
+| Memory per task | 138 MB | 122 MB |
+| Browser start → first page done (avg) | 5.4 s | 4.2 s |
+
+At 50 tasks UI busy went from 29% to 11% and CPU from 18.7% to 12%. Page loads per minute are unchanged: they are set by each task's interval, not by the engine.
+
+**Renderer (live).**
+- **Redraws no longer grow with the square of the task count.** Each status line asked "which task checks this product for the others?" by scanning every task; shared-check leaders are now worked out once per pass. Addresses, product keys and retailer lookups are parsed once per URL.
+- **Redraws are bounded.** At most once per frame, and spaced so drawing stays under about a fifth of the UI thread, which also runs the scheduler and receives every task's browser events. Hidden pages' lists are refreshed at most once a second, and the page you open is drawn at once.
+- **Engine saves are folded together.** Navigation, product readings, cookie counts and browser-configuration records rewrote the whole task file each time. Now they're written at most once a second, and an unchanged file isn't rewritten. Your own changes are still written at once, and a pending write is flushed when the app closes.
+- A page's regular "nothing changed" status report no longer triggers a redraw. The scheduler counts open browsers once per pass instead of once per waiting task. The product reader's source is built once.
+- `msmDebug().engine` reports scheduler passes and time, redraws and time, and saves.
+
+**Shell 3.3.0 (download).**
+- Robot-check and sign-in detection in each page reads the page text (forcing layout) only after the page changed, plus a full look every 15 seconds. It used to read it every 3 seconds in every open task. Reports to the app keep the same timing.
+- Cookies are written to disk only for profiles whose cookies changed, and local storage only for profiles with a page open, plus once when the last page closes. Before, every profile ever opened was flushed every 5 seconds.
+- Request timing is measured for the page request only, filtered before any JavaScript runs. Before, every image and script cost two extra calls into the main process. Request counters still count everything. Task details now say "ms average page response".
+- Task-file saves skip re-reading the previous file when this run wrote it. Spell checking is off in task pages. Memory metrics read process data once per poll.
+
+**Unchanged on purpose:** per-site pacing (2 loads at once, 3s gap), the shared block cool-down, retailer session warnings and the 15s minimum interval. "Browsers open at once" stays user-set (about 120 to 140 MB per browser measured; each task needs its own browser process for isolation).
+
 ### 3.2.1 renderer: many tasks on one site, shared block cool-down (live without a new download)
 - **Tasks on the same site take turns loading.** Settings → Performance has **Pages loading at once per site** (default 2) and **Gap between pages on the same site** (default 3 seconds, with a little random spread). Startup, auto-refresh, retries, Resume on a selection and Send link to tasks all go through it, so ten tasks on one shop reach it one after another instead of in one burst. A task waiting for its site doesn't hold up tasks on other sites, page loads you or the keyword finder start count toward the gap too, and loads you start go ahead of automatic ones. A task waiting its turn shows "Waiting: pacing loads on example.com". Refresh and Resume on a single task and adding a task go straight away as before.
 - **A block or rate limit now pauses every task on that host, not just the one that saw it.** Previously each task only knew about a block it personally hit; other tasks checking the same site kept reloading on their own schedule, which could re-trigger the block before it ever had a chance to clear, making it look permanent. Now the cool-down is shared per host, and repeated blocks on the same host make it last longer (same backoff shape as per-task retries, capped at an hour). The log names the host and how many other tasks are waiting it out with it.

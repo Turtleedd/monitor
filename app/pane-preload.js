@@ -29,14 +29,22 @@ function captcha() {
 }
 const signin = () => [...document.querySelectorAll('input[type=password]')].some(visible);
 
-let last = '', lastSent = 0;
+// The full check reads the page's text, which makes the page lay itself out: on a big store page that is real work, and
+// every open task did it every 3 seconds. Now it runs only when the page changed since the last look (nodes, attributes,
+// text or title), plus a full look every 15 seconds for changes no mutation reports (a resize, a CSS animation). The
+// answer is still reported every 3 seconds while a check is showing and every 15 seconds otherwise, as before.
+let last = '', lastSent = 0, msg = null, changed = true, lookedAt = 0;
 function check() {
   if (!document.documentElement) return;
-  const msg = { captcha: captcha(), signin: signin() };
-  const key = JSON.stringify(msg), now = Date.now();
+  const now = Date.now();
+  if (changed || !msg || now - lookedAt >= 15000) { changed = false; lookedAt = now; msg = { captcha: captcha(), signin: signin() }; }
+  const key = JSON.stringify(msg);
   if (key !== last || msg.captcha || now - lastSent > 15000) {
     last = key; lastSent = now;
     ipcRenderer.sendToHost('status', msg);
   }
 }
-window.addEventListener('DOMContentLoaded', () => { check(); setInterval(check, 3000); });
+window.addEventListener('DOMContentLoaded', () => {
+  try { new MutationObserver(() => { changed = true; }).observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true }); } catch (e) { changed = true; }
+  check(); setInterval(check, 3000);
+});
