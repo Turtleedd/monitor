@@ -91,13 +91,6 @@ One proxy for all tasks, for networks where you're required or allowed to use on
 - Task pages run without Node.js access, each in its own partition; only web addresses (http and https) are accepted.
 - The screen loads from this GitHub Pages site over HTTPS, so anyone who can push to this repository can change it. Protect the repository accordingly.
 
-### Known limitations
-- Retailer integrations are tested against simulated copies of each site's page structure, not the live sites (this build environment can't reach them). Real pages can differ; the layout-change fallback and the Analytics health column are there to catch that.
-- No automatic add-to-cart, checkout submission, CAPTCHA solving, terms or age acceptance, per-task proxies, proxy rotation, or fingerprint changes. These are deliberate.
-- No limit on saved tasks. Each running task's browser uses about 125 MB, so set **Browsers open at once** to what your computer can hold. Site restrictions (Pokémon Center) are warnings only; the site still enforces them.
-- Memory and CPU per task need app 3.0. Connection counters, refused permissions, sign-in pop-ups and the full isolation check need app 3.1; older apps show what they can.
-- Mac builds are unsigned.
-
 ### For developers (and AI assistants) picking this up
 
 **Requirements:** Node.js 20+ and npm.
