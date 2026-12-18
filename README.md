@@ -70,9 +70,6 @@ The task list has search, retailer and status filters, sort (priority, recent ac
 
 **Settings.** Defaults; **Notifications** (sound, desktop, open the task, and which kinds do that); **Shopping preferences** (country, postcode, currency); **Retailers** (each integration's minimum interval, site restriction, health, and an on/off switch to fall back to the generic reader); Retries; Performance (browsers open at once, close paused browsers, pages loading at once, timeout); **Network proxy**; Security (PIN lock, auto-lock); **Diagnostics** (debug mode, export report).
 
-### When something needs you
-When a task meets a robot check, a blocked page, a sign-in page, an age check, or crashes three times in ten minutes, it **holds**: nothing refreshes and its page stays open. You get a notification that says why. Do the step yourself in the task's page. The app notices when it's done (the status says **Step cleared: press Resume**), and **Resume** carries on. The app never solves, skips or outsources a robot check.
-
 ### Proxy
 One proxy for all tasks, for networks where you're required or allowed to use one. Address, port and an optional login (stored encrypted, never shown again), an optional bypass list, and **Connect directly if the proxy can't be reached**. **Test connection** explains failures plainly. While on, it's checked every 5 minutes; you're notified when it starts failing and when it recovers. On/off applies immediately without closing pages or sign-ins. SOCKS5 can't use a login (a browser-engine limit). There is deliberately no per-task proxy and no rotation.
 
@@ -150,6 +147,5 @@ Or use `npm run build:win` / `npm run build:mac`. Zip each folder in `dist/` and
 
 New UI code must keep working on older app versions. Feature-detect `window.monitorApp` methods before using them.
 
-**Product limits to keep:** no automatic add-to-cart or order placing, no CAPTCHA solving, no fingerprint or device-ID spoofing or anti-bot evasion, payment data encrypted locally, and the CVV is never stored. Details are in ARCHITECTURE.md.
 
 **Repo layout:** `app/` desktop app · `index.html` + `app.js` website · `extension/` unblocker source · `multi-site-monitor-unblocker.zip` packaged extension.

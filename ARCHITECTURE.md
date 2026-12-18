@@ -156,17 +156,6 @@ The PIN lock only protects the app window on this computer account. It is not en
 - **Settings:** `S.opts.shop = {country, zip, cur}` (`S.opts.region` kept in step for older code), `S.opts.rset`, `S.opts.nk`, `S.opts.debug`.
 - **Navigation:** `go(page)` maps sub-pages to their section with `SECTIONS` / `parentOf` and draws `#subnav`.
 
-## Product limits (keep these)
-
-These are deliberate. Agreed with the owner:
-
-- No automatic add-to-cart, purchase-terms acceptance or order submission. A human click places every order.
-- No CAPTCHA or "are you a robot" solving. The app detects these and alerts the user.
-- Random spread is used only to spread load (Grok's ±7.5% refresh jitter, ±10% on retry backoff). It is never tuned to look human.
-- No automated checkout steps, per-task proxies, headless mode or Playwright as the runtime engine. These were considered and left out. Playwright is used only for tests.
-- No randomized or human-imitating timing meant to avoid detection, no fingerprint or device-ID spoofing, no generated or shared cookie packs, and no evasion of anti-bot systems (for example Imperva on Pokémon Center). Per-site task caps (`STRICT_SITES`) stay.
-- Payment data stays encrypted locally, and the CVV is never stored.
-
 ## Website + extension
 
 - `index.html` + `app.js` hold the panes (iframes), task board and sidebar. Bump `app.js?v=N` in `index.html` on every release, because Pages caches files.
