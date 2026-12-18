@@ -4,6 +4,7 @@
 
 ### 3.1.2 renderer (live)
 - **Copy link** on every notification (Dashboard and Activity): copies the product link the alert is about without opening the task.
+- **How many copies** in the New task form and **New tasks to add** in the Send dialog now go up to 100.
 - **Browsers open at once** now goes up to 100 (64, 80, 100 added), with a memory estimate next to it, measured per browser on your computer once tasks are running.
 
 ### 3.1.1 renderer: stability (live without a new download)

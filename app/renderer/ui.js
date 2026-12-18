@@ -2171,7 +2171,7 @@ $('newForm').onsubmit = e => {
   e.preventDefault();
   const url = norm($('n-url').value); if (!url) { $('newMsg').textContent = $('n-url').value.trim() ? 'That isn\'t a web address. Paste a link that starts with http:// or https://.' : 'Paste the product link first.'; $('n-url').focus(); return; }
   const old = S.tasks.find(x => x.id === $('n-replace').value);
-  const c = formCfg(), want = old ? 1 : Math.max(1, Math.min(50, +$('n-qty').value || 1)), n = want;
+  const c = formCfg(), want = old ? 1 : Math.max(1, Math.min(100, +$('n-qty').value || 1)), n = want;
   const base = $('n-name').value.trim(), made = [];
   if (old) { // Replace: same settings as the old task (the form starts from them), plus its checkout profile, zoom, alerts, mute and stop time
     const nt = replaceTask(old, () => { const t = add(base || old.name, url, c.every, c.group, c.mode); if (!t) return null; setup(t, { ...taskCfg(old), ...c, as: old.as ? { ...old.as, start: '' } : undefined });

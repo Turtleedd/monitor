@@ -99,6 +99,7 @@ test('a session survives the browser being closed by pause (same profile on resu
 test('any number of saved tasks: 30 are saved, only the limit run, the rest start as places free', async () => {
   await win.click('#nav [data-page=settings]'); await setOpt('optMaxRun', '4'); await win.click('#nav [data-page=tasks]');
   await add('Many', S.url + '/product/cap', { qty: 30 });
+  assert.equal(await win.getAttribute('#n-qty', 'max'), '100');
   assert.equal(saved().tasks.length, 33);
   await until(async () => (await browsers()) === 4, 8000, '4 open');
   const waiting = await win.evaluate(() => [...document.querySelectorAll('#dashMon tr.row')].filter(r => /Saved: waiting/i.test(r.innerText)).length);

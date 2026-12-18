@@ -6,7 +6,7 @@
 <title>Multi-site Monitor</title>
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="ui.css?v=7">
+<link rel="stylesheet" href="ui.css?v=8">
 </head>
 <body>
 <nav id="nav">
@@ -253,7 +253,7 @@
   <h2>Send link to tasks</h2>
   <p class="sub" id="sendUrl" style="word-break:break-all"></p>
   <div id="sendList" class="sendlist"></div>
-  <label class="field">New tasks to add <input id="sendNew" type="number" min="0" max="16" value="0" style="width:70px"></label>
+  <label class="field">New tasks to add <input id="sendNew" type="number" min="0" max="100" value="0" style="width:70px"></label>
   <p class="sub" id="sendMsg"></p>
   <div class="addrow" style="justify-content:flex-end"><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">Send</button></div>
  </form>
@@ -308,7 +308,7 @@
     <label>Stop at (optional)<input type="datetime-local" id="n-stop" step="1"></label>
     <label>Group<input id="n-group" list="groupList" placeholder="Main" autocomplete="off"></label>
     <label>Type<select id="n-mode"><option value="manual">Manual</option><option value="assist">Assisted (finder, queue, fill)</option></select></label>
-    <label>How many copies<input id="n-qty" type="number" min="1" max="50" value="1"></label>
+    <label>How many copies<input id="n-qty" type="number" min="1" max="100" value="1"></label>
     <label style="grid-column:1/-1">Replace a task (optional)<select id="n-replace"><option value="">Nothing: add a new task</option></select><span class="sub">For a task that's stuck or broken: it is stopped and deleted, and this one takes its place with its settings. Undo is offered.</span></label>
    </div>
   </details>
@@ -367,8 +367,8 @@
  </form>
 </div>
 <div id="toast" role="status"><span id="toastText"></span><button id="toastBtn">Undo</button></div>
-<script src="lib.js?v=7"></script>
-<script src="retailers.js?v=7"></script>
-<script src="ui.js?v=7"></script>
+<script src="lib.js?v=8"></script>
+<script src="retailers.js?v=8"></script>
+<script src="ui.js?v=8"></script>
 </body>
 </html>
