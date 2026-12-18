@@ -35,8 +35,27 @@ if (!S || !Array.isArray(S.tasks)) S = { tasks: [], opts: {} };
 S.tasks.forEach(t => { t.group = t.group || 'Main'; });
 S.opts = Object.assign({ feed: { on: false, accounts: ['PokemonFindr', 'PokeTCGAlerts'], every: 60, words: 'queue, waiting room, live, drop, restock, in stock', sites: '', perSite: 1, auto: true }, retry: { base: 30, max: 600, limit: 8 }, lockAfter: 0, concurrency: 0, siteConc: 2, siteGap: 3, maxRun: 16, freePaused: true, share: true, solveDock: true, solveW: 0, timeout: 60, templates: [], view: { sort: 'prio', group: false }, rset: {}, nk: {}, shop: null, debug: false, sound: false, notify: false, open: true, every: 0, zoom: 1, gridCols: 0, gridScale: 'fit', peekScale: 'fit' }, S.opts);
 const rt = {}; // runtime state per task id (not saved)
-const save = () => { const j = JSON.stringify({ tasks: S.tasks.map(({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio, start, stop, retailer, variant, autoName, okAt, hint, mute, ckMax, envRef }) => ({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio, start, stop, retailer, variant, autoName, okAt, hint, mute, ckMax, envRef })), opts: S.opts }); try { if (API.save) API.save(j); localStorage.setItem(KEY, j); } catch (e) {} };
-const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return ''; } };
+// Saving. Changes you make (add, edit, settings) are written at once, as before. Changes the engine makes by itself on
+// every page load (the page a task is on, product readings, cookie counts) used to rewrite the whole task file each
+// time; the shell validates it, keeps the last good copy and renames, on the process that also routes every task's
+// browser events, so with many tasks that was dozens of full-file writes a second. Those now go through saveSoon:
+// written at once if nothing was written in the last SAVE_GAP, otherwise folded into one write at the end of it.
+// A pending write is never dropped (any save() takes it along, and it's flushed when the window closes).
+const SAVE_GAP = 1000, SAVES = { n: 0, soon: 0 };
+let saveT = 0, saveAt = 0, saveLast = '';
+const save = () => {
+  clearTimeout(saveT); saveT = 0; saveAt = Date.now();
+  const j = JSON.stringify({ tasks: S.tasks.map(({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio, start, stop, retailer, variant, autoName, okAt, hint, mute, ckMax, envRef }) => ({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio, start, stop, retailer, variant, autoName, okAt, hint, mute, ckMax, envRef })), opts: S.opts });
+  if (j === saveLast) return; saveLast = j; SAVES.n++; // nothing changed since the last write
+  try { if (API.save) API.save(j); localStorage.setItem(KEY, j); } catch (e) {}
+};
+const saveSoon = () => { SAVES.soon++; if (saveT) return; const wait = saveAt + SAVE_GAP - Date.now(); if (wait <= 0) save(); else saveT = setTimeout(save, wait); };
+const flushSave = () => { if (saveT) save(); };
+addEventListener('pagehide', flushSave); addEventListener('beforeunload', flushSave);
+// URL → host and URL → product key are asked for constantly (every status line, every scheduling pass), for the same
+// few URLs: parse each once. The caches only ever hold the URLs tasks are on, and start over if they grow large.
+const memo = f => { const m = new Map(); return u => { u = String(u ?? ''); let v = m.get(u); if (v === undefined) { if (m.size > 5000) m.clear(); v = f(u); m.set(u, v); } return v; }; };
+const host = memo(u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return ''; } });
 if (!S.opts.shop) S.opts.shop = { country: typeof S.opts.region === 'string' ? S.opts.region : '', zip: '', cur: '' }; // 3.0: one place for country, postcode, currency
 const NK = { stock: 'Restock and availability', price: 'Price changes', need: 'Needs you (robot checks, sign-in, holds)', fail: 'Task failures', network: 'Network problems', crash: 'Browser crashes', integration: 'Retailer integration problems' };
 const nkOn = k => S.opts.nk[k] !== false && !(k === 'integration' && S.opts.nk[k] == null); // integration notices are quiet unless switched on
@@ -120,7 +139,7 @@ function label(t) {
 function setSt(t, o) {
   const r = rt[t.id]; if (!r) return;
   const s = r.st, wasCap = !!s.captcha, wasErr = s.err;
-  Object.assign(s, o);
+  Object.assign(s, o); LEADS = null; // a task's page, stage or health changed: work out shared-check leaders again
   r.el.classList.toggle('alert', !!s.captcha);
   if (s.captcha && !wasCap) { log(t, s.captcha + ' needs solving', true); hold(t, s.captcha + ' on the page', 'captcha'); if (note(t, s.captcha + ' needs solving', 'need')) alarm(t, 'need'); }
   if (!s.captcha && wasCap) { log(t, 'check cleared'); if (r.hold?.kind === 'captcha') holdCleared(t); }
@@ -201,7 +220,7 @@ function load(t, force) {
     w.setAttribute('allowpopups', '');
     const nav = u => {
       if (!/^https?:/.test(u)) return;
-      t.url = u; save();
+      t.url = u; saveSoon();
       const inp = r.el.querySelector('.url'); if (document.activeElement !== inp) inp.value = u;
       try { r.el.querySelector('[data-a=back]').disabled = !w.canGoBack(); r.el.querySelector('[data-a=fwd]').disabled = !w.canGoForward(); } catch (e) {}
       setSt(t, { live: u });
@@ -223,6 +242,7 @@ function load(t, force) {
       const d = e.args[0] || {}, o = { signin: !!d.signin };
       if (d.captcha) { r.capSeen = Date.now(); o.captcha = String(d.captcha).slice(0, 40); }
       if (o.signin && !r.st.signin) log(t, 'is showing a sign-in page');
+      if (o.signin === !!r.st.signin && (o.captcha || '') === (r.st.captcha || '')) return; // the page's regular "still the same" report: nothing to redraw
       setSt(t, o);
     });
     w.src = t.url; st.appendChild(w); r.wv = w;
@@ -266,9 +286,10 @@ function park(t) {
 }
 // Starts saved tasks while browsers are free. Runs every second and whenever a browser closes.
 function admit() {
-  const lim = maxRun(), opening = S.tasks.filter(t => !rt[t.id]?.wv && (inflight.has(t.id) || Q.some(x => x.t === t))).length;
+  const parked = S.tasks.filter(x => rt[x.id]?.st.state === 'parked' && !x.paused && !rt[x.id].wv); if (!parked.length) return; // runs every second: nothing to do in the usual case
+  const lim = maxRun(), queued = new Set(Q.map(x => x.t)), opening = S.tasks.filter(t => !rt[t.id]?.wv && (inflight.has(t.id) || queued.has(t))).length;
   let room = lim ? lim - openCount() - opening : Infinity;
-  for (const t of S.tasks.filter(x => rt[x.id]?.st.state === 'parked' && !x.paused && !rt[x.id].wv).sort(byPrio)) {
+  for (const t of parked.sort(byPrio)) {
     if (room <= 0) break; room--;
     setSt(t, { state: '' }); gate(t, () => load(t));
   }
@@ -425,12 +446,13 @@ function gate(t, fn, manual) {
 }
 let pumpT = 0;
 function pump() {
-  const lim = +S.opts.concurrency || 0, now = Date.now(), busy = {}; let wake = Infinity;
-  for (const id of inflight.keys()) { const x = S.tasks.find(t => t.id === id), h = x && taskHost(x); if (h) busy[h] = (busy[h] || 0) + 1; }
+  const t0 = performance.now(), lim = +S.opts.concurrency || 0, now = Date.now(), busy = {}; let wake = Infinity;
+  const byId = new Map(S.tasks.map(t => [t.id, t])), cap = maxRun(); let open = cap ? openCount() : 0; // counted once per pass, kept up to date below
+  for (const id of inflight.keys()) { const x = byId.get(id), h = x && taskHost(x); if (h) busy[h] = (busy[h] || 0) + 1; }
   Q.sort((a, b) => byPrio(a.t, b.t) || b.manual - a.manual || a.at - b.at); // what you just did goes before automatic loads
   for (let i = 0; i < Q.length && (!lim || inflight.size < lim);) {
     const q = Q[i], t = q.t; if (!rt[t.id]) { Q.splice(i, 1); continue; }
-    const r = rt[t.id], idle = !t.url || (!r.wv && (waitStart(t) || (maxRun() && openCount() >= maxRun()))); // load() won't reach the site (it parks or waits): no turn needed
+    const r = rt[t.id], idle = !t.url || (!r.wv && (waitStart(t) || (cap && open >= cap))); // load() won't reach the site (it parks or waits): no turn needed
     const h = !idle && taskHost(t); let at = 0; q.wait = '';
     if (h && !q.manual && coolLeft(h)) { q.wait = 'cool'; at = now + coolLeft(h); } // its site is cooling down after a block
     else if (h && siteConcOf(h) && (busy[h] || 0) >= siteConcOf(h)) q.wait = 'site'; // picked up when one of them finishes (done → pump)
@@ -438,15 +460,19 @@ function pump() {
     if (q.wait) { if (at) wake = Math.min(wake, at); i++; continue; }
     Q.splice(i, 1);
     const prev = HOST_NEXT[h]; inflight.set(t.id, now); if (h) { busy[h] = (busy[h] || 0) + 1; paced(h); }
-    let started = false; try { started = q.fn() !== false; } catch (e) {}
+    const had = !!r.wv; let started = false; try { started = q.fn() !== false; } catch (e) {}
     if (!started) { inflight.delete(t.id); if (h) { busy[h]--; HOST_NEXT[h] = prev; } } // nothing loaded: give the turn back
+    if (cap && !had && rt[t.id]?.wv) open++;
   }
   clearTimeout(pumpT); if (wake < Infinity) pumpT = setTimeout(pump, Math.max(50, wake - Date.now() + 20));
+  PUMP.n++; PUMP.ms += performance.now() - t0;
   draw();
 }
+const PUMP = { n: 0, ms: 0 }; // scheduler passes and their total time (msmDebug)
 let DUPS = 0; // automatic loads skipped because one was already running (Analytics)
 function done(t) { if (inflight.delete(t.id)) pump(); }
-window.msmDebug = () => ({ queued: Q.map(x => x.t.name), loading: [...inflight.keys()].map(id => S.tasks.find(t => t.id === id)?.name || id), open: S.tasks.filter(t => rt[t.id]?.wv).map(t => ({ name: t.name, stage: rt[t.id].st.stage || '', need: rt[t.id].st.need || '', hold: !!rt[t.id].hold, lead: leaderOf(t)?.name || '' })), counters: { ...ST0, dups: DUPS, shared: SHARED, offline: OFFLINE }, hosts: hostReport() }); // for tests and troubleshooting
+window.msmFlushSave = flushSave; // for tests
+window.msmDebug = () => ({ queued: Q.map(x => x.t.name), loading: [...inflight.keys()].map(id => S.tasks.find(t => t.id === id)?.name || id), open: S.tasks.filter(t => rt[t.id]?.wv).map(t => ({ name: t.name, stage: rt[t.id].st.stage || '', need: rt[t.id].st.need || '', hold: !!rt[t.id].hold, lead: leaderOf(t)?.name || '' })), counters: { ...ST0, dups: DUPS, shared: SHARED, offline: OFFLINE }, engine: { pumps: PUMP.n, pumpMs: +PUMP.ms.toFixed(1), paints: PAINT.n, paintMs: +PAINT.ms.toFixed(1), saves: SAVES.n, saveRequests: SAVES.soon }, hosts: hostReport() }); // for tests and troubleshooting
 // Hosts that blocked this computer this session: how many blocks in a row, and how long the current cool-down has left.
 const hostReport = () => Object.fromEntries(Object.entries(HOST_BLOCK).map(([h, x]) => [h, { blocks: x.n, at: x.at, until: x.until, left: Math.max(0, Math.round((x.until - Date.now()) / 1000)) }]));
 // Page-load timeout: a load still spinning after the limit is stopped and counted as a failure (then retried with backoff).
@@ -551,37 +577,51 @@ async function afterLoad(t) {
 
 // ---------- product monitor: price, stock and sizes on every load ----------
 const monOn = t => { const m = t.mon || {}; return !!(m.stock || m.drop || m.change || m.size || m.text || m.page || (m.below !== '' && m.below != null)); };
+const READ_SRC = [`(${MSR.readRetailer.toString()})(`, `, ${M.readProduct.toString()})`]; // built once, not on every reading
 async function readProd(t, again) {
   const r = rt[t.id]; if (!r?.wv) return;
   const spec = retailerSpec(t);
   const t0 = performance.now();
-  let p = null; try { p = await r.wv.executeJavaScript(`(${MSR.readRetailer.toString()})(${JSON.stringify(spec)}, ${M.readProduct.toString()})`); } catch (e) {}
+  let p = null; try { p = await r.wv.executeJavaScript(READ_SRC[0] + JSON.stringify(spec) + READ_SRC[1]); } catch (e) {}
   if (!p) return;
-  if (p.hint && p.hint !== t.hint) { t.hint = p.hint; if (spec.id === 'generic' && MSR.retailerFor(t.url, p.hint).id !== 'generic') { save(); return readProd(t, again); } }
+  if (p.hint && p.hint !== t.hint) { t.hint = p.hint; if (spec.id === 'generic' && MSR.retailerFor(t.url, p.hint).id !== 'generic') { saveSoon(); return readProd(t, again); } }
   noteHealth(t, spec, p, performance.now() - t0, again);
   const found = p.price != null || p.avail || p.sizes.length || p.src === 'json-ld';
   const page = r.st.live || t.url;
   if (!found || (p.price == null && !again)) { // prices often draw in after load
     if (!again) setTimeout(() => readProd(t, true), 3000);
-    if (!found) { if (again && t.last?.url === page) { t.last = null; save(); draw(); } return; } // nothing readable any more: don't show a stale reading
+    if (!found) { if (again && t.last?.url === page) { t.last = null; saveSoon(); draw(); } return; } // nothing readable any more: don't show a stale reading
   }
   await applyReading(t, p, page, spec);
   for (const f of followers(t)) await applyReading(f, p, page, spec, t); // the same product's other tasks get this reading instead of loading the page themselves
-  save(); draw();
+  saveSoon(); draw();
 }
 // ---------- shared checks: several tasks on the same product ----------
 // When tasks watch the same product page, one of them (highest priority, then first in the list) checks it and the others
 // take its reading and run their own alerts. Their pages, carts and sign-ins stay their own and aren't touched. A task that
 // watches page text or page changes, is on another page, is held, or whose leader isn't checking, checks for itself.
-const productKey = u => { try { const x = new URL(u); return (x.hostname.replace(/^www\./, '') + x.pathname.replace(/\/+$/, '')).toLowerCase(); } catch (e) { return ''; } };
+const productKey = memo(u => { try { const x = new URL(u); return (x.hostname.replace(/^www\./, '') + x.pathname.replace(/\/+$/, '')).toLowerCase(); } catch (e) { return ''; } });
 const shareable = t => { const r = rt[t.id], m = t.mon || {}; return S.opts.share !== false && r?.wv && !t.paused && !r.hold && !r.st.captcha && r.st.stage === 'product' && monOn(t) && !m.text && !m.page && !(t.mode === 'assist' && r.kw && r.kw !== 'found'); };
 const healthy = t => { const r = rt[t.id]; return shareable(t) && +t.every > 0 && !r.retryAt && !r.st.err && !(r.blockUntil > Date.now()); }; // a block long past doesn't bar it from checking for the others
+// Leaders are worked out for every product at once and reused until the current piece of work finishes (a microtask),
+// so drawing N status lines or finding a leader's followers costs one pass over the tasks, not one pass per task.
+let LEADS = null;
+function leaders() {
+  if (LEADS) return LEADS;
+  LEADS = new Map(); queueMicrotask(() => { LEADS = null; });
+  const rank = (a, b) => byPrio(a.t, b.t) || (a.ev - b.ev) || a.i - b.i;
+  S.tasks.forEach((x, i) => {
+    if (!healthy(x)) return; const k = productKey(rt[x.id].st.live || x.url); if (!k) return;
+    const c = { t: x, ev: Math.max(+x.every, minEveryOf(x)), i }, cur = LEADS.get(k);
+    if (!cur || rank(c, cur) < 0) LEADS.set(k, c);
+  });
+  return LEADS;
+}
 function leaderOf(t) {
   if (!shareable(t)) return null;
   const k = productKey(rt[t.id].st.live || t.url); if (!k) return null;
-  const same = S.tasks.filter(x => healthy(x) && productKey(rt[x.id].st.live || x.url) === k);
-  same.sort((a, b) => byPrio(a, b) || (Math.max(+a.every, minEveryOf(a)) - Math.max(+b.every, minEveryOf(b))) || S.tasks.indexOf(a) - S.tasks.indexOf(b));
-  return same[0] && same[0] !== t ? same[0] : null;
+  const l = leaders().get(k)?.t;
+  return l && l !== t ? l : null;
 }
 const followers = t => S.tasks.filter(x => x !== t && leaderOf(x) === t);
 let SHARED = 0; // page loads saved by shared checks (Analytics)
@@ -811,8 +851,18 @@ function replaceTask(old, make) {
 }
 
 // ---------- drawing ----------
-let pending = false;
-function draw() { if (!pending) { pending = true; requestAnimationFrame(() => { pending = false; paint(); }); } }
+// Every status change asks for a redraw. The screen is redrawn at most once per frame, and never more often than
+// keeps drawing under about a fifth of the UI thread (a redraw that took 20 ms waits 80 ms before the next one): this
+// thread also runs the scheduler and receives every task browser's events, so with many busy tasks drawing must not
+// crowd them out. Only the page you're looking at is drawn; switching pages draws it at once (go → draw).
+let pending = false, paintEnd = 0, paintCost = 0;
+function draw() {
+  if (pending) return; pending = true;
+  const wait = paintEnd + paintCost * 4 - performance.now();
+  const run = () => requestAnimationFrame(() => { pending = false; const t0 = performance.now(); paint(); paintEnd = performance.now(); paintCost = paintEnd - t0; PAINT.n++; PAINT.ms += paintCost; });
+  wait > 0 ? setTimeout(run, Math.min(wait, 500)) : run();
+}
+const PAINT = { n: 0, ms: 0 }; // redraws and their total time (msmDebug)
 // ---------- main task list: search, filters, sorting, grouping, selection ----------
 const SEL = new Set();
 const retailerOf = t => t.retailer || host(t.url) || '';
@@ -875,13 +925,22 @@ function paint() {
   $('sStock').textContent = T.filter(t => t.last?.avail === 'in').length;
   const pr = t => t.prio === 'high' ? ' <span class="tag hi">High</span>' : t.prio === 'low' ? ' <span class="tag">Low</span>' : '';
   const ctl = t => rt[t.id]?.hold ? `<button class="primary" data-r="unhold" title="Carry on after you've handled it">Resume</button>` : `<button data-r="${t.paused ? 'resume' : 'pause'}">${t.paused ? 'Resume' : 'Pause'}</button>`;
-  $('dashMon').innerHTML = mainRows(T, st, pr, ctl);
+  // The page you're looking at is drawn every time; the other pages' lists at most once a second (they're hidden, and
+  // going to a page draws it at once), so a burst of status changes costs one table, not every table.
+  const now = Date.now(), bg = now - (paint.bgAt || 0) >= 1000;
+  if (bg) paint.bgAt = now; else if (!paint.bgT) paint.bgT = setTimeout(() => { paint.bgT = 0; draw(); }, paint.bgAt + 1000 - now);
+  const on = p => bg || page === p;
+  if (on('tasks')) $('dashMon').innerHTML = mainRows(T, st, pr, ctl);
   drawSolve(); requestAnimationFrame(placeSolve);
   $('bulkBar').hidden = !SEL.size; $('bulkN').textContent = `${SEL.size} selected`;
-  const rets = [...new Set(T.map(retailerOf).filter(Boolean))].sort(), fr = $('fRetailer'), keepR = fr.value;
-  fr.innerHTML = '<option value="">All retailers</option>' + rets.map(x => `<option>${esc(x)}</option>`).join(''); fr.value = rets.includes(keepR) ? keepR : '';
-  $('retailerList').innerHTML = rets.map(x => `<option value="${esc(x)}">`).join('');
-  drawNotes(); drawDash(T, need, errs);
+  const rets = [...new Set(T.map(retailerOf).filter(Boolean))].sort(), retKey = rets.join('\n');
+  if (retKey !== paint.rets) { // only when the list of retailers changed
+    paint.rets = retKey; const fr = $('fRetailer'), keepR = fr.value;
+    fr.innerHTML = '<option value="">All retailers</option>' + rets.map(x => `<option>${esc(x)}</option>`).join(''); fr.value = rets.includes(keepR) ? keepR : '';
+    $('retailerList').innerHTML = rets.map(x => `<option value="${esc(x)}">`).join('');
+  }
+  if (on('activity')) drawNotes();
+  if (on('dashboard')) drawDash(T, need, errs);
   const unread = NOTES.filter(n => !n.read).length;
   $('capBadge').textContent = need.length || ''; if ($('needBadge')) $('needBadge').textContent = need.length || ''; if ($('unreadBadge')) $('unreadBadge').textContent = unread || '';
   if (page === 'stats') drawStats();
@@ -889,7 +948,7 @@ function paint() {
   document.title = need.length ? `(${need.length}) Needs you - Multi-site Monitor` : 'Multi-site Monitor';
   // Browsers open (the app's limit) and site restrictions (the retailer's), shown apart on the Dashboard
   const sn = $('strictNote');
-  if (sn) {
+  if (sn && on('dashboard')) {
     const open = openCount(), lim = maxRun(), waiting = S.tasks.filter(t => rt[t.id]?.st.state === 'parked' && !t.paused).length;
     const sites = MSR.RETAILERS.filter(x => x.sessions).map(x => ({ x, n: S.tasks.filter(t => rt[t.id]?.wv && MSR.retailerFor(rt[t.id].st.live || t.url) === x).length })).filter(o => o.n);
     sn.textContent = `App limit: ${open} of ${lim || 'unlimited'} browsers open${waiting ? `, ${waiting} saved task${waiting === 1 ? '' : 's'} waiting for one` : ''} (Settings → Performance).` +
@@ -917,14 +976,14 @@ function paint() {
   const MT = T.filter(t => t.mode !== 'assist').sort(byPrio), A = T.filter(t => t.mode === 'assist').sort(byPrio);
   const G = [...new Set(T.map(t => t.group))];
   const groupsHtml = (TT, title, lead) => `<div class="secthead"><h2 class="sect">${title}</h2>${title.startsWith('Assisted') && TT.length ? `<button class="primary" data-g="start" data-group="*">Start all assisted</button><button data-g="stop" data-group="*">Stop all assisted</button>` : ''}</div><p class="lead">${lead}</p>` + (TT.length ? [...new Set(TT.map(t => t.group))].map(g => { const ts = TT.filter(t => t.group === g); return `<div class="box group"><div class="ghead"><h2>${esc(g)}</h2><span class="sub">${ts.length} task${ts.length === 1 ? '' : 's'}</span>${ts[0].mode === 'assist' ? `<button class="primary" data-g="start" data-group="${esc(g)}">Start all</button><button data-g="stop" data-group="${esc(g)}">Stop all</button>` : ''}<button data-g="grid" data-group="${esc(g)}">View in grid</button><button data-g="cookies" data-group="${esc(g)}">Import cookies</button></div><table class="tbl full"><thead><tr><th></th><th>Task</th><th>Site</th><th>Checkout profile</th><th>Status</th><th>Stock · price</th><th>Last loaded</th><th>Refresh</th><th></th></tr></thead><tbody>${ts.map(t => row(t, true)).join('')}</tbody></table></div>`; }).join('') : `<div class="box"><p class="empty">None yet.</p></div>`);
-  $('groups').innerHTML = groupsHtml(MT, 'Manual tasks', 'You drive these. Same controls as always.')
+  if (on('tasks')) $('groups').innerHTML = groupsHtml(MT, 'Manual tasks', 'You drive these. Same controls as always.')
     + groupsHtml(A, 'Assisted tasks', 'These start on time, watch pages, wait in queues, clear cookie and region pop-ups, and fill forms for you. They stop and alert you for robot checks, and you place every order yourself.');
   $('groupList').innerHTML = G.map(g => `<option value="${esc(g)}">`).join('');
   const gg = $('gridGroup'), keep = gg.value;
   gg.innerHTML = '<option value="">All groups</option>' + G.map(g => `<option value="${esc(g)}">${esc(g)}</option>`).join('');
   gg.value = G.includes(keep) ? keep : '';
   const needsOnly = !!$('gridNeedsOnly')?.checked;
-  for (const t of T) {
+  if (on('grid')) for (const t of T) {
     const s = st(t);
     const outByGroup = !!gg.value && t.group !== gg.value;
     const outByNeed = needsOnly && !(s.captcha || s.need);
@@ -945,11 +1004,12 @@ function paint() {
   }
   if ($('log')) $('log').innerHTML = LOG.length ? LOG.map(l => `<li><time>${time(l.at)}</time><span class="${l.bad ? 'bad' : ''}">${esc(l.text)}</span></li>`).join('') : '<li class="empty">Activity shows up here as tasks load.</li>';
   if (page === 'captcha') $('ivList').innerHTML = IVH.length ? IVH.slice(0, 50).map(x => `<li><time>${new Date(x.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</time><span class="pill warn">${esc(IVK[x.kind] || x.kind)}</span><span><b>${esc(x.task)}</b> ${esc(x.why)}${x.done ? ` · resumed after ${M.dur((x.done - x.at) / 1000)}` : x.cleared ? ' · done, waiting for Resume' : ' · waiting for you'}</span></li>`).join('') : '<li class="empty">No interventions yet.</li>';
-  $('capList').innerHTML = need.length ? need.map(t => `<div class="capitem"><span class="dot" style="background:${COLORS[t.c]}"></span><b>${esc(t.name)}</b><span>${esc(rt[t.id]?.hold ? label(t)[1] : st(t).need || st(t).captcha)} on ${esc(host(st(t).live || t.url))}</span><span class="acts"><button class="primary" data-id="${esc(t.id)}">${st(t).need || rt[t.id]?.hold ? 'Open' : 'Solve'}</button>${rt[t.id]?.hold ? `<button data-unhold="${esc(t.id)}">Resume</button>` : ''}<button data-g="grid" data-group="${esc(t.group)}" title="Show this group in Grid">Grid</button></span></div>`).join('') : '<p class="empty">Nothing needs you right now. CAPTCHAs, robot checks, and Assisted task alerts (in stock, through the queue, page changed, checkout ready) show up here.</p>';
-  $('profRows').innerHTML = T.length ? T.map(t => `<tr data-id="${esc(t.id)}"><td><span class="dot" style="background:${COLORS[t.c]}"></span></td><td><b>${esc(t.name)}</b><div class="sub">Own cookies, logins and storage</div></td><td>${esc(host(st(t).live || t.url) || '—')}</td><td class="sub">${st(t).signin ? 'Showing a sign-in page' : rt[t.id]?.cookies == null ? '…' : rt[t.id].cookies ? rt[t.id].cookies + (rt[t.id].cookies === 1 ? ' cookie saved' : ' cookies saved') : 'No cookies yet'}</td><td class="sub">${!API.saveSession ? 'Needs app 2.3' : rt[t.id]?.snap ? 'Saved ' + new Date(rt[t.id].snap.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'None'}</td><td><span class="pill ${label(t)[0]}">${esc(label(t)[1])}</span></td><td class="sub">${ago(st(t).at)}</td><td><span class="acts"><button data-r="open">Open</button><button data-r="re">Reload</button>${API.saveSession ? `<button data-r="ssave" title="Keep an encrypted copy of this task's cookies">Save state</button><button data-r="srestore" ${rt[t.id]?.snap ? '' : 'disabled'} title="Put the saved cookies back into this task">Restore</button>` : ''}<button class="x" data-r="wipe">Clear profile</button></span></td></tr>`).join('') : none;
+  if (on('captcha')) $('capList').innerHTML = need.length ? need.map(t => `<div class="capitem"><span class="dot" style="background:${COLORS[t.c]}"></span><b>${esc(t.name)}</b><span>${esc(rt[t.id]?.hold ? label(t)[1] : st(t).need || st(t).captcha)} on ${esc(host(st(t).live || t.url))}</span><span class="acts"><button class="primary" data-id="${esc(t.id)}">${st(t).need || rt[t.id]?.hold ? 'Open' : 'Solve'}</button>${rt[t.id]?.hold ? `<button data-unhold="${esc(t.id)}">Resume</button>` : ''}<button data-g="grid" data-group="${esc(t.group)}" title="Show this group in Grid">Grid</button></span></div>`).join('') : '<p class="empty">Nothing needs you right now. CAPTCHAs, robot checks, and Assisted task alerts (in stock, through the queue, page changed, checkout ready) show up here.</p>';
+  if (on('profiles')) $('profRows').innerHTML = T.length ? T.map(t => `<tr data-id="${esc(t.id)}"><td><span class="dot" style="background:${COLORS[t.c]}"></span></td><td><b>${esc(t.name)}</b><div class="sub">Own cookies, logins and storage</div></td><td>${esc(host(st(t).live || t.url) || '—')}</td><td class="sub">${st(t).signin ? 'Showing a sign-in page' : rt[t.id]?.cookies == null ? '…' : rt[t.id].cookies ? rt[t.id].cookies + (rt[t.id].cookies === 1 ? ' cookie saved' : ' cookies saved') : 'No cookies yet'}</td><td class="sub">${!API.saveSession ? 'Needs app 2.3' : rt[t.id]?.snap ? 'Saved ' + new Date(rt[t.id].snap.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'None'}</td><td><span class="pill ${label(t)[0]}">${esc(label(t)[1])}</span></td><td class="sub">${ago(st(t).at)}</td><td><span class="acts"><button data-r="open">Open</button><button data-r="re">Reload</button>${API.saveSession ? `<button data-r="ssave" title="Keep an encrypted copy of this task's cookies">Save state</button><button data-r="srestore" ${rt[t.id]?.snap ? '' : 'disabled'} title="Put the saved cookies back into this task">Restore</button>` : ''}<button class="x" data-r="wipe">Clear profile</button></span></td></tr>`).join('') : none;
   if (!tplRen) drawTpl();
-  for (const t of T) { const sel = rt[t.id]?.el.querySelector('.wsel'); if (sel && document.activeElement !== sel) sel.innerHTML = walletOpts(t.wallet); }
-  drawWallets(); drawLogins();
+  const wk = W.map(w => w.id + '\u0000' + w.label).join('\n'); // each task's checkout-profile menu, only when it would change
+  for (const t of T) { const r = rt[t.id], sel = r?.el.querySelector('.wsel'), k = wk + '\n' + (t.wallet || ''); if (sel && r.wk !== k && document.activeElement !== sel) { sel.innerHTML = walletOpts(t.wallet); r.wk = k; } }
+  if (on('profiles')) { drawWallets(); drawLogins(); }
   placePeek();
 }
 async function profInfo() {
@@ -2458,13 +2518,13 @@ async function sessionHealth() {
     const r = rt[t.id]; if (!r?.wv) continue;
     const i = await API.profileInfo(t.id).catch(() => null); if (!i || !rt[t.id]) continue;
     r.ck = i.cookies; r.ckAt = Date.now();
-    if (r.wiped) { r.wiped = false; t.ckMax = i.cookies; save(); continue; }
+    if (r.wiped) { r.wiped = false; t.ckMax = i.cookies; saveSoon(); continue; }
     if ((t.ckMax || 0) >= 3 && i.cookies === 0) {
       log(t, `its profile lost all ${t.ckMax} cookies and nothing in the app cleared them: it is signed out of every site`, true);
       if (note(t, `Profile reset: its ${t.ckMax} cookies are gone and nothing in the app cleared them, so it's signed out everywhere. Sign in again; if it keeps happening, export diagnostics.`, 'fail')) alarm(t, 'fail');
-      t.ckMax = 0; save(); continue;
+      t.ckMax = 0; saveSoon(); continue;
     }
-    if (i.cookies > (t.ckMax || 0)) { t.ckMax = i.cookies; save(); }
+    if (i.cookies > (t.ckMax || 0)) { t.ckMax = i.cookies; saveSoon(); }
   }
 }
 // The browser configuration a task presented last time (user agent, platform, languages, time zone, screen) is kept with
@@ -2481,7 +2541,7 @@ async function checkEnv(t) {
     log(t, 'browser configuration changed since it was last recorded (' + what + ')');
     note(t, `Browser configuration changed (${what}). Usually an app update or a display change; the site may ask you to sign in or verify again.`, 'fail');
   }
-  if (!t.envRef || t.envRef.k !== k) { t.envRef = { k, at: Date.now() }; save(); }
+  if (!t.envRef || t.envRef.k !== k) { t.envRef = { k, at: Date.now() }; saveSoon(); }
   if (envIssues(e).length) log(t, 'browser report inconsistent: ' + envIssues(e).join(' '), true);
 }
 
@@ -2527,7 +2587,7 @@ function envDiffs(list) {
 function netTxt(id) {
   const n = NETS[id]; if (!n) return API.netStats ? 'no requests yet' : 'measured by app 3.1';
   const errs = Object.entries(n.errors || {}).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, v]) => k.replace(/^net::/, '') + ' ' + v).join(', ');
-  return `${n.requests} requests · ${n.failed} failed${errs ? ` (${errs})` : ''} · ${n.client} 4xx · ${n.server} 5xx · ${n.limited} rate-limited · ${n.cached} from cache${n.timed ? ` · ${Math.round(n.ms / n.timed)} ms average` : ''}`;
+  return `${n.requests} requests · ${n.failed} failed${errs ? ` (${errs})` : ''} · ${n.client} 4xx · ${n.server} 5xx · ${n.limited} rate-limited · ${n.cached} from cache${n.timed ? ` · ${Math.round(n.ms / n.timed)} ms average${n.pageTimed ? ' page response' : ''}` : ''}`;
 }
 const deniedTxt = id => { const d = NETS[id]?.denied || {}; const k = Object.keys(d); return k.length ? k.map(p => `${p} ×${d[p]}`).join(', ') : 'none asked'; };
 // The isolation check (Profiles page). Read-only: it looks at the profiles and pages; it changes nothing.

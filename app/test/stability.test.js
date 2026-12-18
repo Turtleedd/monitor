@@ -177,6 +177,7 @@ test('a profile that loses its cookies without being cleared is reported; cleari
 test('a change in what the browser presents is recorded and reported; the app never sets it', async () => {
   const id = task('Acct').id;
   await win.evaluate(id => window.msmCheckEnv(id), id);
+  await win.evaluate(() => window.msmFlushSave()); // engine changes are written within a second, folded together
   const ref = task('Acct').envRef; assert.ok(ref && /\| /.test(ref.k), 'recorded');
   // simulate a browser update (test only: a different user agent for this profile)
   const ua = await app.evaluate(({ session, webContents }, id) => { const s = session.fromPartition('persist:task-' + id); const old = s.getUserAgent(); const nu = old.replace(/Chrome\/\d+/, 'Chrome/999'); s.setUserAgent(nu); webContents.getAllWebContents().filter(w => w.session === s).forEach(w => w.setUserAgent(nu)); return old; }, id);
@@ -184,6 +185,7 @@ test('a change in what the browser presents is recorded and reported; the app ne
   await until(async () => /Chrome\/999/.test(await inPage('Acct', 'navigator.userAgent')), 10000, 'new UA in page');
   await win.evaluate(id => window.msmCheckEnv(id), id);
   await until(async () => (await notes()).some(n => n.task === 'Acct' && /Browser configuration changed \(user agent:/.test(n.text)), 5000, 'change reported');
+  await win.evaluate(() => window.msmFlushSave());
   assert.match(task('Acct').envRef.k, /Chrome\/999/, 'new configuration recorded');
   await app.evaluate(({ session, webContents }, [id, ua]) => { const s = session.fromPartition('persist:task-' + id); s.setUserAgent(ua); webContents.getAllWebContents().filter(w => w.session === s).forEach(w => w.setUserAgent(ua)); }, [id, ua]);
 });

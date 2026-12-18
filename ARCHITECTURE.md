@@ -16,7 +16,7 @@ Most new work happens in `app/renderer/`.
 app/
   main.js           Electron main process (the "shell")
   host-preload.js   Preload for the app window; exposes window.monitorApp (IPC bridge)
-  pane-preload.js   Preload injected into every task webview; reports CAPTCHA / sign-in
+  pane-preload.js   Preload injected into every task webview; reports CAPTCHA / sign-in (re-checks only after the page changed, or every 15s)
   package.json      Shell version, Electron + packager versions
   renderer/         The UI (the part that updates live without a reinstall)
     index.html      Layout: five sections in the left nav (Dashboard, Tasks, Profiles, Activity, Settings); Tasks and
@@ -50,7 +50,7 @@ app/
 - Special profiles reuse that pattern:
   - `persist:task-xfeed` is the X (Twitter) window for Drop alerts.
 - Pop-ups and `target=_blank` links load inside the same task (`setWindowOpenHandler` in `main.js`).
-- The user agent has the `Electron/x` token removed. Cookies are flushed to disk every 5 seconds and on quit.
+- The user agent has the `Electron/x` token removed. Cookies are flushed to disk every 5 seconds (only sessions whose cookies changed) and on quit. Spell checking is off in task profiles.
 - Background throttling is off for all webviews, so minimized tasks keep running at full speed.
 
 ### Data storage (all on the user's computer, in Electron `userData`)
@@ -85,6 +85,15 @@ The PIN lock only protects the app window on this computer account. It is not en
 | `proxyGet()` / `proxySet(c)` / `proxyTest(c)` | App-wide proxy. It is applied with `session.setProxy` to every session except the UI's, takes effect live, and answers proxy sign-in in `app.on('login')`. The test runs in a throwaway session against `MSM_PROXY_TEST_URL` (default gstatic generate_204). A health check runs every 5 minutes while the proxy is on (2.3) |
 
 ### Renderer (`ui.js`) map
+
+- **Engine cost rules (3.3):** anything that runs per status change must be O(N) at most.
+  - `draw()` redraws at most once per frame and keeps redrawing under ~20% of the UI thread (waits 4× the last redraw's cost). `paint()` draws the page you're on every time and the other pages' lists at most once a second (`paint.bgAt`); `go()` draws the new page at once.
+  - `leaders()` works out every product's shared-check leader in one pass and is cached until the current microtask ends (`LEADS`; `setSt` clears it). `leaderOf`/`followers` use it.
+  - `host()`, `productKey()` and `MSR.retailerFor()` are memoized per URL.
+  - `save()` writes at once (your actions). Engine changes (navigation, readings, cookie counts, browser config) call `saveSoon()`, which writes at most once per `SAVE_GAP` (1s) and never drops a pending write (`flushSave` on close; `window.msmFlushSave` for tests). Identical content is not rewritten.
+  - `pump()` counts open browsers once per pass. Its time, redraws and saves are in `msmDebug().engine`.
+  - The page's regular status report (`ipc-message` 'status') only reaches `setSt` when something changed.
+  - `npm run scale` (test/scale.js) measures it: UI busy %, event-loop lag, memory/CPU per task, browser start time, checks done, at several task counts.
 
 - **State:** `S` (saved), `rt[id]` (runtime per task: element, webview, status), `W` (wallets), `L` (logins), `LOG`.
 - **Panes:** `build(t)` and `load(t)` create the pane and webview and wire the events. `setSt(t, {...})` updates status. `label(t)` is the status text.
@@ -131,7 +140,7 @@ The PIN lock only protects the app window on this computer account. It is not en
 ### Isolation and sessions (shell 3.1)
 
 - `main.js` `guard(s)` runs for every session whose `storagePath` ends in `Partitions/task-<id>`. It sets permission handlers (allow only fullscreen, clipboard-sanitized-write and pointerLock; device permissions are refused) and non-blocking `webRequest` listeners that fill `NET[id]` (IPC `net-stats`).
-- `flush()` writes cookies and DOM storage for every session every 5s. `before-quit` waits for it (3s maximum).
+- `flush()` runs every 5s: cookies of sessions whose cookies changed (`dirty`, from `cookies.on('changed')`) and DOM storage of sessions with a page open (`live`, counted from `web-contents-created`/`destroyed`; a session's last page closing flushes it once more). `before-quit` runs `flush(true)` for everything (3s maximum). Request timing (`onSendHeaders`) is registered for `mainFrame` only; `onCompleted`/`onErrorOccurred` still count every request.
 - Webview `setWindowOpenHandler`: a sized `new-window` gets a child window with `webPreferences.session = wc.session` (same profile, sandboxed, no preload). Everything else loads in the same webview.
 - `clear-profile` (id, `{ forget }`) clears storage, cache, auth cache, code caches and host cache. With `forget` it also deletes `sessions/<id>.bin` and writes `.msm-cleared` in the folder. `profile-orphans` lists task folders not owned by a saved task and not cleared. The renderer keeps pending wipes in localStorage `msmWipe` and runs `finishWipes()` on start.
 - `isolation-report`: storage path and persistence per task, plus cookies identical across tasks (compared by SHA-256, values never returned). The renderer's `isolationCheck()` (`window.msmIso`) adds the page and profile checks and the read-only `envProbe()` comparison.

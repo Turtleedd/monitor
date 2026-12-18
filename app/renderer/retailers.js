@@ -47,9 +47,13 @@
 
   const hostOf = u => { try { return new URL(u).hostname.replace(/^www\./, '').toLowerCase(); } catch (e) { return ''; } };
   // The integration for an address. `hint` is what the page said about itself on the last load ('shopify').
+  // Asked for on every scheduling pass and status line for the same few addresses, so each answer is kept.
+  const FOR = new Map();
   function retailerFor(url, hint) {
+    const k = String(url) + '\u0000' + (hint || ''); let x = FOR.get(k); if (x) return x;
     const h = hostOf(url);
-    return RETAILERS.find(r => r.hosts.some(x => h === x || h.endsWith('.' + x))) || (hint && RETAILERS.find(r => r.detect === hint)) || GENERIC;
+    x = RETAILERS.find(r => r.hosts.some(y => h === y || h.endsWith('.' + y))) || (hint && RETAILERS.find(r => r.detect === hint)) || GENERIC;
+    if (FOR.size > 5000) FOR.clear(); FOR.set(k, x); return x;
   }
   const byId = id => RETAILERS.find(r => r.id === id) || (id === 'generic' ? GENERIC : null);
 

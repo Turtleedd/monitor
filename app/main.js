@@ -20,17 +20,31 @@ const storeFile = () => path.join(app.getPath('userData'), 'tasks.json');
 const chromeUA = () => app.userAgentFallback.replace(/\s(Electron|multi-site-monitor)\/\S+/gi, '');
 
 const sessions = new Set();
-app.on('session-created', s => { s.setUserAgent(chromeUA()); sessions.add(s); if (proxy.on) applyProxy(s).catch(() => {}); guard(s); });
+// Sessions whose cookies changed since the last write, and how many pages are open in each session.
+const dirty = new Set(), live = new Map();
+app.on('session-created', s => { s.setUserAgent(chromeUA()); sessions.add(s); if (proxy.on) applyProxy(s).catch(() => {}); guard(s); s.cookies.on('changed', () => dirty.add(s)); });
+app.on('web-contents-created', (e, wc) => {
+  const s = wc.session; live.set(s, (live.get(s) || 0) + 1);
+  wc.once('destroyed', () => { const n = (live.get(s) || 1) - 1; if (n > 0) live.set(s, n); else { live.delete(s); flushOne(s, true); } }); // its last page closed: write it out once more
+});
 // Save every task's cookies and local storage to disk often, so logins survive a crash or forced quit. (Sites keep
-// sign-in tokens in local storage too, which Chromium otherwise writes only now and then.)
-const flush = () => Promise.all([...sessions].map(s => { try { s.flushStorageData(); } catch (e) {} return s.cookies.flushStore().catch(() => {}); }));
+// sign-in tokens in local storage too, which Chromium otherwise writes only now and then.) Only what can have changed is
+// written: cookies of sessions whose cookies changed, local storage of sessions with a page open. A saved task without
+// an open browser (paused, or waiting for a free one) costs nothing here; before, every session ever opened was written
+// every 5 seconds whether anything had changed or not.
+function flushOne(s, all) {
+  if (all || live.has(s)) { try { s.flushStorageData(); } catch (e) {} }
+  if (!all && !dirty.has(s)) return Promise.resolve();
+  dirty.delete(s); return s.cookies.flushStore().catch(() => {});
+}
+const flush = all => Promise.all([...sessions].map(s => flushOne(s, all)));
 setInterval(flush, 5000);
 // Quitting waits (up to 3 seconds) for the last cookie write, so a sign-in made just before closing the app is kept.
 let flushedForQuit = false;
 app.on('before-quit', e => {
   if (flushedForQuit) return;
   e.preventDefault(); flushedForQuit = true;
-  Promise.race([flush(), new Promise(r => setTimeout(r, 3000))]).finally(() => app.quit());
+  Promise.race([flush(true), new Promise(r => setTimeout(r, 3000))]).finally(() => app.quit());
 });
 
 // ---------- task profile guard: permissions and per-task network counters ----------
@@ -44,20 +58,25 @@ const NET = {}; // task id -> counters (this run of the app)
 const netOf = id => NET[id] = NET[id] || { since: Date.now(), requests: 0, ok: 0, redirects: 0, client: 0, server: 0, limited: 0, failed: 0, cached: 0, ms: 0, timed: 0, errors: {}, lastError: null, main: null, denied: {} };
 function guard(s) {
   const id = taskId(s); if (!id) return;
+  // No spell checker in task pages: each profile otherwise downloads and loads its own dictionaries on first use.
+  try { s.setSpellCheckerEnabled(false); } catch (e) {}
     s.setPermissionRequestHandler((wc, perm, cb) => { const ok = ALLOW.has(perm); if (!ok) { const n = netOf(id).denied; n[perm] = (n[perm] || 0) + 1; } cb(ok); });
     s.setPermissionCheckHandler((wc, perm) => ALLOW.has(perm));
     s.setDevicePermissionHandler(() => false);
+    // Response times are measured for the page itself only (the filter is applied before any JavaScript runs): timing every
+    // image, script and tracker meant two extra calls into this process per request, for every task, for a number
+    // nobody acts on. The counters below still see every request.
     const started = new Map();
-    s.webRequest.onSendHeaders(d => { started.set(d.id, d.timestamp); });
+    s.webRequest.onSendHeaders({ urls: ['<all_urls>'], types: ['mainFrame'] }, d => { started.set(d.id, d.timestamp); });
     s.webRequest.onCompleted(d => {
-      const n = netOf(id), t0 = started.get(d.id); started.delete(d.id);
+      const n = netOf(id), t0 = d.resourceType === 'mainFrame' ? started.get(d.id) : 0; if (t0) started.delete(d.id);
       n.requests++; if (d.fromCache) n.cached++;
       const c = d.statusCode; if (c < 300) n.ok++; else if (c < 400) n.redirects++; else if (c === 429) n.limited++; else if (c < 500) n.client++; else n.server++;
-      if (t0 && !d.fromCache) { n.ms += d.timestamp - t0; n.timed++; }
+      if (t0 && !d.fromCache) { n.ms += d.timestamp - t0; n.timed++; n.pageTimed = true; }
       if (d.resourceType === 'mainFrame') n.main = { at: Date.now(), code: c, ms: t0 ? Math.round(d.timestamp - t0) : null, ip: d.ip || '', cached: !!d.fromCache };
     });
     s.webRequest.onErrorOccurred(d => {
-      const n = netOf(id); started.delete(d.id);
+      const n = netOf(id); if (d.resourceType === 'mainFrame') started.delete(d.id);
       if (d.error === 'net::ERR_ABORTED') return; // navigations and pages cancelling their own requests
       n.requests++; n.failed++; n.errors[d.error] = (n.errors[d.error] || 0) + 1;
       n.lastError = { at: Date.now(), error: d.error, main: d.resourceType === 'mainFrame', host: (() => { try { return new URL(d.url).host; } catch (e) { return ''; } })() };
@@ -103,6 +122,7 @@ function wireWindow(win) {
     prefs.contextIsolation = true;
     prefs.sandbox = true;
     prefs.backgroundThrottling = false;
+    prefs.spellcheck = false;
     prefs.preload = path.join(__dirname, 'pane-preload.js');
   });
 }
@@ -164,6 +184,7 @@ ipcMain.handle('isolation-report', async (e, ids) => {
 
 // Tasks are saved atomically: write a temporary file, keep the last good copy as tasks.json.bak, then rename.
 // A crash or power cut mid-save therefore never leaves a half-written tasks.json.
+let wroteGood = false;
 const parses = f => { try { JSON.parse(fs.readFileSync(f, 'utf8')); return true; } catch (e) { return false; } };
 ipcMain.handle('store-load', () => {
   for (const f of [storeFile(), storeFile() + '.bak']) { try { const t = fs.readFileSync(f, 'utf8'); JSON.parse(t); return t; } catch (e) {} }
@@ -174,16 +195,15 @@ ipcMain.handle('store-save', (e, text) => {
   try { JSON.parse(text); } catch (err) { return false; } // never write something that can't be read back
   const f = storeFile(), tmp = f + '.tmp';
   fs.writeFileSync(tmp, text);
-  if (fs.existsSync(f) && parses(f)) fs.copyFileSync(f, f + '.bak');
-  fs.renameSync(tmp, f);
+  if (wroteGood || (fs.existsSync(f) && parses(f))) fs.copyFileSync(f, f + '.bak'); // a file this run wrote was checked before writing: no need to read it back
+  fs.renameSync(tmp, f); wroteGood = true;
   return true;
 });
 // Real measurements for the Analytics page: memory and CPU of every process, keyed by the web contents id
 // the UI knows its task browsers by (webview.getWebContentsId()).
 ipcMain.handle('metrics', () => {
-  const byPid = new Map(app.getAppMetrics().map(m => [m.pid, m]));
+  const all = app.getAppMetrics(), byPid = new Map(all.map(m => [m.pid, m]));
   const pages = webContents.getAllWebContents().map(w => { const m = byPid.get(w.getOSProcessId()); return { wc: w.id, type: w.getType(), mem: m ? Math.round(m.memory.workingSetSize / 1024) : null, cpu: m ? +m.cpu.percentCPUUsage.toFixed(1) : null }; });
-  const all = app.getAppMetrics();
   return { at: Date.now(), pages, totalMem: Math.round(all.reduce((a, m) => a + m.memory.workingSetSize, 0) / 1024), totalCpu: +all.reduce((a, m) => a + m.cpu.percentCPUUsage, 0).toFixed(1), procs: all.length };
 });
 // ---------- solve window: one task's live page in its own window (for a second monitor) ----------
