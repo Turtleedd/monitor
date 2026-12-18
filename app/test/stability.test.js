@@ -144,3 +144,21 @@ test('notifications have a Copy link button; the browser limit goes to 100 with 
   assert.equal(saved().opts.maxRun, 100);
   await win.selectOption('#optMaxRun', '16');
 });
+
+test('a template can preset how many tasks to make: choosing it and pressing Create makes them all', async () => {
+  await win.click('#nav [data-page=tasks]');
+  await win.click('#newTask');
+  await win.click('#n-more summary'); await win.fill('#n-qty', '5'); await win.fill('#n-group', 'Drop');
+  await win.fill('#n-tplname', 'Five'); await win.click('#n-savetpl');
+  assert.equal(saved().opts.templates.find(x => x.name === 'Five').cfg.qty, 5);
+  await win.click('#newForm button[value=cancel]');
+  await win.click('#newTask');
+  assert.equal(await win.inputValue('#n-qty'), '1', 'a plain new task is still one');
+  assert.match(await win.locator('#n-tpl option', { hasText: 'Five' }).innerText(), /Five \(5 tasks\)/);
+  await win.selectOption('#n-tpl', { label: 'Five (5 tasks)' });
+  assert.equal(await win.inputValue('#n-qty'), '5');
+  await win.fill('#n-url', S.url + '/product/cap'); await win.fill('#n-name', 'Batch');
+  await win.click('#newForm button[value=ok]');
+  await until(async () => saved().tasks.filter(t => /^Batch \d$/.test(t.name) && t.group === 'Drop').length === 5, 8000, 'five tasks');
+  assert.match(await win.locator('#tplList').innerText(), /5 tasks at once/);
+});

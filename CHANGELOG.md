@@ -3,6 +3,7 @@
 ## Desktop app
 
 ### 3.1.2 renderer (live)
+- **Templates remember how many tasks to make.** Set "How many copies" before **Save as template**; choosing that template in the New task form fills it in, so pasting the link and pressing Create makes them all at once. The template list and menu show the count.
 - **Copy link** on every notification (Dashboard and Activity): copies the product link the alert is about without opening the task.
 - **How many copies** in the New task form and **New tasks to add** in the Send dialog now go up to 100.
 - **Browsers open at once** now goes up to 100 (64, 80, 100 added), with a memory estimate next to it, measured per browser on your computer once tasks are running.

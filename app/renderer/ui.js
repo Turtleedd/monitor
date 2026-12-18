@@ -2123,7 +2123,7 @@ function openNew(tpl, rep) {
   $('n-qty').disabled = false; $('newDlg').querySelector('button[value=ok]').textContent = 'Create task';
   $('n-every').value = defEvery(); $('n-prio').value = 'normal'; $('n-stock').checked = true; $('n-drop').checked = true; $('n-qty').value = '1'; $('n-mode').value = 'manual';
   $('n-more').open = false; $('n-varhint').textContent = '';
-  $('n-tpl').innerHTML = '<option value="">None</option>' + S.opts.templates.map(x => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('');
+  $('n-tpl').innerHTML = '<option value="">None</option>' + S.opts.templates.map(x => `<option value="${esc(x.id)}">${esc(x.name)}${x.cfg?.qty > 1 ? ` (${x.cfg.qty} tasks)` : ''}</option>`).join('');
   if (tpl) { $('n-tpl').value = tpl.id; applyTpl(tpl); }
   if (rep) { $('n-replace').value = rep.id; fillReplace(); }
   $('newDlg').showModal(); $('n-url').focus();
@@ -2134,7 +2134,8 @@ function applyTpl(x) {
   $('n-stock').checked = !!c.mon?.stock; $('n-drop').checked = !!c.mon?.drop;
   $('n-retailer').value = c.retailer || $('n-retailer').value; $('n-variant').value = c.variant || '';
   $('n-group').value = c.group || ''; $('n-mode').value = c.mode || 'manual';
-  if (c.group || c.mode === 'assist') $('n-more').open = true;
+  if (!$('n-qty').disabled) $('n-qty').value = String(c.qty || 1); // a template can make several tasks at once
+  if (c.group || c.mode === 'assist' || c.qty > 1) $('n-more').open = true;
 }
 // Picking a task to replace fills the form with its link, name and settings; change what you need (usually the link).
 function fillReplace() {
@@ -2154,7 +2155,7 @@ $('n-variant').oninput = () => { $('n-varhint').textContent = $('n-variant').val
 // The settings a task or the form carries, without the product itself
 function formCfg() {
   const mon = {}; if ($('n-stock').checked) mon.stock = true; if ($('n-drop').checked) mon.drop = true;
-  return { every: +$('n-every').value, prio: $('n-prio').value, mon, retailer: $('n-retailer').value.trim(), variant: $('n-variant').value.trim(), group: $('n-group').value.trim(), mode: $('n-mode').value };
+  return { every: +$('n-every').value, prio: $('n-prio').value, mon, retailer: $('n-retailer').value.trim(), variant: $('n-variant').value.trim(), group: $('n-group').value.trim(), mode: $('n-mode').value, qty: Math.max(1, Math.min(100, +$('n-qty').value || 1)) };
 }
 function taskCfg(t) { return { every: +t.every || 0, prio: t.prio || 'normal', mon: { ...(t.mon || {}) }, retailer: t.retailer || '', variant: t.variant || '', group: t.group === 'Main' ? '' : t.group, mode: t.mode === 'assist' ? 'assist' : 'manual', as: t.as ? { ...t.as, start: '' } : undefined }; }
 // Applies a configuration to a task that add() just made.
@@ -2207,10 +2208,10 @@ function saveTpl(name, cfg) {
   if (old) old.cfg = cfg; else S.opts.templates.push({ id: Date.now().toString(36), name, cfg });
   save(); log(null, `Template "${name}" saved`); draw(); return true;
 }
-$('n-savetpl').onclick = () => { if (!saveTpl($('n-tplname').value, formCfg())) { $('newMsg').textContent = 'Type a name for the template first.'; $('n-tplname').focus(); return; } $('newMsg').textContent = `Saved template "${$('n-tplname').value.trim()}".`; $('n-tpl').innerHTML = '<option value="">None</option>' + S.opts.templates.map(x => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join(''); };
+$('n-savetpl').onclick = () => { if (!saveTpl($('n-tplname').value, formCfg())) { $('newMsg').textContent = 'Type a name for the template first.'; $('n-tplname').focus(); return; } $('newMsg').textContent = `Saved template "${$('n-tplname').value.trim()}".`; $('n-tpl').innerHTML = '<option value="">None</option>' + S.opts.templates.map(x => `<option value="${esc(x.id)}">${esc(x.name)}${x.cfg?.qty > 1 ? ` (${x.cfg.qty} tasks)` : ''}</option>`).join(''); };
 let tplRen = null;
 function drawTpl() {
-  const T = S.opts.templates, sum = c => [every(c.every) === 'Off' ? 'no checks' : 'every ' + every(c.every), c.prio !== 'normal' && c.prio + ' priority', c.mon?.stock && 'stock alert', c.mon?.drop && 'price-drop alert', c.retailer, c.variant && 'variant ' + c.variant, c.mode === 'assist' && 'Assisted', c.group && 'group ' + c.group].filter(Boolean).join(' · ');
+  const T = S.opts.templates, sum = c => [every(c.every) === 'Off' ? 'no checks' : 'every ' + every(c.every), c.prio !== 'normal' && c.prio + ' priority', c.mon?.stock && 'stock alert', c.mon?.drop && 'price-drop alert', c.retailer, c.variant && 'variant ' + c.variant, c.mode === 'assist' && 'Assisted', c.group && 'group ' + c.group, c.qty > 1 && c.qty + ' tasks at once'].filter(Boolean).join(' · ');
   $('tplList').innerHTML = T.length ? `<table class="tbl"><tbody>${T.map(x => `<tr data-tpl="${esc(x.id)}"><td>${tplRen === x.id ? `<input class="tplname" value="${esc(x.name)}" aria-label="Template name">` : `<b>${esc(x.name)}</b>`}<div class="sub">${esc(sum(x.cfg || {}))}</div></td><td><span class="acts">${tplRen === x.id ? '<button class="primary" data-t="ren-ok">Save name</button><button data-t="ren-x">Cancel</button>' : '<button class="primary" data-t="use">New task from this</button><button data-t="ren">Rename</button><button class="x" data-t="del">Delete</button>'}</span></td></tr>`).join('')}</tbody></table>` : '<p class="empty">No templates yet.</p>';
 }
 document.addEventListener('click', e => {
