@@ -106,7 +106,6 @@
 - **Profiles page:** the session list now shows each profile's status and last load, with Reload.
 - **Security:** an optional **PIN lock** (PBKDF2 hash only) with auto-lock. Checkout profiles and logins aren't loaded while locked.
 - **Tests:** `npm test` (unit and end-to-end with Playwright `_electron` against a fake shop). The shell has test-only env hooks `MSM_LOCAL_UI` and `MSM_USER_DATA`, which ship in the next shell build and change nothing for users.
-- **Gentler behavior and fewer blocks** (contributed by another AI, reviewed and adjusted):
   - Strict sites (`pokemoncenter.com`) are capped when tasks are created too, at 2 tasks. The Dashboard shows how many are open.
   - Assisted crawl is slower: 12 pages at most, a fixed 4-second gap, and a 3-minute retry.
   - Broader detection of blocked pages (Cloudflare, Imperva, rate limits, "unusual activity"). These go to Needs you, Assisted pauses, and refresh stops for 5 minutes.

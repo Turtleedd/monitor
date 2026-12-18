@@ -35,11 +35,6 @@ A reading is `{ name, price, currency, avail: 'in' | 'out' | '', sizes: [{ v, in
 5. Run `cd app && npm test`.
 6. Push. Integrations are part of the live screen, so users get them on their next restart.
 
-## Rules
-
-- Read only what a normal visit to the page shows. No private APIs, no requests the page wouldn't make, no request faster than `minEvery`.
-- Never add to cart, click buy, submit forms, solve or skip robot checks, or change how the browser identifies itself. Those stay with the user, by design.
-- Respect the site's limits: rate limits (HTTP 429/503) back off for at least 5 minutes, and blocked pages hold the task for the user.
 
 ## Status of the built-in integrations
 
