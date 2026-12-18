@@ -1,17 +1,18 @@
 // A tiny fake shop used by the end-to-end tests. Nothing here talks to a real store.
-// GET /set?key=value changes what the pages show; GET /hits returns how often each page was loaded.
+// GET /set?key=value changes what the pages show; GET /hits returns how often each page was loaded, GET /times when.
 const http = require('http');
 
 function start(port = 0) {
   const state = { price: '129.99', in9: true, in10: false, in11: true, plainPrice: '$59.00', rateFails: 2 };
-  const hits = {};
+  const hits = {}, times = {};
   const page = (s, body, code = 200) => { s.writeHead(code, { 'content-type': 'text/html; charset=utf-8' }); s.end(body); };
   const avail = on => 'https://schema.org/' + (on ? 'InStock' : 'OutOfStock');
   const server = http.createServer((q, s) => {
     const u = new URL(q.url, 'http://x'), p = u.pathname;
-    hits[p] = (hits[p] || 0) + 1;
+    hits[p] = (hits[p] || 0) + 1; (times[p] = times[p] || []).push(Date.now());
     if (p === '/set') { for (const [k, v] of u.searchParams) state[k] = v === 'true' ? true : v === 'false' ? false : v; return page(s, 'ok'); }
     if (p === '/hits') { s.writeHead(200, { 'content-type': 'application/json' }); return s.end(JSON.stringify(hits)); }
+    if (p === '/times') { s.writeHead(200, { 'content-type': 'application/json' }); return s.end(JSON.stringify(times)); }
     if (p === '/product/runner') {
       const v = (size, on) => ({ '@type': 'Product', size, offers: { '@type': 'Offer', price: state.price, priceCurrency: 'USD', availability: avail(on) } });
       const ld = { '@context': 'https://schema.org', '@type': 'ProductGroup', name: 'Trail Runner 3', hasVariant: [v('9', state.in9), v('10', state.in10), v('11', state.in11)] };

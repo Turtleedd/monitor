@@ -327,7 +327,7 @@ test('restart: tasks, settings, proxy, sessions and error history persist', asyn
   assert.equal(await win.inputValue('#optConc'), '0');
   assert.equal(await win.inputValue('#optTimeout'), '15');
   await win.click('#nav [data-page=tasks]');
-  await until(async () => /Hello again/.test(await text(dashTask('Sess'))), 20000, 'session survived a restart, through the proxy');
+  await until(async () => /Hello again/.test(await text(dashTask('Sess'))), 45000, 'session survived a restart, through the proxy'); // every task is on 127.0.0.1, so they load one site-gap apart
   assert.match(await text(row('Runner 3')), /\$94\.50/);
   await nav('logs');
   await win.selectOption('#logFilter', 'bad');

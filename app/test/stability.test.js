@@ -93,6 +93,65 @@ test('offline: failures wait without using retries, and load again when the conn
   await win.check(`[data-sel="${task('Down').id}"]`); await win.click('[data-bulk=delete]');
 });
 
+const nextCheck = async name => { // the task's details: "Next check"
+  await row(name).locator('td').nth(1).click(); await win.waitForSelector('#histDlg[open]');
+  const x = await win.locator('#histDlg').innerText(); await win.click('#histDlg button[value=ok]'); return x;
+};
+test('a rate limit on one task pauses the other tasks on that site; a normal load or Clear cool-down lets them carry on', async () => {
+  await add('Calm', S.url + '/product/hoodie', '15');
+  await until(async () => task('Calm').last?.price != null, 15000, 'first reading');
+  await fetch(S.url + '/set?rateFails=1');
+  await add('Limited', S.url + '/product/busy');
+  await until(async () => /Rate limited by the site: retry 1\/\d+ in 5m/.test(await status('Limited')), 15000, 'rate limited');
+  const hostNow = async () => (await win.evaluate(() => window.msmDebug().hosts))['127.0.0.1'];
+  let h = await hostNow();
+  assert.ok(h && h.blocks === 1 && h.left > 250, 'host cool-down started: ' + JSON.stringify(h));
+  assert.match(await nextCheck('Calm'), /After 127\.0\.0\.1 cools down/); // its row shows its stock alert, which comes first
+  assert.ok((await win.evaluate(() => window.msmDiag())).log.some(l => /pausing it and 1 other on 127\.0\.0\.1/.test(l.text)), 'logged');
+  // Calm checks every 15s, but not while its site is cooling down
+  const h0 = (await hits())['/product/hoodie'];
+  await new Promise(r => setTimeout(r, 20000));
+  assert.equal((await hits())['/product/hoodie'], h0, "Calm didn't reload during the cool-down");
+  // a refresh you ask for that loads normally ends the cool-down for everyone
+  await row('Limited').locator('[data-r=re]').click();
+  await until(async () => /\$10\.00/.test(await status('Limited')), 15000, 'recovered');
+  assert.equal((await hostNow()).left, 0);
+  await until(async () => !/cools down/.test(await nextCheck('Calm')), 5000, 'Calm no longer waiting');
+  await until(async () => (await hits())['/product/hoodie'] > h0, 25000, 'Calm checks again');
+  // blocked again right after: the next cool-down is longer, shows on the Dashboard, and Clear cool-down ends it
+  await fetch(S.url + '/set?rateFails=1');
+  await row('Limited').locator('[data-r=re]').click();
+  await until(async () => (await hostNow()).blocks === 2, 15000, 'second block');
+  assert.ok((await hostNow()).left > 500, 'longer the second time: ' + JSON.stringify(await hostNow()));
+  await win.click('#nav [data-page=dashboard]');
+  await until(async () => /127\.0\.0\.1 cooling down after a block, \d+m left/.test(await win.locator('#health').innerText()), 5000, 'dashboard shows it');
+  await win.click('#health [data-hclear="127.0.0.1"]');
+  await until(async () => (await hostNow()).left === 0, 5000, 'cleared');
+  await win.click('#nav [data-page=tasks]');
+  await until(async () => !/cools down/.test(await nextCheck('Calm')), 5000, 'Calm carries on');
+  for (const n of ['Calm', 'Limited']) await win.check(`[data-sel="${task(n).id}"]`);
+  await win.click('[data-bulk=delete]');
+  await until(async () => !task('Calm') && !task('Limited'), 5000, 'cleaned up');
+});
+
+test('tasks on the same site take turns loading: two started together begin at least the site gap apart', async () => {
+  await win.click('#nav [data-page=settings]');
+  assert.equal(await win.inputValue('#optSiteConc'), '2'); assert.equal(await win.inputValue('#optSiteGap'), '3');
+  await win.click('#nav [data-page=tasks]');
+  await win.click('#newTask');
+  await win.fill('#n-url', S.url + '/pace'); await win.fill('#n-name', 'Pace');
+  await win.click('#n-more summary'); await win.fill('#n-qty', '2');
+  await win.click('#newForm button[value=ok]');
+  const times = async () => (await (await fetch(S.url + '/times')).json())['/pace'] || [];
+  await until(async () => (await times()).length >= 2, 20000, 'both loaded');
+  const [a, b] = await times();
+  assert.ok(b - a >= 2800, `second load started ${b - a} ms after the first`);
+  const ts = saved().tasks.filter(t => /^Pace/.test(t.name)); assert.equal(ts.length, 2);
+  for (const t of ts) await win.check(`[data-sel="${t.id}"]`);
+  await win.click('[data-bulk=delete]');
+  await until(async () => !saved().tasks.some(t => /^Pace/.test(t.name)), 5000, 'cleaned up');
+});
+
 test('a profile that loses its cookies without being cleared is reported; clearing it yourself is not', async () => {
   await add('Acct', S.url + '/product/cap');
   await until(async () => (await inPage('Acct', 'document.readyState')) === 'complete', 10000, 'loaded');
@@ -165,7 +224,7 @@ test('a template can preset how many tasks to make: choosing it and pressing Cre
 
 test('right-click in a page: Copy link (a t.co link copies the real address), open as task', async () => {
   await add('Links', S.url + '/login-page');
-  await until(async () => (await inPage('Links', 'document.readyState')) === 'complete', 10000, 'loaded');
+  await until(async () => (await inPage('Links', 'document.readyState')) === 'complete', 30000, 'loaded'); // takes its turn after the five Batch tasks on the same site
   const id = task('Links').id;
   await win.evaluate(id => document.querySelector(`#pane-${id} [data-a=expand]`).click(), id); // open the task full size
   const pos = await inPage('Links', `(() => { const b = document.getElementById('tco').getBoundingClientRect(); return { x: Math.round((b.left + 10) * devicePixelRatio / devicePixelRatio), y: Math.round(b.top + 10) }; })()`);

@@ -8,6 +8,12 @@ const CRAWL_MAX = 12;
 const CRAWL_GAP = 4000; // fixed pause between pages
 const RETRY_AFTER = 180000; // 3 min
 const BLOCK_COOLDOWN = 300000; // 5 min pause after a blocked page
+// A block almost always reacts to this computer's one shared IP, not to the single task that happened to see it.
+// Host-wide cool-down: host -> { n, until }. Every task on that host waits it out together, and repeat blocks make
+// the wait longer (same shape as per-task retry backoff), so a few tasks on one site don't keep re-triggering it
+// while each discovers the block on its own.
+const HOST_BLOCK = {};
+const HOST_QUIET = 3600000; // an hour with no block on a host after its last cool-down: the next one starts again at 5 min
 const COLORS = ['#2bd4b4','#ff6b5b','#5aa9ff','#f4b740','#c084fc','#34d399','#f472b6','#60a5fa','#fb923c','#a3e635','#22d3ee','#e879f9','#facc15','#f87171','#4ade80','#94a3b8'];
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
@@ -27,7 +33,7 @@ try { S = JSON.parse((API.load && await API.load()) || 'null'); } catch (e) { S 
 if (!S || !Array.isArray(S.tasks)) { try { const b = JSON.parse(localStorage.getItem(KEY)); if (b && Array.isArray(b.tasks)) { S = b; console.warn('tasks.json unreadable; restored from backup'); } } catch (e) {} }
 if (!S || !Array.isArray(S.tasks)) S = { tasks: [], opts: {} };
 S.tasks.forEach(t => { t.group = t.group || 'Main'; });
-S.opts = Object.assign({ feed: { on: false, accounts: ['PokemonFindr', 'PokeTCGAlerts'], every: 60, words: 'queue, waiting room, live, drop, restock, in stock', sites: '', perSite: 1, auto: true }, retry: { base: 30, max: 600, limit: 8 }, lockAfter: 0, concurrency: 0, maxRun: 16, freePaused: true, share: true, solveDock: true, solveW: 0, timeout: 60, templates: [], view: { sort: 'prio', group: false }, rset: {}, nk: {}, shop: null, debug: false, sound: false, notify: false, open: true, every: 0, zoom: 1, gridCols: 0, gridScale: 'fit', peekScale: 'fit' }, S.opts);
+S.opts = Object.assign({ feed: { on: false, accounts: ['PokemonFindr', 'PokeTCGAlerts'], every: 60, words: 'queue, waiting room, live, drop, restock, in stock', sites: '', perSite: 1, auto: true }, retry: { base: 30, max: 600, limit: 8 }, lockAfter: 0, concurrency: 0, siteConc: 2, siteGap: 3, maxRun: 16, freePaused: true, share: true, solveDock: true, solveW: 0, timeout: 60, templates: [], view: { sort: 'prio', group: false }, rset: {}, nk: {}, shop: null, debug: false, sound: false, notify: false, open: true, every: 0, zoom: 1, gridCols: 0, gridScale: 'fit', peekScale: 'fit' }, S.opts);
 const rt = {}; // runtime state per task id (not saved)
 const save = () => { const j = JSON.stringify({ tasks: S.tasks.map(({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio, start, stop, retailer, variant, autoName, okAt, hint, mute, ckMax, envRef }) => ({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio, start, stop, retailer, variant, autoName, okAt, hint, mute, ckMax, envRef })), opts: S.opts }); try { if (API.save) API.save(j); localStorage.setItem(KEY, j); } catch (e) {} };
 const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return ''; } };
@@ -99,8 +105,10 @@ function label(t) {
   if (s.state === 'parked') return ['', `Saved: waiting for a free browser (app limit ${maxRun()})`];
   if (r?.retryAt > Date.now()) return ['warn', `${r.retryWhy || 'Error'}: retry ${r.fails}/${retryLimit() || '∞'} in ${M.dur((r.retryAt - Date.now()) / 1000)}`];
   if (s.need) return ['warn', s.need];
+  const q = Q.find(x => x.t === t), cl = hostLeft(s.live || t.url);
+  if (cl && (r?.wv || q)) return ['warn', `Waiting: ${host(s.live || t.url)} is cooling down after a block (${M.dur(cl)} left)`];
   if (s.state === 'waiting') return ['warn', 'Starts ' + whenTxt(startOf(t))];
-  if (Q.some(x => x.t === t)) return ['load', 'Waiting for a free loading slot'];
+  if (q) return ['load', q.wait === 'site' ? `Waiting: pacing loads on ${taskHost(t)}` : 'Waiting for a free loading slot'];
   if (s.err) return ['bad', 'Error: ' + s.err];
   if (s.stage === 'product' && r?.wv) { const ld = leaderOf(t); if (ld) return ['ok', `On product page · checked by ${ld.name}`]; }
   if (s.stage && STAGES[s.stage]) return STAGES[s.stage];
@@ -132,7 +140,7 @@ function alarm(t, kind) {
 
 // ---------- task panels (one webview per task, each in its own profile) ----------
 const panes = $('panes');
-function build(t) {
+function build(t, mine) { // mine: a task you just added, so its first load doesn't wait out a block cool-down
   const el = document.createElement('section');
   el.className = 'pane'; el.id = 'pane-' + t.id;
   el.innerHTML = `<div class="pbar">
@@ -175,7 +183,7 @@ function build(t) {
   el.querySelector('.nm').onclick = () => { if (document.body.classList.contains('gridview')) openTask(t.id); };
   panes.appendChild(el);
   rt[t.id] = { el, st: {}, wv: null };
-  gate(t, () => load(t));
+  gate(t, () => load(t), mine);
   arm(t);
 }
 function load(t, force) {
@@ -198,6 +206,7 @@ function load(t, force) {
       try { r.el.querySelector('[data-a=back]').disabled = !w.canGoBack(); r.el.querySelector('[data-a=fwd]').disabled = !w.canGoForward(); } catch (e) {}
       setSt(t, { live: u });
     };
+    w.addEventListener('did-start-navigation', e => { if (e.isMainFrame && !e.isInPlace) paced(host(e.url)); }); // every page start counts toward its site's gap, yours and the finder's too
     w.addEventListener('did-start-loading', () => { r.t0 = Date.now(); tr(t, 'load start', r.st.live || t.url); setSt(t, { state: 'loading', err: '' }); });
     const gone = reason => crashed(t, w, reason);
     w.addEventListener('render-process-gone', e => gone(e.details?.reason || e.reason || 'crashed'));
@@ -280,6 +289,34 @@ function siteWarn(t) {
   log(t, `${x.name}: ${n} tasks running at once. The site limits sessions per shopper (about ${lim}) and may block, queue or cancel the extra ones`, true);
   note(t, `${n} ${x.name} tasks are running at once. ${x.name} limits sessions per shopper (about ${lim}), so it may block, queue or cancel some of them. The app's own limit doesn't change the site's rules.`, 'fail');
 }
+// ---------- host-wide block cool-down ----------
+// Returns the active cool-down record for a URL's host, or null once it's expired.
+const hostUntil = u => { const h = host(u), r = h && HOST_BLOCK[h]; return r && Date.now() < r.until ? r : null; };
+const hostLeft = u => { const r = hostUntil(u); return r ? (r.until - Date.now()) / 1000 : 0; }; // seconds
+// Called on every blocked or rate-limited load. Starts the host's shared cool-down and says so, including how many
+// other open tasks on that host are paused along with it. While one is running, more blocked loads (other tasks, a
+// page you reload yourself) don't stack; a block seen again after it ended makes the next one longer.
+function hostBlocked(u, t) {
+  const h = host(u); if (!h) return;
+  const now = Date.now(), rec = HOST_BLOCK[h] || (HOST_BLOCK[h] = { n: 0, until: 0, at: 0 });
+  if (now < rec.until) return;
+  if (rec.until && now - rec.until > HOST_QUIET) rec.n = 0; // quiet for an hour since the last one: start over
+  rec.n++; rec.at = now;
+  const sec = M.backoffDelay(rec.n, { base: BLOCK_COOLDOWN / 1000, max: 3600 });
+  rec.until = now + sec * 1000;
+  const others = S.tasks.filter(x => x !== t && rt[x.id]?.wv && host(rt[x.id].st.live || x.url) === h).length;
+  log(t, `${h} looks like it's blocking this computer, not just this task; ${others ? `pausing it and ${others} other${others === 1 ? '' : 's'} on ${h} ` : 'pausing '}for ${M.dur(sec)}${rec.n > 1 ? ` (block ${rec.n} in a row, so longer)` : ''}`, true);
+}
+// A page on the host loaded normally after the block was seen (you refreshed it, or solved the step): the site is
+// letting this computer in again, so the other tasks carry on now instead of waiting out the rest. Loads that were
+// already under way when the block came in don't count: a rate limit often lets some requests through.
+function hostOk(u, t, t0) {
+  const h = host(u), rec = h && HOST_BLOCK[h]; if (!rec || Date.now() >= rec.until || !t0 || t0 < rec.at) return;
+  rec.until = Date.now();
+  log(t, `${h} loads normally again; its other tasks carry on`);
+}
+// Seconds of spread for tasks resuming together after a host's cool-down, so they don't all reload in the same moment.
+const spread = () => 2 + Math.random() * 30;
 const timers = {};
 function arm(t) {
   clearInterval(timers[t.id]); if (rt[t.id]) rt[t.id].nextAt = 0;
@@ -287,11 +324,15 @@ function arm(t) {
   // Jitter the interval slightly so multiple tasks don't fire in lockstep.
   const base = Math.max(+t.every, minEveryOf(t)) * 1000; // a retailer's minimum interval wins over a faster setting
   const jitter = Math.floor(base * 0.15);
-  const interval = base + Math.floor(Math.random() * jitter) - Math.floor(jitter / 2);
-  if (rt[t.id]) rt[t.id].nextAt = Date.now() + Math.max(15000, interval);
-  timers[t.id] = setInterval(() => {
+  const interval = base + Math.floor(Math.random() * jitter) - Math.floor(jitter / 2), ms = Math.max(15000, interval);
+  // Tasks on the same site take turns: each one's first check is pushed back by its share of the interval, so
+  // several tasks armed together (startup, Start all) check that site one after another instead of in a burst.
+  const h = host(rt[t.id]?.st.live || t.url), peers = S.tasks.filter(x => +x.every && host(rt[x.id]?.st.live || x.url) === h);
+  const phase = h && peers.length > 1 ? Math.floor(ms * Math.max(0, peers.indexOf(t)) / peers.length) : 0;
+  if (rt[t.id]) rt[t.id].nextAt = Date.now() + ms + phase;
+  const tick = () => {
     const w = rt[t.id]?.wv, s = rt[t.id]?.st || {}, r = rt[t.id];
-    if (r) r.nextAt = Date.now() + Math.max(15000, interval);
+    if (r) r.nextAt = Date.now() + ms;
     if (!w || t.paused || r?.hold || r?.retryAt > Date.now()) return; // paused, or a backoff retry is already scheduled
     // Never refresh while holding a queue place, blocked, or on a page that already needs attention.
     if (s.stage === 'queue' || s.stage === 'blocked') return;
@@ -299,12 +340,15 @@ function arm(t) {
     // Skip reload when already on a useful page (product / cart / checkout).
     // Exception: a product page with price/stock alerts on is refreshed, since that is how changes are seen.
     if (['product', 'cart', 'checkout', 'filling', 'confirmed'].includes(s.stage) && !(s.stage === 'product' && monOn(t))) return;
-    // Respect a recent block cool-down.
+    // Respect a recent block cool-down: this task's own, and its host's shared one (another task on the same
+    // site may have been the one that actually saw the block).
     if (r?.blockUntil && Date.now() < r.blockUntil) return;
+    if (hostUntil(s.live || t.url)) return;
     if (OFFLINE) return; // nothing to gain while the computer is offline
     const lead = leaderOf(t); if (lead) { SHARED++; tr(t, 'shared check', lead.name); return; } // another task checks this product
     gate(t, () => { w.reload(); });
-  }, Math.max(15000, interval));
+  };
+  timers[t.id] = setTimeout(() => { tick(); timers[t.id] = setInterval(tick, ms); }, ms + phase); // clearInterval clears either
 }
 // ---------- manual intervention ----------
 // When a task hits something only you can do (a robot check, a blocked page), it holds: no refreshes, retries
@@ -329,7 +373,7 @@ function unhold(t) {
   const iv = IVH.find(x => x.id === t.id && !x.done); if (iv) { iv.done = Date.now(); saveIvh(); }
   r.hold = null; r.st.need = ''; r.el.classList.remove('alert');
   log(t, 'resumed after you stepped in'); arm(t); setSt(t, {});
-  if (!r.wv && t.url && !t.paused) { r.crashes = []; gate(t, () => load(t, true)); }
+  if (!r.wv && t.url && !t.paused) { r.crashes = []; gate(t, () => load(t, true), true); }
   if (t.mode === 'assist' && !t.paused && r.st.state === 'loaded') assistAfterLoad(t, '', r.st.stage || '');
 }
 
@@ -361,26 +405,50 @@ const PRIO = { high: 0, normal: 1, low: 2 }, byPrio = (a, b) => (PRIO[a.prio] ??
 
 // ---------- load slots: how many tasks load at once (Settings → Performance) ----------
 // Automatic loads (startup, auto-refresh, retries) wait for a free slot, high priority first. Loads you start go straight away.
+// Per site, too: at most "Pages loading at once per site" from one site at a time, and "Gap between pages on the same
+// site" between page-load starts there, so many tasks on one site reach it one after another instead of all at once. A
+// task waiting for its site doesn't hold up tasks on other sites. Loads you start for several tasks at once (Resume on
+// a selection, Send link to tasks) are paced the same way but don't wait out a block cool-down.
 let Q = []; const inflight = new Map();
-function gate(t, fn) {
-  if (inflight.has(t.id)) { DUPS++; return; } // this task's page is already loading: a second request would only repeat it
-  const q = Q.find(x => x.t === t); if (q) q.fn = fn; else Q.push({ t, fn, at: Date.now() });
+const HOST_NEXT = {}; // host -> earliest start for the next paced page load there
+const taskHost = t => host(rt[t.id]?.st.live || t.url);
+const coolLeft = h => { const x = h && HOST_BLOCK[h]; return x && Date.now() < x.until ? x.until - Date.now() : 0; }; // ms
+// Per-retailer overrides (Settings → Retailers): S.opts.rset[id].conc and .gap; unset means the app-wide value above.
+const rsHost = h => { const x = h && MSR.retailerFor('https://' + h + '/'); return (x && x.id !== 'generic' && S.opts.rset?.[x.id]) || {}; };
+const siteConcOf = h => { const v = rsHost(h).conc; return v == null ? +S.opts.siteConc || 0 : +v; };
+const siteGapOf = h => { const v = rsHost(h).gap; return v == null ? +S.opts.siteGap || 0 : +v; };
+function paced(h) { const g = siteGapOf(h); if (h && g) HOST_NEXT[h] = Math.max(HOST_NEXT[h] || 0, Date.now() + g * 1000 * (1 + Math.random() * 0.3)); }
+function gate(t, fn, manual) {
+  if (inflight.has(t.id)) { if (manual) { try { fn(); } catch (e) {} return; } DUPS++; return; } // this task's page is already loading: a second request would only repeat it (yours replaces it)
+  const q = Q.find(x => x.t === t); if (q) { q.fn = fn; q.manual = q.manual || !!manual; } else Q.push({ t, fn, at: Date.now(), manual: !!manual });
   pump();
 }
+let pumpT = 0;
 function pump() {
-  const lim = +S.opts.concurrency || 0;
-  Q.sort((a, b) => byPrio(a.t, b.t) || a.at - b.at);
-  while (Q.length && (!lim || inflight.size < lim)) {
-    const { t, fn } = Q.shift(); if (!rt[t.id]) continue;
-    inflight.set(t.id, Date.now());
-    let started = false; try { started = fn() !== false; } catch (e) {}
-    if (!started) inflight.delete(t.id);
+  const lim = +S.opts.concurrency || 0, now = Date.now(), busy = {}; let wake = Infinity;
+  for (const id of inflight.keys()) { const x = S.tasks.find(t => t.id === id), h = x && taskHost(x); if (h) busy[h] = (busy[h] || 0) + 1; }
+  Q.sort((a, b) => byPrio(a.t, b.t) || b.manual - a.manual || a.at - b.at); // what you just did goes before automatic loads
+  for (let i = 0; i < Q.length && (!lim || inflight.size < lim);) {
+    const q = Q[i], t = q.t; if (!rt[t.id]) { Q.splice(i, 1); continue; }
+    const r = rt[t.id], idle = !t.url || (!r.wv && (waitStart(t) || (maxRun() && openCount() >= maxRun()))); // load() won't reach the site (it parks or waits): no turn needed
+    const h = !idle && taskHost(t); let at = 0; q.wait = '';
+    if (h && !q.manual && coolLeft(h)) { q.wait = 'cool'; at = now + coolLeft(h); } // its site is cooling down after a block
+    else if (h && siteConcOf(h) && (busy[h] || 0) >= siteConcOf(h)) q.wait = 'site'; // picked up when one of them finishes (done → pump)
+    else if (h && HOST_NEXT[h] > now) { q.wait = 'site'; at = HOST_NEXT[h]; }
+    if (q.wait) { if (at) wake = Math.min(wake, at); i++; continue; }
+    Q.splice(i, 1);
+    const prev = HOST_NEXT[h]; inflight.set(t.id, now); if (h) { busy[h] = (busy[h] || 0) + 1; paced(h); }
+    let started = false; try { started = q.fn() !== false; } catch (e) {}
+    if (!started) { inflight.delete(t.id); if (h) { busy[h]--; HOST_NEXT[h] = prev; } } // nothing loaded: give the turn back
   }
+  clearTimeout(pumpT); if (wake < Infinity) pumpT = setTimeout(pump, Math.max(50, wake - Date.now() + 20));
   draw();
 }
 let DUPS = 0; // automatic loads skipped because one was already running (Analytics)
 function done(t) { if (inflight.delete(t.id)) pump(); }
-window.msmDebug = () => ({ queued: Q.map(x => x.t.name), loading: [...inflight.keys()].map(id => S.tasks.find(t => t.id === id)?.name || id), open: S.tasks.filter(t => rt[t.id]?.wv).map(t => ({ name: t.name, stage: rt[t.id].st.stage || '', need: rt[t.id].st.need || '', hold: !!rt[t.id].hold, lead: leaderOf(t)?.name || '' })), counters: { ...ST0, dups: DUPS, shared: SHARED, offline: OFFLINE } }); // for tests and troubleshooting
+window.msmDebug = () => ({ queued: Q.map(x => x.t.name), loading: [...inflight.keys()].map(id => S.tasks.find(t => t.id === id)?.name || id), open: S.tasks.filter(t => rt[t.id]?.wv).map(t => ({ name: t.name, stage: rt[t.id].st.stage || '', need: rt[t.id].st.need || '', hold: !!rt[t.id].hold, lead: leaderOf(t)?.name || '' })), counters: { ...ST0, dups: DUPS, shared: SHARED, offline: OFFLINE }, hosts: hostReport() }); // for tests and troubleshooting
+// Hosts that blocked this computer this session: how many blocks in a row, and how long the current cool-down has left.
+const hostReport = () => Object.fromEntries(Object.entries(HOST_BLOCK).map(([h, x]) => [h, { blocks: x.n, at: x.at, until: x.until, left: Math.max(0, Math.round((x.until - Date.now()) / 1000)) }]));
 // Page-load timeout: a load still spinning after the limit is stopped and counted as a failure (then retried with backoff).
 function checkTimeouts() {
   const lim = (+S.opts.timeout || 0) * 1000, now = Date.now();
@@ -408,10 +476,12 @@ function checkSchedules() {
 }
 
 // A refresh you asked for: clears any retry count and loads the page again.
-function refresh(t) {
+// With paced (Resume on a selection), it takes its turn on its site like an automatic load, minus any block cool-down.
+function refresh(t, paced) {
   const r = rt[t.id]; if (!r) return;
   clearTimeout(r.retryT); r.retryAt = 0; r.fails = 0;
-  r.wv ? r.wv.reload() : load(t, true);
+  const go = () => { if (!r.wv) return load(t, true); try { r.wv.reload(); } catch (e) { return load(t, true); } };
+  paced ? gate(t, go, true) : go();
 }
 
 // ---------- computer offline / back online ----------
@@ -422,7 +492,9 @@ window.addEventListener('offline', () => { OFFLINE = true; log(null, 'This compu
 window.addEventListener('online', () => {
   OFFLINE = false; const back = S.tasks.filter(t => rt[t.id]?.wv && !t.paused && !rt[t.id].hold && (rt[t.id].st.err || rt[t.id].retryAt));
   log(null, `Back online: ${back.length} task${back.length === 1 ? '' : 's'} with errors load again`); note(null, 'Back online.', 'network');
-  for (const t of back) { const r = rt[t.id]; clearTimeout(r.retryT); r.retryAt = 0; gate(t, () => { try { r.wv.reload(); } catch (e) { return load(t, true); } }); }
+  // Reconnecting shouldn't dogpile a host that was already cooling down before the outage; those pick back up on
+  // their own once the cool-down clears (arm()'s tick and the retry timer both re-check it).
+  for (const t of back) { const r = rt[t.id]; if (hostUntil(r.st.live || t.url)) continue; clearTimeout(r.retryT); r.retryAt = 0; gate(t, () => { try { r.wv.reload(); } catch (e) { return load(t, true); } }); }
   draw();
 });
 // ---------- retries with exponential backoff ----------
@@ -444,24 +516,32 @@ function scheduleRetry(t, why, minSec) {
   const sec = Math.max(minSec || 0, M.backoffDelay(r.fails, S.opts.retry));
   r.retryAt = Date.now() + sec * 1000;
   log(t, `${why.toLowerCase()}; retry ${r.fails}${retryLimit() ? '/' + retryLimit() : ''} in ${M.dur(sec)}`, true);
-  r.retryT = setTimeout(() => { r.retryAt = 0; if (!t.paused && !r.hold && !inQueue(t) && r.wv) gate(t, () => { try { r.wv.reload(); } catch (e) { return load(t, true); } }); }, sec * 1000);
+  const fire = () => {
+    r.retryAt = 0;
+    if (t.paused || r.hold || inQueue(t) || !r.wv) return;
+    const left = hostLeft(r.st.live || t.url); // the host's cool-down outlasted this retry: wait it out too, then take a turn
+    if (left) { const w = (left + spread()) * 1000; r.retryAt = Date.now() + w; r.retryT = setTimeout(fire, w); setSt(t, {}); return; }
+    gate(t, () => { try { r.wv.reload(); } catch (e) { return load(t, true); } });
+  };
+  r.retryT = setTimeout(fire, sec * 1000);
   setSt(t, {});
 }
 // Runs after every page load: retry bookkeeping, then price / stock reading and alerts.
 async function afterLoad(t) {
   const r = rt[t.id]; if (!r?.wv) return;
-  if (r.t0) { stat(t, 'ms', Date.now() - r.t0); r.t0 = 0; }
+  const t0 = r.t0; if (r.t0) { stat(t, 'ms', Date.now() - r.t0); r.t0 = 0; }
   stat(t, 'checks');
   if (r.retryAt > Date.now()) return; // a retry is already booked (for example after a timeout)
-  const s = r.st, rateLimited = [429, 503].includes(r.code) || /too many requests|rate limit/i.test(s.title || '');
+  const s = r.st, u = s.live || t.url, rateLimited = [429, 503].includes(r.code) || /too many requests|rate limit/i.test(s.title || '');
   if (s.err) return scheduleRetry(t, s.err[0].toUpperCase() + s.err.slice(1));
-  // Rate limits: wait out the block cool-down at least, and back off further each time. Other blocks stay paused for you (see classify).
-  if (rateLimited) return scheduleRetry(t, 'Rate limited by the site', BLOCK_COOLDOWN / 1000);
+  // Rate limits: wait out the block cool-down at least (the host's shared one, if that's longer), and back off further
+  // each time. Other blocks stay paused for you (see classify).
+  if (rateLimited) { hostBlocked(u, t); return scheduleRetry(t, 'Rate limited by the site', Math.max(BLOCK_COOLDOWN / 1000, hostLeft(u))); }
   if (s.stage === 'blocked') { hold(t, 'the site blocked this page', 'blocked'); return; }
   if (r.hold?.kind === 'blocked' && !r.hold.cleared) holdCleared(t);
   tr(t, 'loaded', { ms: r.stats?.last, code: r.code, stage: s.stage || '' });
   if (r.fails) log(t, 'loaded again after ' + r.fails + ' retr' + (r.fails === 1 ? 'y' : 'ies'));
-  r.fails = 0; r.retryAt = 0; clearTimeout(r.retryT); t.okAt = Date.now();
+  r.fails = 0; r.retryAt = 0; clearTimeout(r.retryT); t.okAt = Date.now(); hostOk(u, t, t0);
   if (s.stage === 'queue') return;
   await siteNeeds(t);
   if (r.hold && !r.hold.cleared) return;
@@ -495,7 +575,7 @@ async function readProd(t, again) {
 // watches page text or page changes, is on another page, is held, or whose leader isn't checking, checks for itself.
 const productKey = u => { try { const x = new URL(u); return (x.hostname.replace(/^www\./, '') + x.pathname.replace(/\/+$/, '')).toLowerCase(); } catch (e) { return ''; } };
 const shareable = t => { const r = rt[t.id], m = t.mon || {}; return S.opts.share !== false && r?.wv && !t.paused && !r.hold && !r.st.captcha && r.st.stage === 'product' && monOn(t) && !m.text && !m.page && !(t.mode === 'assist' && r.kw && r.kw !== 'found'); };
-const healthy = t => { const r = rt[t.id]; return shareable(t) && +t.every > 0 && !r.retryAt && !r.st.err && !r.blockUntil; };
+const healthy = t => { const r = rt[t.id]; return shareable(t) && +t.every > 0 && !r.retryAt && !r.st.err && !(r.blockUntil > Date.now()); }; // a block long past doesn't bar it from checking for the others
 function leaderOf(t) {
   if (!shareable(t)) return null;
   const k = productKey(rt[t.id].st.live || t.url); if (!k) return null;
@@ -666,7 +746,7 @@ function add(name, url, ev, group, mode) {
   const used = S.tasks.map(t => t.c);
   const t = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: name || 'Task ' + (S.tasks.length + 1), url: u, every: +(ev ?? S.opts.every) || 0, zoom: +S.opts.zoom || 1, c: (k => k < 0 ? S.tasks.length % COLORS.length : k)(COLORS.findIndex((_, k) => !used.includes(k))), group: (group || '').trim() || 'Main' };
   if (mode === 'assist') { t.mode = 'assist'; t.as = { cookies: true, fillPay: true, fillLogin: true, watch: '', text: '', region: S.opts.region || '', start: '' }; }
-  S.tasks.push(t); save(); build(t); log(t, 'task added');
+  S.tasks.push(t); save(); build(t, true); log(t, 'task added');
   return t;
 }
 let undo;
@@ -783,7 +863,7 @@ document.addEventListener('click', e => {
   const b = e.target.closest('[data-bulk]'); if (!b) return;
   const ts = S.tasks.filter(t => SEL.has(t.id)), k = b.dataset.bulk;
   if (k === 'pause') { ts.filter(t => !t.paused).forEach(pauseTask); log(null, `Paused ${ts.length} task${ts.length === 1 ? '' : 's'}`); }
-  if (k === 'resume') { ts.forEach(t => { if (rt[t.id]?.hold) unhold(t); else if (t.paused) resumeTask(t); }); log(null, `Resumed ${ts.length} task${ts.length === 1 ? '' : 's'}`); }
+  if (k === 'resume') { ts.forEach(t => { if (rt[t.id]?.hold) unhold(t); else if (t.paused) resumeTask(t, ts.length > 1); }); log(null, `Resumed ${ts.length} task${ts.length === 1 ? '' : 's'}`); }
   if (k === 'delete' && ts.length && confirm(`Delete ${ts.length} task${ts.length === 1 ? '' : 's'}? Their browser profiles are cleared after a few seconds unless you press Undo.`)) removeMany(ts);
   if (k === 'none' || k === 'delete') SEL.clear();
   draw();
@@ -908,9 +988,10 @@ function drawDash(T, need, errs) {
     [hourErr ? 'warn' : 'ok', `${hourErr} error${hourErr === 1 ? '' : 's'} in the last hour`],
     ['', `${inflight.size}${lim ? '/' + lim : ''} loading${Q.length ? `, ${Q.length} waiting` : ''}`],
     [lay ? 'warn' : 'ok', lay ? `${lay} retailer integration${lay === 1 ? '' : 's'} need an update` : 'Retailer integrations OK'],
-    MX ? ['', `App memory ${MX.totalMem} MB · CPU ${MX.totalCpu}%`] : null].filter(Boolean);
+    MX ? ['', `App memory ${MX.totalMem} MB · CPU ${MX.totalCpu}%`] : null,
+    ...Object.keys(HOST_BLOCK).filter(coolLeft).map(h => ['warn', `${h} cooling down after a block, ${M.dur(coolLeft(h) / 1000)} left`, h])].filter(Boolean);
   const worst = bits.some(b => b[0] === 'bad') ? 'bad' : bits.some(b => b[0] === 'warn') ? 'warn' : 'ok';
-  $('health').innerHTML = `<b class="pill ${worst}">${worst === 'ok' ? 'All systems normal' : worst === 'warn' ? 'Needs a look' : 'Problem'}</b>` + bits.map(([k, l]) => `<span class="pill ${k}">${esc(l)}</span>`).join('');
+  $('health').innerHTML = `<b class="pill ${worst}">${worst === 'ok' ? 'All systems normal' : worst === 'warn' ? 'Needs a look' : 'Problem'}</b>` + bits.map(([k, l, h]) => `<span class="pill ${k}">${esc(l)}${h ? ` <button data-hclear="${esc(h)}" title="Let its tasks check again now">Clear cool-down</button>` : ''}</span>`).join('');
 }
 document.addEventListener('click', async e => {
   const c = e.target.closest('[data-ncopy]');
@@ -919,6 +1000,8 @@ document.addEventListener('click', async e => {
     try { await navigator.clipboard.writeText(u); } catch (err) { const i = document.createElement('textarea'); i.value = u; document.body.appendChild(i); i.select(); document.execCommand('copy'); i.remove(); }
     c.textContent = 'Copied'; setTimeout(() => { c.textContent = 'Copy link'; }, 1500); return;
   }
+  const hc = e.target.closest('[data-hclear]');
+  if (hc) { const h = hc.dataset.hclear, x = HOST_BLOCK[h]; if (x && coolLeft(h)) { x.until = Date.now(); log(null, `${h}: cool-down cleared by you; its tasks check again on their next turn`); } pump(); return draw(); }
   const a = e.target.closest('[data-attn]'); if (a) return openTask(a.dataset.attn);
   const n = e.target.closest('[data-note]'); if (!n) return;
   const x = NOTES.find(y => String(y.at) === n.dataset.at && y.id === n.dataset.note); if (x && !x.read) { x.read = true; saveNotes(); }
@@ -953,6 +1036,8 @@ function drawRetailers() {
   $('rsRows').innerHTML = MSR.RETAILERS.map(x => { const o = S.opts.rset[x.id] || {}, h = RH[x.id], me = +(o.minEvery ?? x.minEvery);
     return `<tr data-rs="${esc(x.id)}"><td><b>${esc(x.name)}</b><div class="sub">${esc(x.hosts.join(', ') || 'detected from the page')}</div></td><td class="sub">Dedicated · tested on simulated pages</td>
     <td><select data-rsk="minEvery" aria-label="Minimum interval for ${esc(x.name)}">${[[x.minEvery, every(x.minEvery) + ' (default)'], [15, '15s'], [30, '30s'], [60, '1m'], [120, '2m'], [300, '5m']].filter((v, i, a) => a.findIndex(y => y[0] === v[0]) === i && v[0] >= x.minEvery).map(([v, l]) => `<option value="${v}" ${me === v ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
+    <td><select data-rsk="conc" aria-label="Pages loading at once on ${esc(x.name)}">${[['', 'App setting (' + (+S.opts.siteConc ? S.opts.siteConc : 'no limit') + ')'], [1, '1'], [2, '2'], [3, '3'], [4, '4'], [6, '6'], [8, '8'], [0, 'No limit']].map(([v, l]) => `<option value="${v}" ${String(o.conc ?? '') === String(v) ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
+    <td><select data-rsk="gap" aria-label="Gap between pages on ${esc(x.name)}">${[['', 'App setting (' + (+S.opts.siteGap ? S.opts.siteGap + 's' : 'none') + ')'], [0.5, '0.5s'], [1, '1s'], [1.5, '1.5s'], [2, '2s'], [3, '3s'], [5, '5s'], [0, 'No gap']].map(([v, l]) => `<option value="${v}" ${String(o.gap ?? '') === String(v) ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
     <td class="sub">${x.sessions ? `Site limits sessions per shopper (about ${x.sessions}). The app warns above that, never blocks.` : '—'}</td>
     <td>${h ? `<span class="pill ${h.last === 'ok' ? 'ok' : h.last === 'fallback' ? 'warn' : 'bad'}">${h.last === 'ok' ? 'Working' : h.last === 'fallback' ? 'Layout changed' : 'No product found'}</span>` : '<span class="sub">not used yet</span>'}</td>
     <td><label class="toggle"><input type="checkbox" data-rsk="on" ${o.off ? '' : 'checked'}> On</label></td></tr>`; }).join('');
@@ -960,8 +1045,10 @@ function drawRetailers() {
 document.addEventListener('change', e => {
   const c = e.target.closest('[data-rsk]'); if (!c) return;
   const id = c.closest('[data-rs]').dataset.rs, o = S.opts.rset[id] = S.opts.rset[id] || {};
-  if (c.dataset.rsk === 'on') o.off = !c.checked || undefined; else o.minEvery = +c.value;
-  save(); S.tasks.forEach(arm); log(null, `${MSR.byId(id).name} integration settings changed`);
+  if (c.dataset.rsk === 'on') o.off = !c.checked || undefined;
+  else if (c.dataset.rsk === 'conc' || c.dataset.rsk === 'gap') { if (c.value === '') delete o[c.dataset.rsk]; else o[c.dataset.rsk] = +c.value; }
+  else o.minEvery = +c.value;
+  save(); if (c.dataset.rsk !== 'conc' && c.dataset.rsk !== 'gap') S.tasks.forEach(arm); else pump(); log(null, `${MSR.byId(id).name} integration settings changed`);
 });
 $('nkinds').innerHTML = Object.entries(NK).map(([k, l]) => `<label class="toggle"><input type="checkbox" data-nk="${k}" ${nkOn(k) ? 'checked' : ''}> ${l}</label>`).join('');
 document.addEventListener('change', e => { const c = e.target.closest('[data-nk]'); if (c) { S.opts.nk[c.dataset.nk] = c.checked; save(); } });
@@ -979,7 +1066,7 @@ async function diagReport() {
     report: 'Multi-site Monitor diagnostic report', at: new Date().toISOString(), ui: '3.0.0', shell, platform: navigator.userAgent.replace(/\s(Electron|multi-site-monitor)\/\S+/g, ''),
     settings: opts, proxy: PX ? { on: PX.config.on, type: PX.config.type, fallback: PX.config.fallback, status: PX.status.state, msg: PX.status.msg } : null,
     tasks: S.tasks.map(t => { const r = rt[t.id] || {}; return { id: t.id, name: t.name, url: t.url, retailer: MSR.retailerFor(t.url, t.hint).id, every: t.every, prio: t.prio, paused: !!t.paused, mode: t.mode, alerts: t.mon, status: label(t)[1], stage: r.st?.stage, http: r.code, fails: r.fails || 0, hold: r.hold ? { kind: r.hold.kind, why: r.hold.why } : null, needs: r.reqs, stats: r.stats, memMB: r.mem, cpu: r.cpu, last: t.last ? { avail: t.last.avail, price: t.last.price, currency: t.last.currency, via: t.last.via, at: t.last.at } : null, trace: (r.trace || []).slice(0, 100) }; }),
-    metrics: { session: ST0, duplicateLoadsSkipped: DUPS, app: MX, uiHeapMB: UIMEM.slice(-60) }, retailers: RH,
+    metrics: { session: ST0, duplicateLoadsSkipped: DUPS, app: MX, uiHeapMB: UIMEM.slice(-60) }, retailers: RH, hostCooldowns: hostReport(),
     errors: ERRS.slice(0, 300), interventions: IVH.slice(0, 200), notifications: NOTES.slice(0, 100).map(n => ({ at: n.at, kind: n.kind, task: n.task, text: n.text, read: n.read })), log: LOG.slice(0, 200)
   });
 }
@@ -1030,6 +1117,9 @@ async function classify(t) {
       }
     }
   }
+  // Every blocked load feeds the host's shared cool-down, not just the first: a retry that's blocked again (the task
+  // is already on 'blocked') is what makes the next cool-down longer.
+  if (st === 'blocked') hostBlocked(u, t);
   if (t.mode === 'assist') assistAfterLoad(t, prev, st);
 }
 
@@ -1525,7 +1615,11 @@ async function kwStep(t) {
   if (inQueue(t)) return; // never move a task that is holding a place in line
   const js = (fn, ...args) => r.wv.executeJavaScript(`(${fn.toString()})(${args.map(x => JSON.stringify(x)).join(',')})`).catch(() => null);
   const hint = targetHint(a.target);
-  const go = u => { if (!inQueue(t) && r.wv) r.wv.loadURL(u); };
+  const go = u => { // the finder's next page waits out its host's cool-down like any other automatic load
+    if (inQueue(t) || !r.wv) return; const left = hostLeft(u);
+    if (left) { clearTimeout(r.kwT); r.kwT = setTimeout(() => { if (!t.paused && !r.hold) go(u); }, (left + spread()) * 1000); return; }
+    r.wv.loadURL(u);
+  };
   const here = r.st.live || t.url;
   if (hint) hint.reject = r.reject || [];
   if (hint && samePage(here, hint)) { r.kw = 'found'; clearTimeout(r.kwT); need(t, 'Found the exact product: ' + (r.st.title || 'match')); return highlightCart(t); }
@@ -1800,7 +1894,7 @@ $('sendNew').oninput = sendWarn;
 $('sendForm').onsubmit = e => {
   if (e.submitter?.value === 'cancel' || !sendCtx) return;
   const p = sendPlan(); let left = p.allowed; const names = [];
-  for (const id of p.ids) { if (!left) break; const t = S.tasks.find(x => x.id === id); if (!t) continue; t.url = sendCtx.url; load(t, true); names.push(t.name); left--; }
+  for (const id of p.ids) { if (!left) break; const t = S.tasks.find(x => x.id === id); if (!t) continue; t.url = sendCtx.url; gate(t, () => load(t, true), true); names.push(t.name); left--; } // paced per site, so a drop link doesn't reach the site from every task at once
   for (let i = 0; i < p.fresh && left; i++, left--) { const t = add((p.site || 'Drop') + ' alert', sendCtx.url, 0, 'Alerts'); if (t) names.push(t.name); }
   save();
   if (names.length) { sendCtx.item.task = names.length > 2 ? `${names.length} tasks` : names.join(', '); log(null, `Sent a drop link to ${names.length} task${names.length === 1 ? '' : 's'}`); }
@@ -1897,9 +1991,9 @@ function pauseTask(t) {
   if (r.st.state === 'parked') setSt(t, { state: '' });
   save(); log(t, 'paused: no refreshes, retries or alerts until you resume' + (r.wv ? '' : '; browser closed')); setSt(t, {});
 }
-function resumeTask(t) {
+function resumeTask(t, paced) {
   const r = rt[t.id]; if (!r) return;
-  if (t.mode === 'assist') startAssist(t); else { t.paused = false; arm(t); refresh(t); }
+  if (t.mode === 'assist') startAssist(t); else { t.paused = false; arm(t); refresh(t, paced); }
   save(); log(t, 'resumed'); setSt(t, {});
 }
 
@@ -1956,7 +2050,7 @@ function drawHist() {
   const t = S.tasks.find(x => x.id === histId); if (!t) return;
   const r = rt[t.id] || {}, p = t.last, s = r.st || {}, [k, l] = label(t), [sk, sl] = stockTxt(t), now = Date.now();
   const when = v => v ? new Date(v).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' }) : '—';
-  const next = t.paused ? 'Paused' : r.hold ? 'Waiting for you (Resume)' : s.state === 'waiting' ? 'Starts ' + when(startOf(t)) : r.retryAt > now ? `Retry ${when(r.retryAt)}` : inQueue(t) ? 'Holding its place in the queue' : Q.some(x => x.t === t) ? 'Waiting for a loading slot' : +t.every && r.nextAt ? when(r.nextAt) : 'Not scheduled (checks are off)';
+  const next = t.paused ? 'Paused' : r.hold ? 'Waiting for you (Resume)' : s.state === 'waiting' ? 'Starts ' + when(startOf(t)) : r.retryAt > now ? `Retry ${when(r.retryAt)}` : hostUntil(s.live || t.url) ? `After ${host(s.live || t.url)} cools down, ${when(hostUntil(s.live || t.url).until)}` : inQueue(t) ? 'Holding its place in the queue' : Q.some(x => x.t === t) ? (Q.find(x => x.t === t).wait === 'site' ? `Waiting its turn on ${taskHost(t)} (pacing loads)` : 'Waiting for a loading slot') : +t.every && r.nextAt ? when(r.nextAt) : 'Not scheduled (checks are off)';
   const st = r.stats || {}, sizes = p?.sizes?.length ? `<div class="chips">${p.sizes.map(x => `<span class="chip ${x.in ? 'in' : 'out'}">${esc(x.v)}</span>`).join('')}</div>` : '';
   const varIn = t.variant && p?.sizes?.find(x => M.sizeKey(x.v) === M.sizeKey(t.variant));
   $('histTitle').textContent = t.name;
@@ -2056,7 +2150,7 @@ $('optMaxRun').value = String(S.opts.maxRun); maxRunMem(); $('optMaxRun').oninpu
 $('optSolveDock').checked = S.opts.solveDock !== false; $('optSolveDock').onchange = () => { S.opts.solveDock = $('optSolveDock').checked; save(); };
 $('optShare').checked = S.opts.share !== false; $('optShare').onchange = () => { S.opts.share = $('optShare').checked; save(); log(null, 'Shared checks ' + (S.opts.share ? 'on' : 'off')); draw(); };
 $('optFreePaused').checked = !!S.opts.freePaused; $('optFreePaused').onchange = () => { S.opts.freePaused = $('optFreePaused').checked; save(); if (S.opts.freePaused) S.tasks.filter(t => t.paused && rt[t.id]?.wv && !rt[t.id].hold).forEach(t => { closeBrowser(t); setSt(t, { state: '' }); }); admit(); draw(); };
-for (const [id, k] of [['optConc', 'concurrency'], ['optTimeout', 'timeout']]) { $(id).value = String(S.opts[k]); $(id).onchange = () => { S.opts[k] = +$(id).value; save(); pump(); }; }
+for (const [id, k] of [['optConc', 'concurrency'], ['optTimeout', 'timeout'], ['optSiteConc', 'siteConc'], ['optSiteGap', 'siteGap']]) { if (!$(id)) continue; $(id).value = String(S.opts[k]); $(id).onchange = () => { S.opts[k] = +$(id).value; save(); pump(); }; }
 $('notesClear').onclick = () => { NOTES = []; localStorage.setItem('msmNotes', '[]'); draw(); };
 
 // ---------- retry settings ----------
@@ -2501,7 +2595,7 @@ setInterval(() => {
   if (tick % 10 === 0 && page === 'profiles') profInfo();
 }, 1000);
 
-S.tasks.forEach(build);
+S.tasks.forEach(t => build(t));
 setTimeout(() => finishWipes().catch(() => {}), 3000); // finish deletes the app closed before
 if (S.opts.pin) lockApp(); else await loadSecure();
 draw();

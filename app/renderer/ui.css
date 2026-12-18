@@ -280,6 +280,7 @@ dt{color:var(--mute)}dd{margin:0}
 .stat.paused{--c:var(--mute)}
 .health{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .health .pill{font-size:12px}
+.health .pill button{font-size:11px;padding:1px 8px;margin-left:6px}
 #notes li.unread span b,#notesRecent li.unread,#changes li.unread{font-weight:600}
 #notes li.read,#notesRecent li.read,#changes li.read{opacity:.7}
 .loglist li .pill{flex:none}

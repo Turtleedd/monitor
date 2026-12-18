@@ -6,7 +6,7 @@
 <title>Multi-site Monitor</title>
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="ui.css?v=12">
+<link rel="stylesheet" href="ui.css?v=13">
 </head>
 <body>
 <nav id="nav">
@@ -197,8 +197,8 @@
    <p class="sub" id="rgMsg"></p>
   </div>
   <div class="box"><div class="boxh"><h2>Retailers</h2></div>
-   <p class="lead">Each supported retailer has its own integration that reads that site's product data. Other sites use the generic reader (structured product data, then the visible page). A retailer's minimum check interval slows down any faster task on that site.</p>
-   <div class="tblwrap"><table class="tbl full"><thead><tr><th>Retailer</th><th>Integration</th><th>Minimum interval</th><th>Site restriction</th><th>Health</th><th>Use</th></tr></thead><tbody id="rsRows"></tbody></table></div>
+   <p class="lead">Each supported retailer has its own integration that reads that site's product data. Other sites use the generic reader (structured product data, then the visible page). A retailer's minimum check interval slows down any faster task on that site. <b>Loading at once</b> and <b>Gap between pages</b> override the app-wide per-site pacing (Settings → Performance) for that retailer only, for example to send several tasks to one site faster. A shorter gap and more pages at once make a block more likely, and the site's own rules (like a sessions-per-shopper limit) still apply.</p>
+   <div class="tblwrap"><table class="tbl full"><thead><tr><th>Retailer</th><th>Integration</th><th>Minimum interval</th><th>Loading at once</th><th>Gap between pages</th><th>Site restriction</th><th>Health</th><th>Use</th></tr></thead><tbody id="rsRows"></tbody></table></div>
   </div>
   <div class="box"><div class="boxh"><h2>Retries</h2></div>
    <p class="lead">When a page fails to load or the site says to slow down (a rate limit, HTTP 429), the task waits and tries again, doubling the wait each time up to the longest wait. Pages that block you (access denied, robot checks) are not retried; they alert you instead.</p>
@@ -213,6 +213,9 @@
    <label class="toggle"><input type="checkbox" id="optFreePaused"> Close a paused task's browser to free memory (sign-ins are kept)</label>
    <p class="sub">These are the app's own limits, for your computer's memory and CPU. You can save any number of tasks: ones over the limit wait as "Saved" with no browser and start by themselves when one frees up, high priority first. Retailer rules are separate: a site that limits sessions per shopper (shown under Retailers) still enforces that whatever you set here.</p>
    <label class="field">Pages loading at once <select id="optConc"><option value="0">No limit</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="6">6</option><option value="8">8</option></select></label>
+   <label class="field">Pages loading at once per site <select id="optSiteConc"><option value="0">No limit</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></label>
+   <label class="field">Gap between pages on the same site <select id="optSiteGap"><option value="0">No gap</option><option value="1">1 second</option><option value="2">2 seconds</option><option value="3">3 seconds</option><option value="5">5 seconds</option><option value="10">10 seconds</option></select></label>
+   <p class="sub">Many tasks on one site reach it one after another instead of all at once, which sites are much less likely to treat as a flood. If a site blocks or rate-limits one task, every task on that site waits out a shared cool-down (Dashboard shows it, with a button to clear it).</p>
    <label class="field">Page load timeout <select id="optTimeout"><option value="15">15 seconds</option><option value="30">30 seconds</option><option value="60">1 minute</option><option value="120">2 minutes</option><option value="0">No timeout</option></select></label>
   </div>
   <div class="box" id="proxyBox"><div class="boxh"><h2>Network proxy</h2><span id="pxState" class="pill">Off</span></div>
@@ -368,9 +371,9 @@
  </form>
 </div>
 <div id="toast" role="status"><span id="toastText"></span><button id="toastBtn">Undo</button></div>
-<script src="lib.js?v=12"></script>
-<script src="retailers.js?v=12"></script>
-<script src="ui.js?v=12"></script>
+<script src="lib.js?v=13"></script>
+<script src="retailers.js?v=13"></script>
+<script src="ui.js?v=13"></script>
 <aside id="solveDock" hidden aria-label="Solve panel">
  <div class="sdh"><b id="sdName">Solve</b><span id="sdCount" class="sub"></span><span class="grow"></span>
   <button id="sdPrev" title="Previous task">‹</button><button id="sdNext" title="Next task">›</button>
