@@ -162,3 +162,24 @@ test('a template can preset how many tasks to make: choosing it and pressing Cre
   await until(async () => saved().tasks.filter(t => /^Batch \d$/.test(t.name) && t.group === 'Drop').length === 5, 8000, 'five tasks');
   assert.match(await win.locator('#tplList').innerText(), /5 tasks at once/);
 });
+
+test('right-click in a page: Copy link (a t.co link copies the real address), open as task', async () => {
+  await add('Links', S.url + '/login-page');
+  await until(async () => (await inPage('Links', 'document.readyState')) === 'complete', 10000, 'loaded');
+  const id = task('Links').id;
+  await win.evaluate(id => document.querySelector(`#pane-${id} [data-a=expand]`).click(), id); // open the task full size
+  const pos = await inPage('Links', `(() => { const b = document.getElementById('tco').getBoundingClientRect(); return { x: Math.round((b.left + 10) * devicePixelRatio / devicePixelRatio), y: Math.round(b.top + 10) }; })()`);
+  // a real right mouse click inside the task's page
+  await app.evaluate(({ webContents }, [x, y]) => { const w = webContents.getAllWebContents().find(w => w.getType() === 'webview' && /login-page/.test(w.getURL())); const z = w.getZoomFactor(); for (const type of ['mouseDown', 'mouseUp']) w.sendInputEvent({ type, x: Math.round(x * z), y: Math.round(y * z), button: 'right', clickCount: 1 }); }, [pos.x, pos.y]);
+  await until(async () => !(await win.locator('.ctxmenu').isHidden()), 5000, 'menu shown');
+  assert.match(await win.locator('.ctxmenu .ctxlink').innerText(), /^https:\/\/shop\.invalid\/drop\/42$/);
+  await win.click('.ctxmenu button:has-text("Copy link")');
+  await until(async () => (await app.evaluate(({ clipboard }) => clipboard.readText())) === 'https://shop.invalid/drop/42', 3000, 'copied');
+  assert.match(await win.locator('.ctxmenu').innerText(), /Link copied/);
+  // Open link as a Manual task
+  await win.evaluate(id => window.msmCtx(id, { x: 10, y: 10, linkURL: 'https://t.co/zz', linkText: 'shop.invalid/drop/43', selectionText: '', isEditable: false }), id);
+  await win.click('.ctxmenu button:has-text("Open link as a Manual task")');
+  await until(async () => saved().tasks.some(t => t.url === 'https://shop.invalid/drop/43'), 5000, 'task from link');
+  await win.keyboard.press('Escape');
+  assert.equal(await win.locator('.ctxmenu').isHidden(), true);
+});

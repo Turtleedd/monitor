@@ -208,6 +208,7 @@ function load(t, force) {
     w.addEventListener('did-navigate-in-page', e => { if (e.isMainFrame) nav(e.url); });
     w.addEventListener('page-title-updated', e => setSt(t, { title: String(e.title || '').slice(0, 200) }));
     w.addEventListener('dom-ready', () => { applyZoom(t); if (t.mode === 'assist') helpers(t); });
+    w.addEventListener('context-menu', e => webMenu(w, e.params));
     w.addEventListener('ipc-message', e => {
       if (e.channel !== 'status') return;
       const d = e.args[0] || {}, o = { signin: !!d.signin };
@@ -1534,6 +1535,7 @@ function feedView() {
   feedWv.setAttribute('partition', 'persist:task-xfeed'); // its own profile: sign in to X here once
   feedWv.setAttribute('webpreferences', 'backgroundThrottling=no');
   feedWv.className = 'feedwv'; feedWv.src = feedUrl(F.accounts[0] || 'home');
+  feedWv.addEventListener('context-menu', e => webMenu(feedWv, e.params, true));
   document.body.appendChild(feedWv); placeFeed();
   return feedWv;
 }
@@ -1613,6 +1615,38 @@ function taskForLink(item) {
   if (t) { setSt(t, { need: 'Drop alert: ready for the queue' }); rt[t.id].el.classList.add('alert'); if (S.opts.open) openTask(t.id); return t.name; }
   return '';
 }
+// ---------- right-click menu in task pages and the X window ----------
+// Pages inside the app have no menu of their own, so right-click shows this one: copy a link (X's t.co links are
+// copied as the real address when the post shows it), open it as a task, send it to tasks, copy, paste.
+async function copyText(u) { try { await navigator.clipboard.writeText(u); } catch (e) { const i = document.createElement('textarea'); i.value = u; document.body.appendChild(i); i.select(); document.execCommand('copy'); i.remove(); } }
+const ctxEl = document.createElement('div'); ctxEl.className = 'ctxmenu'; ctxEl.hidden = true; ctxEl.setAttribute('role', 'menu'); document.body.appendChild(ctxEl);
+let ctxActs = [];
+function flash(x, y, text) { ctxEl.innerHTML = `<div class="ctxdone">${esc(text)}</div>`; ctxEl.style.cssText = `left:${x}px;top:${y}px`; ctxEl.hidden = false; ctxActs = []; clearTimeout(flash.t); flash.t = setTimeout(() => { ctxEl.hidden = true; }, 1200); }
+function webMenu(wv, p, isFeed) {
+  const link = p.linkURL && /^https?:/.test(p.linkURL) ? clean({ href: p.linkURL, label: String(p.linkText || '').trim() }) : '';
+  const b = wv.getBoundingClientRect(), x = Math.max(4, Math.min(b.left + p.x, innerWidth - 240)), y = Math.max(4, Math.min(b.top + p.y, innerHeight - 260)); // always on screen
+  const page = (() => { try { return wv.getURL(); } catch (e) { return ''; } })();
+  ctxActs = [
+    link && ['Copy link', () => copyText(link).then(() => flash(x, y, 'Link copied'))],
+    link && ['Open link as a Manual task', () => { const t = add((host(link) || 'Link') + (isFeed ? ' alert' : ''), link, 0, isFeed ? 'Alerts' : '', 'manual'); if (t) { log(t, 'opened from a right-click'); openTask(t.id); } }],
+    link && ['Send link to tasks…', () => openSend({}, link)],
+    p.selectionText && ['Copy', () => { wv.copy(); flash(x, y, 'Copied'); }],
+    p.isEditable && ['Paste', () => wv.paste()],
+    p.isEditable && ['Select all', () => wv.selectAll()],
+    /^https?:/.test(page) && ['Copy page address', () => copyText(page).then(() => flash(x, y, 'Address copied'))],
+    ['Back', () => { try { if (wv.canGoBack()) wv.goBack(); } catch (e) {} }],
+    ['Reload', () => wv.reload()]
+  ].filter(Boolean);
+  ctxEl.innerHTML = (link ? `<div class="ctxlink" title="${esc(link)}">${esc(link)}</div>` : '') + ctxActs.map(([l], i) => `<button type="button" role="menuitem" data-ctx="${i}">${esc(l)}</button>`).join('');
+  ctxEl.style.cssText = `left:${x}px;top:${y}px`; ctxEl.hidden = false; clearTimeout(flash.t);
+  ctxEl.querySelector('button')?.focus();
+}
+ctxEl.addEventListener('click', e => { const b = e.target.closest('[data-ctx]'); if (!b) return; const a = ctxActs[+b.dataset.ctx]; ctxEl.hidden = true; if (a) a[1](); });
+document.addEventListener('mousedown', e => { if (!ctxEl.contains(e.target)) ctxEl.hidden = true; }, true);
+document.addEventListener('keydown', e => { if (e.key === 'Escape') ctxEl.hidden = true; });
+window.addEventListener('blur', () => { if (!ctxActs.length) return; ctxEl.hidden = true; });
+window.msmCtx = (id, params) => { const w = id === 'xfeed' ? feedWv : document.querySelector(`#pane-${id} webview`); webMenu(w, params, id === 'xfeed'); }; // for tests
+
 const clean = l => /^https?:\/\/t\.co\//.test(l.href) && /[a-z0-9-]+\.[a-z]/i.test(l.label) ? (/^https?:/.test(l.label) ? l.label : 'https://' + l.label).replace(/…$/, '') : l.href;
 function drawFeed() {
   if (!$('feedList')) return;
@@ -1621,7 +1655,7 @@ function drawFeed() {
   $('feedList').innerHTML = feedItems.length ? feedItems.map((i, n) => `<li class="${i.hit ? 'hit' : ''}" data-fi="${n}">
     <div class="fhead"><b>@${esc(i.acct.replace(/^https?:\/\/[^/]+\//, ''))}</b><time title="When the app saw it">${time(i.at)}</time>${i.posted ? `<span class="sub">posted ${time(Date.parse(i.posted))}</span>` : ''}${i.task ? `<span class="pill ok">Task: ${esc(i.task)}</span>` : ''}</div>
     <div class="ftext">${esc(i.text)}</div>
-    ${(i.links || []).map((l, k) => `<div class="flink"><input readonly value="${esc(clean(l))}" aria-label="Link" onclick="this.select()"><button data-fcopy="${k}">Copy</button><button data-fmanual="${k}" title="Create one Manual task and open it">Open as Manual</button><button class="primary" data-fsend="${k}">Send to tasks…</button></div>`).join('') || '<div class="sub">No link in this post.</div>'}
+    ${(i.links || []).map((l, k) => `<div class="flink"><input readonly value="${esc(clean(l))}" aria-label="Link (click to copy)" title="Click to copy" data-fcopy="${k}"><button data-fcopy="${k}">Copy</button><button data-fmanual="${k}" title="Create one Manual task and open it">Open as Manual</button><button class="primary" data-fsend="${k}">Send to tasks…</button></div>`).join('') || '<div class="sub">No link in this post.</div>'}
   </li>`).join('') : '<li class="empty">New posts from the accounts show up here once watching is on.</li>';
 }
 function sendToTask(item, url, taskId) {
@@ -1635,8 +1669,10 @@ document.addEventListener('click', async e => {
   const li = b.closest('[data-fi]'), item = feedItems[+li.dataset.fi]; if (!item) return;
   const k = +(b.dataset.fcopy ?? b.dataset.fsend ?? b.dataset.fmanual), url = clean(item.links[k]);
   if (b.dataset.fcopy != null) {
-    try { await navigator.clipboard.writeText(url); } catch (err) { const inp = li.querySelectorAll('.flink input')[k]; inp.select(); document.execCommand('copy'); }
-    b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy'; }, 1500);
+    await copyText(url);
+    const btn = b.tagName === 'INPUT' ? b.nextElementSibling : b; // the link field copies too, and its Copy button says so
+    if (b.tagName === 'INPUT') b.select();
+    btn.textContent = 'Copied'; btn.classList.add('done'); setTimeout(() => { btn.textContent = 'Copy'; btn.classList.remove('done'); }, 1500);
   } else if (b.dataset.fmanual != null) {
     // One-click: create a single Manual task on this link and open it.
     const t = add((host(url) || 'Drop') + ' alert', url, 0, 'Alerts', 'manual');

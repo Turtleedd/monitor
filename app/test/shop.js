@@ -19,7 +19,7 @@ function start(port = 0) {
     }
     if (p === '/product/hoodie') return page(s, `<title>Hoodie | Test Shop</title><h1>Fleece Hoodie</h1><span class="price">${state.plainPrice}</span><select name="size"><option value="">Select size</option><option value="s">S</option><option value="m" disabled>M - Sold out</option><option value="l">L</option></select><button>Add to cart</button>`);
     // A sign-in pop-up like "Sign in with ...": it sets a cookie and reports back to the page that opened it.
-    if (p === '/login-page') return page(s, `<title>Login page</title><h1>Account</h1><script>addEventListener('message', e => { if (e.data === 'signed-in') document.title = 'got ' + e.data; });</script>`);
+    if (p === '/login-page') return page(s, `<title>Login page</title><h1>Account</h1><p><a id="tco" href="https://t.co/abc123" style="display:inline-block;padding:20px">shop.invalid/drop/42</a></p><script>addEventListener('message', e => { if (e.data === 'signed-in') document.title = 'got ' + e.data; });</script>`);
     if (p === '/popup-signin') return page(s, `<title>Sign in</title><script>document.cookie = 'pop=1; max-age=3600; path=/'; opener && opener.postMessage('signed-in', '*'); setTimeout(() => close(), 300);</script>`);
     if (p === '/product/cap') return page(s, `<title>Cap | Test Shop</title><h1>Logo Cap</h1><div class="product-price">$25.50</div><p>Sold out</p>`);
     if (p === '/product/busy') {

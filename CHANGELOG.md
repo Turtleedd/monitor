@@ -3,6 +3,8 @@
 ## Desktop app
 
 ### 3.1.2 renderer (live)
+- **Right-click menu** in the X window and every task page (they had none): Copy link (X's t.co links are copied as the real address the post shows), Open link as a Manual task, Send link to tasks, Copy, Paste, Copy page address, Back, Reload.
+- Drop alerts → Recent posts: clicking a link copies it.
 - **Templates remember how many tasks to make.** Set "How many copies" before **Save as template**; choosing that template in the New task form fills it in, so pasting the link and pressing Create makes them all at once. The template list and menu show the count.
 - **Copy link** on every notification (Dashboard and Activity): copies the product link the alert is about without opening the task.
 - **How many copies** in the New task form and **New tasks to add** in the Send dialog now go up to 100.

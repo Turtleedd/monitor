@@ -60,6 +60,8 @@ The task list has search, retailer and status filters, sort (priority, recent ac
 
 **Stability (3.1.1).** Tasks on the same product share one check: one task loads the page and the others take its reading and alert as usual (switch in Settings → Performance). While the computer is offline, nothing retries; when it's back, failed tasks load again. You're told if a task's profile loses its cookies without being cleared, or if what its browser presents changes (for example after an update). Task details show each task's session health and who checks its product.
 
+**Right-click** in the X window or any task page for Copy link (t.co links are copied as the real address), Open link as a Manual task, Send link to tasks, Copy and Paste. In Drop alerts → Recent posts, clicking a link copies it.
+
 **Profiles.** Checkout profiles and saved logins (encrypted with your computer's keychain; the card security code is never stored), and the browser sessions table: open a profile, reload, save or restore its state, or clear it.
 
 **Activity.** **Notifications** (filter by kind, unread only, mark all read, Copy link on each), **Needs you** (tasks waiting for you, plus the intervention history), **Logs** (activity, saved error history by type, screenshots), and **Analytics** (measured performance per task and per retailer integration).
