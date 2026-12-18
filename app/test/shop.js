@@ -27,6 +27,9 @@ function start(port = 0) {
       return page(s, '<title>Busy item</title><h1>Busy item</h1><span class="price">$10.00</span><button>Add to cart</button>');
     }
     // A stand-in robot check that goes away by itself after a few seconds, the way it would once you solved it.
+    // A step only you can do: a button and a field (used by the solve panel tests)
+    if (p === '/press') return page(s, `<title>Press page</title><style>body{margin:0}button{position:absolute;left:100px;top:100px;width:200px;height:80px}input{position:absolute;left:100px;top:220px;width:240px;height:40px}</style><button onclick="document.title='pressed'">Confirm I'm here</button><input id="f">`);
+    if (p === '/hold-check') return page(s, `<title>Hold | Test Shop</title><div class="g-recaptcha" style="width:300px;height:80px;background:#ddd">robot check</div>`);
     if (p === '/check') return page(s, `<title>Checkout | Test Shop</title><h1>One moment</h1><div class="g-recaptcha" style="width:300px;height:80px;background:#ddd">robot check</div><script>setTimeout(() => document.querySelector('.g-recaptcha').remove(), ${+state.checkMs || 6000})</script>`);
     if (p === '/login-set') { s.setHeader('set-cookie', 'sid=abc123; Path=/; Max-Age=86400'); return page(s, '<title>Signed in now</title>ok'); }
     if (p === '/whoami') return page(s, /sid=abc123/.test(q.headers.cookie || '') ? '<title>Hello again</title>' : '<title>Not signed in</title>');

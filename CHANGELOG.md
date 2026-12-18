@@ -2,6 +2,11 @@
 
 ## Desktop app
 
+### 3.2.0 shell: Solve panel (download the new app for Pop out)
+- **Solve panel** (Solve button, top right, with a count). It shows the tasks that need you (robot checks, sign-ins, age and terms steps, blocks, alerts waiting, any button only you can press) one at a time, with the task's own live page enlarged at the side. Use ‹ › or the task row to move between them, switch to all tasks, open one full size, press Resume, and drag the edge to resize. When a task needs you, it opens here instead of full screen (Settings → Notifications).
+- **Pop out** (app 3.2) moves the panel to its own window for another monitor. It shows a live picture of the task's page and passes your own mouse, scrolling and typing (with copy and paste) to that page, in the task's own browser and session. It has the same ‹ › and task row, Resume, Open in main window, and Back to side panel.
+- The app never answers a check or presses the button for you.
+
 ### 3.1.2 renderer (live)
 - **Right-click menu** in the X window and every task page (they had none): Copy link (X's t.co links are copied as the real address the post shows), Open link as a Manual task, Send link to tasks, Copy, Paste, Copy page address, Back, Reload.
 - Drop alerts → Recent posts: clicking a link copies it.

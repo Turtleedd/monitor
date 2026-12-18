@@ -21,5 +21,8 @@ contextBridge.exposeInMainWorld('monitorApp', {
   metrics: () => ipcRenderer.invoke('metrics'),
   netStats: () => ipcRenderer.invoke('net-stats'),
   isolationReport: ids => ipcRenderer.invoke('isolation-report', ids),
-  profileOrphans: keep => ipcRenderer.invoke('profile-orphans', keep)
+  profileOrphans: keep => ipcRenderer.invoke('profile-orphans', keep),
+  solvePop: on => ipcRenderer.invoke('solve-pop', on),
+  solveShow: (wcId, meta) => ipcRenderer.invoke('solve-show', wcId, meta),
+  onSolveCmd: cb => ipcRenderer.on('solve-cmd', (e, c) => cb(c))
 });

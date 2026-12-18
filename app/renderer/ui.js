@@ -27,7 +27,7 @@ try { S = JSON.parse((API.load && await API.load()) || 'null'); } catch (e) { S 
 if (!S || !Array.isArray(S.tasks)) { try { const b = JSON.parse(localStorage.getItem(KEY)); if (b && Array.isArray(b.tasks)) { S = b; console.warn('tasks.json unreadable; restored from backup'); } } catch (e) {} }
 if (!S || !Array.isArray(S.tasks)) S = { tasks: [], opts: {} };
 S.tasks.forEach(t => { t.group = t.group || 'Main'; });
-S.opts = Object.assign({ feed: { on: false, accounts: ['PokemonFindr', 'PokeTCGAlerts'], every: 60, words: 'queue, waiting room, live, drop, restock, in stock', sites: '', perSite: 1, auto: true }, retry: { base: 30, max: 600, limit: 8 }, lockAfter: 0, concurrency: 0, maxRun: 16, freePaused: true, share: true, timeout: 60, templates: [], view: { sort: 'prio', group: false }, rset: {}, nk: {}, shop: null, debug: false, sound: false, notify: false, open: true, every: 0, zoom: 1, gridCols: 0, gridScale: 'fit', peekScale: 'fit' }, S.opts);
+S.opts = Object.assign({ feed: { on: false, accounts: ['PokemonFindr', 'PokeTCGAlerts'], every: 60, words: 'queue, waiting room, live, drop, restock, in stock', sites: '', perSite: 1, auto: true }, retry: { base: 30, max: 600, limit: 8 }, lockAfter: 0, concurrency: 0, maxRun: 16, freePaused: true, share: true, solveDock: true, solveW: 0, timeout: 60, templates: [], view: { sort: 'prio', group: false }, rset: {}, nk: {}, shop: null, debug: false, sound: false, notify: false, open: true, every: 0, zoom: 1, gridCols: 0, gridScale: 'fit', peekScale: 'fit' }, S.opts);
 const rt = {}; // runtime state per task id (not saved)
 const save = () => { const j = JSON.stringify({ tasks: S.tasks.map(({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio, start, stop, retailer, variant, autoName, okAt, hint, mute, ckMax, envRef }) => ({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio, start, stop, retailer, variant, autoName, okAt, hint, mute, ckMax, envRef })), opts: S.opts }); try { if (API.save) API.save(j); localStorage.setItem(KEY, j); } catch (e) {} };
 const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return ''; } };
@@ -125,7 +125,7 @@ let actx;
 function alarm(t, kind) {
   kind = kind || 'need'; if (t.mute || !nkOn(kind)) return;
   stat0('delivered');
-  if (S.opts.open && page !== 'grid' && (kind === 'need' || kind === 'stock')) openTask(t.id);
+  if (S.opts.open && page !== 'grid' && (kind === 'need' || kind === 'stock')) { if (S.opts.solveDock !== false) solveTo(t.id); else openTask(t.id); }
   if (S.opts.sound) { try { actx = actx || new AudioContext(); const o = actx.createOscillator(), g = actx.createGain(); o.frequency.value = 880; g.gain.value = .08; o.connect(g).connect(actx.destination); o.start(); o.stop(actx.currentTime + .25); } catch (e) {} }
   if (S.opts.notify) { try { new Notification(t.name + ' needs you', { body: rt[t.id].st.need || ((rt[t.id].st.captcha || 'A robot check') + ' is waiting to be solved.') }); } catch (e) {} }
 }
@@ -562,6 +562,7 @@ const priceTxt = t => t.last?.price != null ? M.money(t.last.price, t.last.curre
 // How big the page is drawn. Full view uses the task's own zoom (100% by default).
 // The small preview and grid tiles default to "Fit": the page keeps its normal desktop layout and is shrunk to fit the box.
 const scaleFor = (t, el) => {
+  if (el.classList.contains('dock') || el.classList.contains('mirror')) return +t.zoom || 1; // the solve panel shows the page at its real size
   const mode = el.classList.contains('open') ? 'full' : el.classList.contains('peek') ? 'peek' : document.body.classList.contains('gridview') ? 'grid' : 'full';
   const v = mode === 'peek' ? S.opts.peekScale : mode === 'grid' ? S.opts.gridScale : (+t.zoom || 1);
   if (v !== 'fit') return +v || 1;
@@ -570,6 +571,71 @@ const scaleFor = (t, el) => {
 };
 function applyZoom(t) { const r = rt[t.id]; if (!r?.wv) return; const z = scaleFor(t, r.el); if (r.z === z) return; try { r.wv.setZoomFactor(z); r.z = z; } catch (e) {} }
 const zoomAll = () => S.tasks.forEach(t => { if (rt[t.id]) { rt[t.id].z = null; applyZoom(t); } });
+
+// ---------- solve panel: tasks that need you, one at a time, enlarged at the side or in their own window ----------
+// The task's own page is shown (its live browser, its session), large enough to work in. You solve the check or press the
+// button yourself; the app never answers or clicks it. Cycle with ‹ ›, pick a task from the row, switch to all tasks,
+// open one full size, or pop the panel out to its own window for another monitor.
+const SOLVE = { on: false, id: null, all: false, pop: false, popW: 1100, popH: 720, lastMeta: '' };
+const needsYou = t => { const r = rt[t.id]; return !!(r && (r.hold || r.st.captcha || r.st.need)); };
+const solveList = () => S.tasks.filter(t => t.url && rt[t.id] && (SOLVE.all || needsYou(t))).sort((a, b) => (needsYou(b) - needsYou(a)) || byPrio(a, b) || S.tasks.indexOf(a) - S.tasks.indexOf(b));
+function solveTo(id) { SOLVE.on = true; const cur = S.tasks.find(t => t.id === SOLVE.id); if (id && (!cur || !needsYou(cur) || SOLVE.id === id)) SOLVE.id = id; pickSolve(); draw(); }
+function pickSolve() { const L = solveList(); if (!L.some(t => t.id === SOLVE.id)) SOLVE.id = L[0]?.id || null; if (S.peekId === SOLVE.id) S.peekId = null; }
+function stepSolve(d) { const L = solveList(); if (!L.length) return; const i = L.findIndex(t => t.id === SOLVE.id); SOLVE.id = L[(i + d + L.length) % L.length].id; draw(); }
+function closeSolve() { if (SOLVE.pop && API.solvePop) API.solvePop(false); SOLVE.on = false; SOLVE.pop = false; draw(); }
+function solveMeta() {
+  const L = solveList(), t = S.tasks.find(x => x.id === SOLVE.id), r = t && rt[t.id], b = r?.wv?.getBoundingClientRect();
+  return { id: t?.id || '', name: t?.name || 'Solve', why: t ? label(t)[1] : '', idx: t ? L.indexOf(t) + 1 : 0, total: L.length, hold: !!r?.hold, all: SOLVE.all, w: b ? Math.round(b.width) : 0, h: b ? Math.round(b.height) : 0,
+    list: L.slice(0, 60).map(x => ({ id: x.id, name: x.name, why: label(x)[1] })) };
+}
+function drawSolve() {
+  const dock = $('solveDock'); if (!dock) return;
+  const n = S.tasks.filter(needsYou).length; $('solveBadge').textContent = n || '';
+  if (SOLVE.on) pickSolve();
+  const showDock = SOLVE.on && !SOLVE.pop;
+  dock.hidden = !showDock; document.body.classList.toggle('docked', showDock);
+  if (showDock) document.body.style.setProperty('--dock-w', (S.opts.solveW || Math.max(480, Math.round(innerWidth * 0.42))) + 'px');
+  const m = solveMeta();
+  if (showDock) {
+    $('sdName').textContent = m.id ? m.name : 'Solve'; $('sdCount').textContent = m.total ? `${m.idx} of ${m.total}` : ''; $('sdWhy').textContent = m.why;
+    $('sdResume').hidden = !m.hold; $('sdShow').value = SOLVE.all ? 'all' : 'need'; $('sdEmpty').hidden = !!m.id; $('sdFocus').disabled = !m.id; $('sdPop').hidden = !API.solvePop;
+    const chips = m.list.map(x => `<button type="button" data-solve="${esc(x.id)}" class="${x.id === m.id ? 'on' : ''}">${esc(x.name)}<span class="sub"> ${esc(x.why)}</span></button>`).join('');
+    if ($('sdChips').dataset.k !== chips) { $('sdChips').innerHTML = chips; $('sdChips').dataset.k = chips; }
+  }
+  if (SOLVE.pop && API.solveShow) { const k = JSON.stringify(m); if (k !== SOLVE.lastMeta) { SOLVE.lastMeta = k; let wc = null; try { wc = rt[m.id]?.wv?.getWebContentsId() ?? null; } catch (e) {} API.solveShow(wc, m); } }
+}
+// Puts the chosen task's page into the panel (or, while popped out, keeps it drawn at the pop-out window's size).
+function placeSolve() {
+  const id = SOLVE.on && S.openId !== SOLVE.id ? SOLVE.id : null;
+  for (const t of S.tasks) {
+    const el = rt[t.id]?.el; if (!el) continue;
+    if (t.id !== id) { if (el.classList.contains('dock') || el.classList.contains('mirror')) { el.classList.remove('dock', 'mirror'); el.style.cssText = ''; rt[t.id].z = null; applyZoom(t); } continue; }
+    if (SOLVE.pop) { el.classList.remove('dock'); el.classList.add('mirror'); Object.assign(el.style, { width: SOLVE.popW + 'px', height: (SOLVE.popH + el.querySelector('.pbar').offsetHeight + el.querySelector('.pstat').offsetHeight) + 'px', left: '', top: '' }); }
+    else { const r = $('solveHost').getBoundingClientRect(); el.classList.remove('mirror'); el.classList.add('dock'); Object.assign(el.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' }); }
+    applyZoom(t);
+  }
+}
+$('solveBtn').onclick = () => SOLVE.on ? closeSolve() : solveTo(null);
+$('sdPrev').onclick = () => stepSolve(-1); $('sdNext').onclick = () => stepSolve(1);
+$('sdClose').onclick = closeSolve;
+$('sdShow').onchange = () => { SOLVE.all = $('sdShow').value === 'all'; draw(); };
+$('sdResume').onclick = () => { const t = S.tasks.find(x => x.id === SOLVE.id); if (t) unhold(t); };
+$('sdFocus').onclick = () => { if (SOLVE.id) openTask(SOLVE.id); };
+$('sdPop').onclick = async () => { if (!API.solvePop) return; SOLVE.pop = true; SOLVE.lastMeta = ''; await API.solvePop(true); draw(); };
+$('sdChips').addEventListener('click', e => { const b = e.target.closest('[data-solve]'); if (b) { SOLVE.id = b.dataset.solve; draw(); } });
+$('sdResize').addEventListener('mousedown', e => { e.preventDefault(); const move = ev => { S.opts.solveW = Math.max(380, Math.min(innerWidth - 420, innerWidth - ev.clientX)); draw(); requestAnimationFrame(() => { placeSolve(); place(); }); }; const up = () => { removeEventListener('mousemove', move); removeEventListener('mouseup', up); save(); }; addEventListener('mousemove', move); addEventListener('mouseup', up); });
+if (API.onSolveCmd) API.onSolveCmd(c => {
+  if (c.cmd === 'step') stepSolve(c.d);
+  if (c.cmd === 'pick' && S.tasks.some(t => t.id === c.id)) SOLVE.id = c.id;
+  if (c.cmd === 'all') SOLVE.all = !!c.on;
+  if (c.cmd === 'resume') { const t = S.tasks.find(x => x.id === SOLVE.id); if (t) unhold(t); }
+  if (c.cmd === 'focus') { if (SOLVE.id) { API.solvePop(false); openTask(SOLVE.id); } }
+  if (c.cmd === 'dock') API.solvePop(false);
+  if (c.cmd === 'closed') { SOLVE.pop = false; }
+  if (c.cmd === 'size') { SOLVE.popW = Math.max(320, c.w | 0); SOLVE.popH = Math.max(240, c.h | 0); SOLVE.lastMeta = ''; requestAnimationFrame(placeSolve); }
+  draw();
+});
+window.msmSolve = () => ({ ...SOLVE, meta: solveMeta() }); // for tests
 
 // ---------- small preview inside the task list ----------
 function peek(id) { S.peekId = S.peekId === id ? null : id; draw(); }
@@ -730,6 +796,7 @@ function paint() {
   const pr = t => t.prio === 'high' ? ' <span class="tag hi">High</span>' : t.prio === 'low' ? ' <span class="tag">Low</span>' : '';
   const ctl = t => rt[t.id]?.hold ? `<button class="primary" data-r="unhold" title="Carry on after you've handled it">Resume</button>` : `<button data-r="${t.paused ? 'resume' : 'pause'}">${t.paused ? 'Resume' : 'Pause'}</button>`;
   $('dashMon').innerHTML = mainRows(T, st, pr, ctl);
+  drawSolve(); requestAnimationFrame(placeSolve);
   $('bulkBar').hidden = !SEL.size; $('bulkN').textContent = `${SEL.size} selected`;
   const rets = [...new Set(T.map(retailerOf).filter(Boolean))].sort(), fr = $('fRetailer'), keepR = fr.value;
   fr.innerHTML = '<option value="">All retailers</option>' + rets.map(x => `<option>${esc(x)}</option>`).join(''); fr.value = rets.includes(keepR) ? keepR : '';
@@ -1757,7 +1824,7 @@ function place() {
   panes.classList.toggle('tight', cols >= 3 || (!cols && size <= 300));
   requestAnimationFrame(zoomAll);
 }
-addEventListener('resize', () => { place(); placePeek(); zoomAll(); placeFeed(); });
+addEventListener('resize', () => { place(); placePeek(); zoomAll(); placeFeed(); placeSolve(); });
 $('content').addEventListener('scroll', () => { place(); placePeek(); });
 $('gridSize').onchange = place;
 $('gridCols').value = String(S.opts.gridCols || 0); $('gridScale').value = String(S.opts.gridScale);
@@ -1986,6 +2053,7 @@ function maxRunMem() {
   $('maxRunMem').textContent = v ? `About ${(v * per / 1024).toFixed(v * per >= 10240 ? 0 : 1)} GB of memory with ${v} open (${per} MB each, ${ms.length ? 'measured on this computer' : 'typical'}), plus about 300 MB for the app.${v * per > 8192 ? ' Make sure your computer has that much free.' : ''}` : 'No limit: each open browser uses about ' + per + ' MB.';
 }
 $('optMaxRun').value = String(S.opts.maxRun); maxRunMem(); $('optMaxRun').oninput = maxRunMem; $('optMaxRun').onchange = () => { maxRunMem(); S.opts.maxRun = +$('optMaxRun').value; save(); log(null, `Browsers open at once: ${S.opts.maxRun || 'no limit'}`); enforce(); draw(); };
+$('optSolveDock').checked = S.opts.solveDock !== false; $('optSolveDock').onchange = () => { S.opts.solveDock = $('optSolveDock').checked; save(); };
 $('optShare').checked = S.opts.share !== false; $('optShare').onchange = () => { S.opts.share = $('optShare').checked; save(); log(null, 'Shared checks ' + (S.opts.share ? 'on' : 'off')); draw(); };
 $('optFreePaused').checked = !!S.opts.freePaused; $('optFreePaused').onchange = () => { S.opts.freePaused = $('optFreePaused').checked; save(); if (S.opts.freePaused) S.tasks.filter(t => t.paused && rt[t.id]?.wv && !rt[t.id].hold).forEach(t => { closeBrowser(t); setSt(t, { state: '' }); }); admit(); draw(); };
 for (const [id, k] of [['optConc', 'concurrency'], ['optTimeout', 'timeout']]) { $(id).value = String(S.opts[k]); $(id).onchange = () => { S.opts[k] = +$(id).value; save(); pump(); }; }

@@ -299,3 +299,25 @@ dt{color:var(--mute)}dd{margin:0}
 .ctxmenu .ctxdone{padding:7px 10px;font-size:13px;color:#2bd4b4}
 .flink input{cursor:copy}
 .flink button.done{color:#2bd4b4}
+/* solve panel */
+#solveBtn{display:inline-flex;align-items:center;gap:6px}
+body.docked{padding-right:var(--dock-w,560px)}
+body.docked .pane.open{right:var(--dock-w,560px)}
+#solveDock{position:fixed;top:0;right:0;bottom:0;width:var(--dock-w,560px);z-index:4;display:flex;flex-direction:column;min-height:0;background:var(--nav);border-left:1px solid var(--line)}
+#solveDock[hidden]{display:none}
+#solveDock .sdh,#solveDock .sdh2{display:flex;align-items:center;gap:6px;padding:8px 10px}
+#solveDock .sdh{border-bottom:1px solid var(--line)}
+#solveDock .sdh b{font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#solveDock .grow{flex:1}
+#sdWhy{color:var(--amber);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:0 1 auto}
+#sdChips{display:flex;gap:6px;padding:0 10px 8px;overflow-x:auto;flex:none}
+#sdChips button{min-height:28px;font-size:12px;white-space:nowrap}
+#sdChips button.on{border-color:var(--teal);box-shadow:inset 0 0 0 1px var(--teal)}
+#solveHost{flex:1;min-height:0;margin:0 10px 10px;border:1px solid var(--line);border-radius:10px;position:relative}
+#sdEmpty{padding:24px;text-align:center}
+.sdresize{position:absolute;left:-3px;top:0;bottom:0;width:6px;cursor:col-resize}
+.pane.dock{position:fixed;visibility:visible;z-index:6;border-radius:10px;overflow:hidden}
+.pane.dock .pbar form,.pane.dock .pbar .every,.pane.dock .pbar .min,.pane.dock .pbar .wsel,.pane.dock .pbar .fill{display:none}
+body.gridview .pane.dock{position:fixed;visibility:visible;height:auto}
+.pane.mirror{left:220px;top:0;visibility:visible;z-index:-1;clip-path:inset(0 0 calc(100% - 1px) calc(100% - 1px));pointer-events:none}
+body.gridview .pane.mirror{position:fixed;visibility:visible}

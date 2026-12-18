@@ -64,8 +64,9 @@ function guard(s) {
     });
 }
 
+let mainWin = null;
 function createWindow() {
-  const win = new BrowserWindow({
+  const win = mainWin = new BrowserWindow({
     width: 1440, height: 900, minWidth: 720, minHeight: 500,
     backgroundColor: '#0b0c0f',
     title: 'Multi-site Monitor',
@@ -185,6 +186,50 @@ ipcMain.handle('metrics', () => {
   const all = app.getAppMetrics();
   return { at: Date.now(), pages, totalMem: Math.round(all.reduce((a, m) => a + m.memory.workingSetSize, 0) / 1024), totalCpu: +all.reduce((a, m) => a + m.cpu.percentCPUUsage, 0).toFixed(1), procs: all.length };
 });
+// ---------- solve window: one task's live page in its own window (for a second monitor) ----------
+// It shows a live picture of the task's own page and passes your mouse and keyboard to that page, so you solve the check
+// (or press the button) yourself, in the task's own browser and session. Nothing is answered or clicked for you.
+let pop = null, popGuest = null, popLast = 0, popTimer = null;
+const popSend = (ch, ...a) => { if (pop && !pop.isDestroyed()) pop.webContents.send(ch, ...a); };
+const toMain = c => { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('solve-cmd', c); };
+function popFrame(img) {
+  const now = Date.now(); if (now - popLast < 50) { clearTimeout(popTimer); popTimer = setTimeout(() => popGuest && popGuest.capturePage().then(popFrame).catch(() => {}), 60); return; }
+  popLast = now; if (img.isEmpty()) return;
+  popSend('solve-frame', img.toJPEG(82), img.getSize());
+}
+function popDetach() { if (popGuest && !popGuest.isDestroyed()) { try { popGuest.endFrameSubscription(); } catch (e) {} } popGuest = null; }
+ipcMain.handle('solve-pop', (e, on) => {
+  if (!on) { if (pop && !pop.isDestroyed()) pop.close(); return false; }
+  if (pop && !pop.isDestroyed()) { pop.show(); pop.focus(); return true; }
+  pop = new BrowserWindow({ width: 1100, height: 820, minWidth: 480, minHeight: 400, title: 'Solve - Multi-site Monitor', backgroundColor: '#0b0c0f', autoHideMenuBar: true,
+    webPreferences: { preload: path.join(__dirname, 'popout-preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
+  pop.loadFile(path.join(__dirname, 'popout.html'));
+  pop.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  pop.webContents.on('will-navigate', ev => ev.preventDefault());
+  pop.on('closed', () => { popDetach(); pop = null; toMain({ cmd: 'closed' }); });
+  return true;
+});
+ipcMain.handle('solve-show', (e, wcId, meta) => {
+  if (!pop || pop.isDestroyed()) return false;
+  const g = wcId != null ? webContents.fromId(wcId) : null;
+  if (g !== popGuest) {
+    popDetach();
+    if (g && g.getType() === 'webview') { popGuest = g; try { g.beginFrameSubscription(false, popFrame); } catch (err) {} g.capturePage().then(popFrame).catch(() => {}); g.invalidate(); }
+    else popSend('solve-frame', null, null);
+  }
+  popSend('solve-meta', meta || {});
+  return true;
+});
+// Your input in the solve window goes to the task's page. Copy, paste and select all use the page's own commands.
+ipcMain.on('solve-input', (e, ev) => {
+  if (!popGuest || popGuest.isDestroyed() || !ev || typeof ev.type !== 'string') return;
+  if (ev.type === 'edit') { const f = { copy: 'copy', paste: 'paste', cut: 'cut', selectAll: 'selectAll', undo: 'undo' }[ev.what]; if (f) popGuest[f](); return; }
+  if (!/^(mouseDown|mouseUp|mouseMove|mouseWheel|keyDown|keyUp|char)$/.test(ev.type)) return;
+  try { popGuest.sendInputEvent(ev); } catch (err) {}
+  if (ev.type !== 'mouseMove') setTimeout(() => popGuest && popGuest.capturePage().then(popFrame).catch(() => {}), 120);
+});
+ipcMain.on('solve-cmd', (e, c) => toMain(c));
+
 ipcMain.handle('app-version', () => require('./package.json').version);
 
 // Import cookies the user supplies (from a browser export) into one task's profile.

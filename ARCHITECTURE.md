@@ -117,6 +117,11 @@ The PIN lock only protects the app window on this computer account. It is not en
 - **Drop alerts:** `pollFeed` checks one account per tick in the `xfeed` webview. `readPosts` parses `article` elements. `onPost` decides what happens with a new post. `taskForLink` creates or opens a task, capped per site. `openSend` / `sendPlan` handle sending a link to several tasks. `STRICT_SITES` lists sites capped at `STRICT_CAP` = 2 tasks, enforced in `add()`, `taskForLink()` and `sendPlan()`. Pages detected as blocked set `rt[id].blockUntil` (5-minute no-refresh cool-down) and pause Assisted.
 - Page-side helper functions are injected with `webview.executeJavaScript('(' + fn.toString() + ')(args)')`, so they must be self-contained, with no outside variables.
 
+### Solve panel (3.2)
+
+- Renderer: `SOLVE` state, `solveList()` (tasks with a hold, captcha or need first, or all), `drawSolve()` and `placeSolve()` (called from `paint`). The chosen task's pane gets `.dock` (fixed over `#solveHost`) or, while popped out, `.mirror` (drawn off-screen at the pop-out's size). `alarm()` opens the panel when `S.opts.solveDock` is on.
+- Shell: `solve-pop` opens `popout.html` (preload `popout-preload.js`). `solve-show(wcId, meta)` subscribes to the guest's frames (`beginFrameSubscription`, JPEG, at most 20 per second) and sends them to the pop-out. `solve-input` passes mouse, wheel and key events to the guest with `sendInputEvent`, and edit commands to `copy()`/`paste()`. `solve-cmd` relays the pop-out's buttons to the main window (`API.onSolveCmd`).
+
 ### Stability (3.1.1, renderer)
 
 - Shared checks: `productKey(url)` (host + path). `leaderOf(t)` picks the healthy shareable task with the highest priority, then the shortest interval, then list order. `arm()` skips a follower's reload (`SHARED` counter). `readProd` hands its reading to `followers(t)` through `applyReading(t, p, page, spec, from)`. Text and page-change alerts are never shared.

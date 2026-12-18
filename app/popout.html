@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Solve - Multi-site Monitor</title>
+<style>
+:root{color-scheme:dark;--bg:#0c0e13;--card:#151922;--raise:#1c212c;--line:#232836;--ink:#e8eaf0;--mute:#8b92a3;--teal:#2bd4b4;--coral:#ff6b5b;--amber:#f4b740}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--ink);font:14px/1.4 Inter,system-ui,sans-serif;overflow:hidden}
+body{display:grid;grid-template-rows:auto auto minmax(0,1fr)}
+header{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line)}
+header b{font-size:15px}
+#why{color:var(--amber);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0}
+#count{color:var(--mute);font-variant-numeric:tabular-nums}
+button,select{font:inherit;color:var(--ink);min-height:32px;border-radius:8px;border:1px solid var(--line);background:var(--card);padding:0 12px;cursor:pointer}
+button:hover{background:var(--raise)}
+button.primary{background:var(--teal);border-color:var(--teal);color:#04221c;font-weight:600}
+#chips{display:flex;gap:6px;padding:8px 12px;overflow-x:auto;border-bottom:1px solid var(--line)}
+#chips button{min-height:28px;font-size:12px;white-space:nowrap}
+#chips button.on{border-color:var(--teal);box-shadow:inset 0 0 0 1px var(--teal)}
+#chips .why{color:var(--mute);margin-left:6px}
+#stage{position:relative;display:flex;align-items:center;justify-content:center;background:#000;outline:none}
+#view{max-width:100%;max-height:100%;cursor:default;user-select:none;-webkit-user-drag:none}
+#empty{position:absolute;color:var(--mute);text-align:center;padding:20px}
+</style>
+</head>
+<body>
+<header>
+ <b id="name">Solve</b><span id="why"></span><span id="count"></span>
+ <button id="prev" title="Previous task (Alt+Left)">‹ Prev</button><button id="next" title="Next task (Alt+Right)">Next ›</button>
+ <select id="show" aria-label="Show"><option value="need">Needs you</option><option value="all">All tasks</option></select>
+ <button id="resume" class="primary" hidden>Resume</button>
+ <button id="focus" title="Open this task full size in the main window">Open in main window</button>
+ <button id="dock" title="Close this window and show the panel at the side of the main window">Back to side panel</button>
+</header>
+<nav id="chips" aria-label="Tasks"></nav>
+<div id="stage" tabindex="0" aria-label="Task page. Click and type here; your input goes to the task's page."><img id="view" alt=""><div id="empty">Nothing needs you right now.</div></div>
+<script>
+const $ = id => document.getElementById(id), S = window.solve;
+let meta = {}, size = null, url = null;
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+S.onFrame((u, sz) => { if (url) URL.revokeObjectURL(url); url = u; size = sz; $('view').src = u || ''; $('view').hidden = !u; $('empty').hidden = !!u; });
+S.onMeta(m => {
+  meta = m; $('name').textContent = m.name || 'Solve'; $('why').textContent = m.why || ''; $('count').textContent = m.total ? `${m.idx} of ${m.total}` : '';
+  $('resume').hidden = !m.hold; $('show').value = m.all ? 'all' : 'need'; $('empty').textContent = m.all ? 'No tasks.' : 'Nothing needs you right now.';
+  $('chips').innerHTML = (m.list || []).map(x => `<button data-id="${esc(x.id)}" class="${x.id === m.id ? 'on' : ''}">${esc(x.name)}<span class="why">${esc(x.why)}</span></button>`).join('');
+  document.title = (m.total && !m.all ? `(${m.total}) ` : '') + 'Solve - Multi-site Monitor';
+});
+$('prev').onclick = () => S.cmd({ cmd: 'step', d: -1 });
+$('next').onclick = () => S.cmd({ cmd: 'step', d: 1 });
+$('show').onchange = () => S.cmd({ cmd: 'all', on: $('show').value === 'all' });
+$('resume').onclick = () => S.cmd({ cmd: 'resume' });
+$('focus').onclick = () => S.cmd({ cmd: 'focus' });
+$('dock').onclick = () => S.cmd({ cmd: 'dock' });
+$('chips').onclick = e => { const b = e.target.closest('[data-id]'); if (b) S.cmd({ cmd: 'pick', id: b.dataset.id }); };
+// The task's page is laid out at this window's size, so what you see is the page at full size.
+const sendSize = () => { const r = $('stage').getBoundingClientRect(); S.cmd({ cmd: 'size', w: Math.round(r.width), h: Math.round(r.height) }); };
+new ResizeObserver(sendSize).observe($('stage')); sendSize();
+// Mouse and keyboard go to the page (page coordinates = position in the picture scaled to the page size).
+const mods = e => [e.shiftKey && 'shift', e.ctrlKey && 'control', e.altKey && 'alt', e.metaKey && 'meta'].filter(Boolean);
+const at = e => { const r = $('view').getBoundingClientRect(), w = meta.w || r.width, h = meta.h || r.height; return { x: Math.round((e.clientX - r.left) * w / r.width), y: Math.round((e.clientY - r.top) * h / r.height) }; };
+const BTN = ['left', 'middle', 'right'];
+const view = $('view');
+view.addEventListener('mousedown', e => { e.preventDefault(); $('stage').focus(); S.input({ type: 'mouseDown', ...at(e), button: BTN[e.button] || 'left', clickCount: e.detail || 1, modifiers: mods(e) }); });
+view.addEventListener('mouseup', e => S.input({ type: 'mouseUp', ...at(e), button: BTN[e.button] || 'left', clickCount: e.detail || 1, modifiers: mods(e) }));
+let lastMove = 0;
+view.addEventListener('mousemove', e => { const now = Date.now(); if (now - lastMove < 16) return; lastMove = now; S.input({ type: 'mouseMove', ...at(e), modifiers: mods(e), button: e.buttons & 1 ? 'left' : undefined }); });
+view.addEventListener('wheel', e => { e.preventDefault(); S.input({ type: 'mouseWheel', ...at(e), deltaX: -e.deltaX, deltaY: -e.deltaY, canScroll: true }); }, { passive: false });
+view.addEventListener('contextmenu', e => e.preventDefault());
+const KEYS = { ArrowLeft: 'Left', ArrowRight: 'Right', ArrowUp: 'Up', ArrowDown: 'Down', ' ': 'Space', Escape: 'Escape', Enter: 'Enter', Backspace: 'Backspace', Delete: 'Delete', Tab: 'Tab', Home: 'Home', End: 'End', PageUp: 'PageUp', PageDown: 'PageDown' };
+$('stage').addEventListener('keydown', e => {
+  if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); return S.cmd({ cmd: 'step', d: e.key === 'ArrowLeft' ? -1 : 1 }); }
+  const c = e.ctrlKey || e.metaKey;
+  if (c && /^[acvxz]$/i.test(e.key)) { e.preventDefault(); return S.input({ type: 'edit', what: { a: 'selectAll', c: 'copy', v: 'paste', x: 'cut', z: 'undo' }[e.key.toLowerCase()] }); }
+  const k = KEYS[e.key] || (e.key.length === 1 ? e.key : null); if (!k) return;
+  e.preventDefault();
+  S.input({ type: 'keyDown', keyCode: k, modifiers: mods(e) });
+  if (e.key.length === 1 && !c && !e.altKey) S.input({ type: 'char', keyCode: e.key, modifiers: mods(e) });
+  if (e.key === 'Enter') S.input({ type: 'char', keyCode: '\r' });
+});
+$('stage').addEventListener('keyup', e => { const k = KEYS[e.key] || (e.key.length === 1 ? e.key : null); if (k) S.input({ type: 'keyUp', keyCode: k, modifiers: mods(e) }); });
+</script>
+</body>
+</html>

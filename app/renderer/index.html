@@ -6,7 +6,7 @@
 <title>Multi-site Monitor</title>
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="ui.css?v=10">
+<link rel="stylesheet" href="ui.css?v=12">
 </head>
 <body>
 <nav id="nav">
@@ -19,7 +19,7 @@
  <button data-page="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 0 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 0 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 0 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 0 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>Settings</button>
 </nav>
 <div id="content">
- <header id="top"><h1 id="pageTitle">Dashboard</h1><nav id="subnav" aria-label="Section"></nav><span id="clock"></span><button id="newTask" class="primary">+ New task</button></header>
+ <header id="top"><h1 id="pageTitle">Dashboard</h1><nav id="subnav" aria-label="Section"></nav><span id="clock"></span><button id="solveBtn" title="Solve panel: tasks that need you, one at a time, at the side">Solve<span id="solveBadge" class="badge"></span></button><button id="newTask" class="primary">+ New task</button></header>
 
  <section id="page-dashboard" class="page on">
   <div class="stats">
@@ -184,6 +184,7 @@
    <label class="toggle"><input type="checkbox" id="optSound"> Play a sound</label>
    <label class="toggle"><input type="checkbox" id="optNotify"> Show a desktop notification</label>
    <label class="toggle"><input type="checkbox" id="optOpen" checked> Open the task when it needs you</label>
+   <label class="toggle"><input type="checkbox" id="optSolveDock" checked> ... in the Solve panel at the side (off: full size)</label>
    <div class="checks" id="nkinds"></div>
   </div>
   <div class="box"><div class="boxh"><h2>Shopping preferences</h2></div>
@@ -367,8 +368,18 @@
  </form>
 </div>
 <div id="toast" role="status"><span id="toastText"></span><button id="toastBtn">Undo</button></div>
-<script src="lib.js?v=10"></script>
-<script src="retailers.js?v=10"></script>
-<script src="ui.js?v=10"></script>
+<script src="lib.js?v=12"></script>
+<script src="retailers.js?v=12"></script>
+<script src="ui.js?v=12"></script>
+<aside id="solveDock" hidden aria-label="Solve panel">
+ <div class="sdh"><b id="sdName">Solve</b><span id="sdCount" class="sub"></span><span class="grow"></span>
+  <button id="sdPrev" title="Previous task">‹</button><button id="sdNext" title="Next task">›</button>
+  <button id="sdPop" title="Open in its own window, for another monitor">Pop out</button><button id="sdClose" title="Close the panel" aria-label="Close">×</button></div>
+ <div class="sdh2"><span id="sdWhy"></span><span class="grow"></span><select id="sdShow" aria-label="Show"><option value="need">Needs you</option><option value="all">All tasks</option></select>
+  <button id="sdResume" class="primary" hidden>Resume</button><button id="sdFocus" title="Open this task full size">Full size</button></div>
+ <nav id="sdChips" aria-label="Tasks"></nav>
+ <div id="solveHost"><div id="sdEmpty" class="sub">Nothing needs you right now. Tasks that stop for a robot check, a sign-in, an age or terms step, or a button only you can press show up here.</div></div>
+ <div class="sdresize" id="sdResize" title="Drag to resize"></div>
+</aside>
 </body>
 </html>
