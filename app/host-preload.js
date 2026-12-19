@@ -26,5 +26,15 @@ contextBridge.exposeInMainWorld('monitorApp', {
   solveShow: (wcId, meta) => ipcRenderer.invoke('solve-show', wcId, meta),
   adblockGet: () => ipcRenderer.invoke('adblock-get'),
   adblockSet: on => ipcRenderer.invoke('adblock-set', on),
-  onSolveCmd: cb => ipcRenderer.on('solve-cmd', (e, c) => cb(c))
+  onSolveCmd: cb => ipcRenderer.on('solve-cmd', (e, c) => cb(c)),
+  // CamouBrowser engine (Camoucat): task pages run in the shell; the UI gets frames, events and sends input.
+  camouInfo: () => ipcRenderer.invoke('camou-info'),
+  camouOpen: p => ipcRenderer.invoke('camou-open', p),
+  camouClose: key => ipcRenderer.invoke('camou-close', key),
+  camouCall: (key, method, args) => ipcRenderer.invoke('camou-call', key, method, args),
+  camouFrame: (key, png) => ipcRenderer.invoke('camou-frame', key, png),
+  camouShot: key => ipcRenderer.invoke('camou-shot', key),
+  camouInput: (key, ev) => ipcRenderer.invoke('camou-input', key, ev),
+  camouEdit: (key, what) => ipcRenderer.invoke('camou-edit', key, what),
+  camouOn: cb => ipcRenderer.on('camou-event', (e, m) => cb(m))
 });

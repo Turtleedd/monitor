@@ -26,7 +26,7 @@ async function launch() {
   app = await _electron.launch({
     executablePath: require('electron'),
     args: [APP, ...flags, '--proxy-bypass-list=127.0.0.1'],
-    env: { ...process.env, MSM_LOCAL_UI: '1', MSM_USER_DATA: dataDir, MSM_PROXY_TEST_URL: S.url + '/product/cap' }
+    env: { ...process.env, MSM_ENGINE: 'electron', MSM_LOCAL_UI: '1', MSM_USER_DATA: dataDir, MSM_PROXY_TEST_URL: S.url + '/product/cap' }
   });
   win = await app.firstWindow();
   win.on('dialog', d => d.accept()); // confirm() prompts, like "Clear profile?"

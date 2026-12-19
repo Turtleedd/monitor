@@ -27,7 +27,7 @@ test.before(async () => {
   app = await _electron.launch({
     executablePath: require('electron'),
     args: [path.join(__dirname, '..', 'main.js'), ...flags, '--host-resolver-rules=' + S.rules, '--ignore-certificate-errors'],
-    env: noProxyEnv({ ...process.env, MSM_LOCAL_UI: '1', MSM_USER_DATA: dataDir })
+    env: noProxyEnv({ ...process.env, MSM_ENGINE: 'electron', MSM_LOCAL_UI: '1', MSM_USER_DATA: dataDir })
   });
   win = await app.firstWindow();
   win.on('dialog', d => d.accept());

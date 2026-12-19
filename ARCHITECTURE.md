@@ -32,6 +32,13 @@ app/
     version.json    {"shell": "x.y.z"}: the newest shell version (see "Versioning")
 ```
 
+### Browser engine: CamouBrowser (3.3, shell)
+
+- `app/camou.js` wraps the public `camoucat` npm launcher (CamouBrowser / Camoucat anti-detect Firefox). Each task opened in CamouBrowser gets a persistent context (`userData/camou/profiles/task-<id>`) and is driven through Playwright: navigation, page events, `evaluate`, screenshots and mouse/keyboard input. The app-wide proxy is passed at launch with `geoip: true` (relaunching open CamouBrowser pages on change). CamouBrowser pages live in the main process; the shell sends them to the renderer as `camou-event` messages and live JPEG frames (`camou-frame`), and the renderer sends input back (`camou-input`/`camou-edit`).
+- Renderer: `newWebview(partition, cls)` returns a real `<webview>` for the built-in engine or a `makeCamouView()` element (class `camouview`) shaped like a webview (same events, `executeJavaScript`, `capturePage`, `getURL`, `getWebContentsId` returns `camou:<key>`, input and context menu). `ENGINE` is chosen in `initEngine()` from `MSM_ENGINE`, `S.opts.engine`, or whether `camoucat` reports an installed build; `applyEngine()` switches engines and reloads tasks. In CamouBrowser mode `applyIdent` is skipped because Camoucat supplies the fingerprint.
+- Shell hooks: `clear-profile` / `profile-orphans` / `isolation-report` / `cookies-import` / `session-*` / `profile-info` / `metrics` / `net-stats` are engine-aware (CamouBrowser profiles under `userData/camou/profiles`); the solve pop-out streams frames from `camou.frame` and forwards input through `camou.input`; `before-quit` closes all Camoucat contexts.
+- Tests: the existing end-to-end tests force `MSM_ENGINE=electron`; `test/camou.test.js` (run with `MSM_CAMOU=1` and the Camoucat build installed) covers the CamouBrowser engine.
+
 ### Shell vs. renderer: how updates reach users
 
 - `main.js` loads the renderer from **GitHub Pages**: `https://turtleedd.github.io/monitor/app/renderer/index.html?t=<now>`, with no cache.

@@ -42,7 +42,7 @@ function start(port = 0) {
     if (p === '/do-login') { state.signedIn = true; s.writeHead(302, { location: '/product/members' }); return s.end(); }
     if (p === '/product/wine') return page(s, `<title>Wine Glass | Test Shop</title><h1>Wine Glass</h1><span class="price">$12.00</span><button>Add to cart</button>
       <div role="dialog" id="agegate" style="position:fixed;inset:0;background:#fff"><p>Are you 21 or older?</p><button id="yes" onclick="document.getElementById('agegate').remove()">Yes</button><button>No</button></div>`);
-    if (p === '/checkout/terms') return page(s, `<title>Checkout | Test Shop</title><h1>Checkout</h1><label><input type="checkbox" id="tos"> I agree to the Terms and Conditions</label><button>Place order</button>`);
+    if (p === '/checkout/terms') return page(s, `<title>Checkout | Test Shop</title><h1>Checkout</h1><label><input type="checkbox" id="tos"> I agree to the Terms and Conditions</label><button onclick="document.title='PLACED'">Place order</button>`);
     if (p === '/product/cookies') return page(s, `<title>Cookie Mug | Test Shop</title><h1>Cookie Mug</h1><span class="price">$9.00</span><button>Add to cart</button>
       <div id="cookie-banner" class="cookie-consent"><p>We use cookies.</p><button onclick="document.title='ACCEPTED';this.parentNode.remove()">Accept all</button><button onclick="document.title='REJECTED';this.parentNode.remove()">Reject all</button></div>`);
     if (p === '/product/region') return page(s, `<title>Region Tee | Test Shop</title><h1>Region Tee</h1><span class="price">$20.00</span><button>Add to cart</button>
@@ -52,6 +52,20 @@ function start(port = 0) {
     if (p === '/product/queuebox') return page(s, `<title>Elite Trainer Box | Test Shop</title><h1>Elite Trainer Box</h1><span class="price">$49.99</span><button onclick="location.href='/cart'">Add to cart</button>`);
     if (p === '/cart') return page(s, '<title>Your cart</title><h1>Cart</h1><p>Elite Trainer Box</p>');
     if (p === '/denied') return page(s, '<title>Access Denied</title>Access denied', 403);
+    // A full purchase flow for the auto add-to-cart / auto-checkout tests: product (with sizes) → cart → checkout → order.
+    if (p === '/product/auto') return page(s, `<title>Auto Trainer | Test Shop</title><h1>Auto Trainer</h1><span class="price">$80.00</span>
+      <select name="size"><option value="">Select size</option><option value="s">S</option><option value="m" disabled>M - Sold out</option><option value="l">L</option></select>
+      <button onclick="location.href='/cart/auto?size=' + encodeURIComponent(document.querySelector('select').value)">Add to cart</button>`);
+    if (p === '/cart/auto') return page(s, `<title>Cart | Test Shop</title><h1>Your cart</h1><p>1 × Auto Trainer (L)</p><button onclick="location.href='/checkout/auto'">Checkout</button>`);
+    if (p === '/checkout/auto') return page(s, `<title>Checkout | Test Shop</title><h1>Checkout</h1>
+      <form onsubmit="return false"><label>Email<input id="email" name="email" autocomplete="email"></label>
+      <label>First name<input name="fname" autocomplete="given-name"></label><label>Last name<input name="lname" autocomplete="family-name"></label>
+      <label>Address<input name="addr" autocomplete="address-line1"></label><label>City<input name="city" autocomplete="address-level2"></label>
+      <label>ZIP<input name="zip" autocomplete="postal-code"></label>
+      <label>Card number<input name="cc" autocomplete="cc-number"></label><label>Expiry<input name="exp" autocomplete="cc-exp"></label>
+      <label>CVV<input id="cvv" name="cvv" autocomplete="cc-csc"></label></form>
+      <button id="place" onclick="document.getElementById('cvv').value ? location.href='/order/auto' : (document.title='NO CVV')">Place order</button>`);
+    if (p === '/order/auto') return page(s, '<title>Thank you | Test Shop</title><h1>Thank you for your order</h1><p>Order number 42 confirmed</p>');
     page(s, '<title>Not found</title>nf', 404);
   });
   const socks = new Set(); server.on('connection', c => { socks.add(c); c.on('close', () => socks.delete(c)); });

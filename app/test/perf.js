@@ -11,7 +11,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 (async () => {
   let S = await shop.start(); const port = new URL(S.url).port;
   const dd = fs.mkdtempSync(path.join(os.tmpdir(), 'msm-perf-'));
-  const launch = async () => { const t0 = Date.now(); const app = await _electron.launch({ executablePath: require('electron'), args: [path.join(__dirname, '..', 'main.js'), ...flags], env: { ...process.env, MSM_LOCAL_UI: '1', MSM_USER_DATA: dd } }); const win = await app.firstWindow(); await win.waitForFunction(() => window.msmDebug && window.msmDiag); return { app, win, ms: Date.now() - t0 }; };
+  const launch = async () => { const t0 = Date.now(); const app = await _electron.launch({ executablePath: require('electron'), args: [path.join(__dirname, '..', 'main.js'), ...flags], env: { ...process.env, MSM_ENGINE: 'electron', MSM_LOCAL_UI: '1', MSM_USER_DATA: dd } }); const win = await app.firstWindow(); await win.waitForFunction(() => window.msmDebug && window.msmDiag); return { app, win, ms: Date.now() - t0 }; };
   let { app, win, ms } = await launch();
   const out = o => console.log(JSON.stringify(o));
   out({ startupEmptyMs: ms });

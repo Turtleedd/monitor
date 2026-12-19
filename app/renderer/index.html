@@ -208,8 +208,10 @@
   </div>
   <div class="box"><div class="boxh"><h2>Performance</h2></div>
    <p class="lead">Limits how many tasks load a page at the same moment, which keeps the app light on slower computers. Automatic loads (opening the app, auto-refresh and retries) wait their turn, high-priority tasks first. A page that keeps loading past the timeout is stopped and retried like any other failure.</p>
-   <label class="field">Browsers open at once <select id="optMaxRun"><option value="0">No limit</option><option value="1">1</option><option value="2">2</option><option value="4">4</option><option value="6">6</option><option value="8">8</option><option value="12">12</option><option value="16">16</option><option value="24">24</option><option value="32">32</option><option value="48">48</option><option value="64">64</option><option value="80">80</option><option value="100">100</option></select><span class="sub" id="maxRunMem"></span></label>
+   <label class="field">Browser engine <select id="optEngine"><option value="">Automatic (CamouBrowser when installed)</option><option value="camou">CamouBrowser (Camoucat anti-detect Firefox)</option><option value="electron">Built-in browser</option></select><span class="sub" id="engineNote"></span></label>
+   <label class="field">Browsers open at once <select id="optMaxRun"><option value="0">No limit</option><option value="1">1</option><option value="2">2</option><option value="4">4</option><option value="6">6</option><option value="8">8</option><option value="12">12</option><option value="16">16</option><option value="24">24</option><option value="32">32</option><option value="48">48</option><option value="64">64</option><option value="80">80</option><option value="100">100</option><option value="120">120</option><option value="160">160</option><option value="200">200</option></select><span class="sub" id="maxRunMem"></span></label>
    <label class="toggle"><input type="checkbox" id="optShare"> Share checks between tasks on the same product (one task checks, the others take its reading; their pages and carts stay their own)</label>
+   <label class="toggle"><input type="checkbox" id="optUnique"> Vary each task's browser fingerprint (CPU cores, memory, languages, screen size and canvas noise), so many tasks on one site don't read as one device. Each task keeps its own stable identity, and its own cookies</label>
    <label class="toggle"><input type="checkbox" id="optFreePaused"> Close a paused task's browser to free memory (sign-ins are kept)</label>
    <p class="sub">These are the app's own limits, for your computer's memory and CPU. You can save any number of tasks: ones over the limit wait as "Saved" with no browser and start by themselves when one frees up, high priority first. Retailer rules are separate: a site that limits sessions per shopper (shown under Retailers) still enforces that whatever you set here.</p>
    <label class="field">Pages loading at once <select id="optConc"><option value="0">No limit</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="6">6</option><option value="8">8</option></select></label>
@@ -277,7 +279,7 @@
   <h2>Send link to tasks</h2>
   <p class="sub" id="sendUrl" style="word-break:break-all"></p>
   <div id="sendList" class="sendlist"></div>
-  <label class="field">New tasks to add <input id="sendNew" type="number" min="0" max="100" value="0" style="width:70px"></label>
+  <label class="field">New tasks to add <input id="sendNew" type="number" min="0" max="200" value="0" style="width:70px"></label>
   <label class="toggle"><input type="checkbox" id="sendAssist" checked> Queue + find product: each task waits in the queue if there is one, then looks for the product by keywords and gets Add to cart ready for your click</label>
   <p class="sub" id="sendMsg"></p>
   <div class="addrow" style="justify-content:flex-end"><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">Send</button></div>
@@ -286,7 +288,7 @@
 <dialog id="asDlg">
  <form method="dialog" id="asForm">
   <h2 id="asTitle">Assisted settings</h2>
-  <p class="sub">Assisted tasks do the waiting and typing. When a task receives a link it opens it, holds its place in the queue if there is one, then searches by keywords, opens the best match and gets Add to cart ready. Pressing <b>Add to cart</b> in the app clicks that one button for you; checkout and placing the order stay yours. It stops and alerts you for robot checks.</p>
+  <p class="sub">Assisted tasks do the waiting and typing. When a task receives a link it opens it, holds its place in the queue if there is one, then searches by keywords, opens the best match and gets Add to cart ready. Pressing <b>Add to cart</b> in the app clicks that one button for you; checkout and placing the order stay yours. It stops and alerts you for robot checks. The two switches at the bottom let the task finish the purchase for you.</p>
   <div class="wgrid">
    <label style="grid-column:1/-1">Target product link (optional, not opened directly)<input id="asTarget" placeholder="paste the product's link; the task finds its own way there from the site's home page" spellcheck="false"></label>
    <label style="grid-column:1/-1">Find a product by keywords (optional; filled from the target link if left empty)<input id="asKw" placeholder='for example: dunk low panda -kids size:10   ("quotes" = exact phrase, - = skip)' spellcheck="false"></label>
@@ -300,6 +302,8 @@
   <label class="toggle"><input type="checkbox" id="asCookies"> Close cookie banners by declining optional cookies (never accepts them)</label>
   <label class="toggle"><input type="checkbox" id="asPay"> Fill checkout forms when they appear</label>
   <label class="toggle"><input type="checkbox" id="asLogin"> Fill my saved login on sign-in pages</label>
+  <label class="toggle"><input type="checkbox" id="asCart"> Add to cart for me when the product is in stock (the size or variant is picked first)</label>
+  <label class="toggle"><input type="checkbox" id="asOrder"> Continue to checkout and place the order for me (waits for the card security code, which is never stored, and for terms you must accept)</label>
   <p class="sub">Queues: when the task lands in an online queue or waiting room, refreshing pauses so it keeps its place. The moment it is through, you get an alert and the keyword finder carries on by itself.</p>
   <div class="addrow" style="justify-content:flex-end"><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">Save</button></div>
  </form>
@@ -333,7 +337,7 @@
     <label>Stop at (optional)<input type="datetime-local" id="n-stop" step="1"></label>
     <label>Group<input id="n-group" list="groupList" placeholder="Main" autocomplete="off"></label>
     <label>Type<select id="n-mode"><option value="manual">Manual</option><option value="assist">Assisted (finder, queue, fill)</option></select></label>
-    <label>How many copies<input id="n-qty" type="number" min="1" max="100" value="1"></label>
+    <label>How many copies<input id="n-qty" type="number" min="1" max="200" value="1"></label>
     <label style="grid-column:1/-1">Replace a task (optional)<select id="n-replace"><option value="">Nothing: add a new task</option></select><span class="sub">For a task that's stuck or broken: it is stopped and deleted, and this one takes its place with its settings. Undo is offered.</span></label>
    </div>
   </details>

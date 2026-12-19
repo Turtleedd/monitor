@@ -5,6 +5,7 @@
 const { app, BrowserWindow, ipcMain, session, shell, safeStorage, net, webContents } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const camou = require('./camou'); // CamouBrowser (Camoucat) engine, one profile per task
 
 // The task-board screen loads from the live site, so changes reach the app
 // without reinstalling. If the site can't be reached, the copy bundled with
@@ -37,7 +38,9 @@ let flushedForQuit = false;
 app.on('before-quit', e => {
   if (flushedForQuit) return;
   e.preventDefault(); flushedForQuit = true;
-  Promise.race([flush(), new Promise(r => setTimeout(r, 3000))]).finally(() => app.quit());
+  Promise.race([flush(), new Promise(r => setTimeout(r, 3000))])
+    .then(() => Promise.race([camou.closeAll(), new Promise(r => setTimeout(r, 4000))]))
+    .finally(() => app.quit());
 });
 
 // ---------- task profile guard: permissions and per-task network counters ----------
@@ -152,15 +155,21 @@ ipcMain.handle('clear-profile', async (e, id, o) => { if (!trusted(e)) return fa
   await s.clearStorageData();
   await Promise.all([s.clearCache(), s.clearAuthCache(), s.clearCodeCaches({}).catch(() => {}), s.clearHostResolverCache()]);
   await s.cookies.flushStore().catch(() => {});
+  await camou.clearProfile('task-' + id, !!(o && o.forget)).catch(() => {});
   if (o && o.forget) { try { fs.rmSync(snapFile(id), { force: true }); } catch (err) {} try { if (s.storagePath) fs.writeFileSync(path.join(s.storagePath, '.msm-cleared'), String(Date.now())); } catch (err) {} delete NET[id]; } // a deleted task: its saved state goes too
   return true;
 });
 // Profiles on disk that no saved task owns (for example the app closed during a delete's Undo window).
 ipcMain.handle('profile-orphans', (e, keep) => {
+  const want = new Set((keep || []).map(String)), out = new Set();
   try {
-    const dir = path.join(app.getPath('userData'), 'Partitions'), want = new Set((keep || []).map(String));
-    return fs.readdirSync(dir).map(n => (/^task-([\w-]+)$/.exec(n) || [])[1]).filter(id => id && !want.has(id) && !fs.existsSync(path.join(dir, 'task-' + id, '.msm-cleared')));
-  } catch (err) { return []; }
+    const dir = path.join(app.getPath('userData'), 'Partitions');
+    fs.readdirSync(dir).map(n => (/^task-([\w-]+)$/.exec(n) || [])[1]).filter(id => id && !want.has(id) && !fs.existsSync(path.join(dir, 'task-' + id, '.msm-cleared'))).forEach(id => out.add(id));
+  } catch (err) {}
+  try {
+    camou.listProfiles().forEach(n => { const id = n.slice(5); if (id && !want.has(id) && !fs.existsSync(path.join(camou.profileDir(n), '.msm-cleared'))) out.add(id); });
+  } catch (err) {}
+  return [...out];
 });
 // Per-task network counters and refused permissions.
 ipcMain.handle('net-stats', () => NET);
@@ -169,9 +178,18 @@ ipcMain.handle('net-stats', () => NET);
 ipcMain.handle('isolation-report', async (e, ids) => {
   const crypto = require('crypto'), out = [], seen = new Map();
   for (const id of (ids || []).filter(okId).slice(0, 500)) {
-    const s = session.fromPartition('persist:task-' + id);
-    let list = []; try { list = await s.cookies.get({}); } catch (err) {}
-    out.push({ id, path: s.storagePath || '', persistent: s.isPersistent(), cookies: list.length });
+    const key = 'task-' + id;
+    const useCamou = !!camou.sessionInfo(key) || (camou.hasProfile(key) && !fs.existsSync(path.join(app.getPath('userData'), 'Partitions', key)));
+    let list = [], pathInfo = '', persistent = true;
+    if (useCamou) {
+      pathInfo = camou.profileDir(key); persistent = true;
+      list = (await camou.cookiesOf(key).catch(() => null)) || [];
+    } else {
+      const s = session.fromPartition('persist:task-' + id);
+      try { list = await s.cookies.get({}); } catch (err) {}
+      pathInfo = s.storagePath || ''; persistent = s.isPersistent();
+    }
+    out.push({ id, path: pathInfo, persistent, cookies: list.length });
     for (const c of list) {
       if (!c.value || c.value.length < 8) continue; // short values (flags like "1" or "true") are the same everywhere
       const k = crypto.createHash('sha256').update(c.domain + '\u0000' + c.name + '\u0000' + c.value).digest('hex');
@@ -204,13 +222,14 @@ ipcMain.handle('store-save', (e, text) => { if (!trusted(e)) return false;
 ipcMain.handle('metrics', () => {
   const byPid = new Map(app.getAppMetrics().map(m => [m.pid, m]));
   const pages = webContents.getAllWebContents().map(w => { const m = byPid.get(w.getOSProcessId()); return { wc: w.id, type: w.getType(), mem: m ? Math.round(m.memory.workingSetSize / 1024) : null, cpu: m ? +m.cpu.percentCPUUsage.toFixed(1) : null }; });
+  for (const key of camou.openKeys()) pages.push({ wc: 'camou:' + key, type: 'camouview', mem: null, cpu: null });
   const all = app.getAppMetrics();
   return { at: Date.now(), pages, totalMem: Math.round(all.reduce((a, m) => a + m.memory.workingSetSize, 0) / 1024), totalCpu: +all.reduce((a, m) => a + m.cpu.percentCPUUsage, 0).toFixed(1), procs: all.length };
 });
 // ---------- solve window: one task's live page in its own window (for a second monitor) ----------
 // It shows a live picture of the task's own page and passes your mouse and keyboard to that page, so you solve the check
 // (or press the button) yourself, in the task's own browser and session. Nothing is answered or clicked for you.
-let pop = null, popGuest = null, popLast = 0, popTimer = null;
+let pop = null, popGuest = null, popLast = 0, popTimer = null, popCamou = null, popMeta = null, popVp = null, popCamouTimer = null, popCamouBusy = false;
 const popSend = (ch, ...a) => { if (pop && !pop.isDestroyed()) pop.webContents.send(ch, ...a); };
 const toMain = c => { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('solve-cmd', c); };
 function popFrame(img) {
@@ -218,7 +237,24 @@ function popFrame(img) {
   popLast = now; if (img.isEmpty()) return;
   popSend('solve-frame', img.toJPEG(82), img.getSize());
 }
-function popDetach() { if (popGuest && !popGuest.isDestroyed()) { try { popGuest.endFrameSubscription(); } catch (e) {} } popGuest = null; }
+function popCamouLoop() {
+  clearTimeout(popCamouTimer); popCamouTimer = null;
+  if (!pop || pop.isDestroyed() || !popCamou || popCamouBusy) return;
+  const key = popCamou; popCamouBusy = true;
+  camou.frame(key, false).then(r => {
+    popCamouBusy = false;
+    if (!pop || pop.isDestroyed() || popCamou !== key) return;
+    if (r && r.dataUrl) {
+      popVp = { w: r.w, h: r.h };
+      popSend('solve-frame', Buffer.from(r.dataUrl.split(',')[1] || '', 'base64'), { width: r.w, height: r.h });
+    }
+    if (popCamou === key) popCamouTimer = setTimeout(popCamouLoop, 140);
+  }).catch(() => { popCamouBusy = false; if (popCamou === key) popCamouTimer = setTimeout(popCamouLoop, 400); });
+}
+function popDetach() {
+  if (popGuest && !popGuest.isDestroyed()) { try { popGuest.endFrameSubscription(); } catch (e) {} }
+  popGuest = null; clearTimeout(popCamouTimer); popCamouTimer = null; popCamou = null; popVp = null; popCamouBusy = false;
+}
 ipcMain.handle('solve-pop', (e, on) => {
   if (!on) { if (pop && !pop.isDestroyed()) pop.close(); return false; }
   if (pop && !pop.isDestroyed()) { pop.show(); pop.focus(); return true; }
@@ -232,8 +268,19 @@ ipcMain.handle('solve-pop', (e, on) => {
 });
 ipcMain.handle('solve-show', (e, wcId, meta) => {
   if (!pop || pop.isDestroyed()) return false;
+  popMeta = meta || {};
+  const camouKey = typeof wcId === 'string' && wcId.startsWith('camou:') ? wcId.slice(6) : null;
+  if (camouKey) {
+    if (popCamou !== camouKey || popGuest) {
+      popDetach(); popCamou = camouKey; popMeta = meta || {};
+      popSend('solve-frame', null, null);
+      popCamouLoop();
+    }
+    popSend('solve-meta', meta || {});
+    return true;
+  }
   const g = wcId != null ? webContents.fromId(wcId) : null;
-  if (g !== popGuest) {
+  if (g !== popGuest || popCamou) {
     popDetach();
     if (g && g.getType() === 'webview') { popGuest = g; try { g.beginFrameSubscription(false, popFrame); } catch (err) {} g.capturePage().then(popFrame).catch(() => {}); g.invalidate(); }
     else popSend('solve-frame', null, null);
@@ -243,7 +290,16 @@ ipcMain.handle('solve-show', (e, wcId, meta) => {
 });
 // Your input in the solve window goes to the task's page. Copy, paste and select all use the page's own commands.
 ipcMain.on('solve-input', (e, ev) => {
-  if (!popGuest || popGuest.isDestroyed() || !ev || typeof ev.type !== 'string') return;
+  if (!ev || typeof ev.type !== 'string') return;
+  if (popCamou) {
+    const key = popCamou, c = { ...ev };
+    if (['mouseDown', 'mouseUp', 'mouseMove', 'mouseWheel'].includes(c.type) && popVp && popMeta && popMeta.w && popMeta.h) {
+      c.x = (c.x || 0) * popVp.w / popMeta.w; c.y = (c.y || 0) * popVp.h / popMeta.h;
+    }
+    if (c.type === 'edit') camou.edit(key, c.what).catch(() => {}); else camou.input(key, c).catch(() => {});
+    return;
+  }
+  if (!popGuest || popGuest.isDestroyed()) return;
   if (ev.type === 'edit') { const f = { copy: 'copy', paste: 'paste', cut: 'cut', selectAll: 'selectAll', undo: 'undo' }[ev.what]; if (f) popGuest[f](); return; }
   if (!/^(mouseDown|mouseUp|mouseMove|mouseWheel|keyDown|keyUp|char)$/.test(ev.type)) return;
   try { popGuest.sendInputEvent(ev); } catch (err) {}
@@ -260,9 +316,42 @@ ipcMain.handle('adblock-set', (e, on) => {
   return adblockOn;
 });
 
+// ---------- CamouBrowser engine (Camoucat): one persistent profile per task, driven in the main process ----------
+// The renderer opens a task's CamouBrowser page ("task-<id>"), gets live frames and events from it, and sends its
+// mouse and keyboard input back. Only the shell talks to the launcher; the UI treats it like its task webview.
+ipcMain.handle('camou-info', async () => ({ ...(await camou.info()), forced: process.env.MSM_ENGINE || '' }));
+ipcMain.handle('camou-open', async (e, p) => {
+  const key = String((p && p.key) || '');
+  if (!/^task-[\w-]+$/.test(key) || key.length > 90) return { ok: false, error: 'bad task key' };
+  return camou.open(key, { url: String((p && p.url) || ''), os: (p && p.os) || undefined, headless: p && p.headless !== false, locale: (p && p.locale) || undefined }).catch(err => ({ ok: false, error: String(err.message || err) }));
+});
+ipcMain.handle('camou-close', (e, key) => camou.close(String(key)).catch(() => false));
+ipcMain.handle('camou-call', (e, key, method, args) => {
+  if (!/^task-[\w-]+$/.test(String(key)) || !['eval', 'loadURL', 'reload', 'goBack', 'goForward', 'stop', 'getURL', 'title', 'cookies', 'clearCookies', 'contextAt', 'userAgent'].includes(method)) return null;
+  return camou.call(String(key), method, args).catch(() => null);
+});
+ipcMain.handle('camou-frame', (e, key, png) => camou.frame(String(key), !!png).catch(() => null));
+ipcMain.handle('camou-shot', (e, key) => camou.frame(String(key), true).catch(() => null));
+ipcMain.handle('camou-input', (e, key, ev) => { camou.input(String(key), ev).catch(() => {}); return true; });
+ipcMain.handle('camou-edit', (e, key, what) => { camou.edit(String(key), String(what)).catch(() => {}); return true; });
+ipcMain.handle('camou-cookies-add', (e, key, list) => camou.addCookies(String(key), list).catch(() => ({ ok: 0, failed: 0 })));
+
 // Import cookies the user supplies (from a browser export) into one task's profile.
 ipcMain.handle('cookies-import', async (e, id, list) => { if (!trusted(e)) return { ok: 0, failed: 0 };
   if (!/^[\w-]+$/.test(String(id)) || !Array.isArray(list) || list.length > 5000) return { ok: 0, failed: 0 };
+  const key = 'task-' + id;
+  const camouTask = camou.sessionInfo(key) || (camou.hasProfile(key) && !fs.existsSync(path.join(app.getPath('userData'), 'Partitions', key)));
+  if (camouTask) {
+    if (camou.sessionInfo(key)) return camou.addCookies(key, list);
+    // Profile is closed: keep them until its CamouBrowser profile next opens.
+    try {
+      const dir = camou.profileDir(key), f = path.join(dir, '.msm-pending-cookies.json');
+      fs.mkdirSync(dir, { recursive: true });
+      let prev = []; try { prev = JSON.parse(fs.readFileSync(f, 'utf8')); } catch (err) {}
+      fs.writeFileSync(f, JSON.stringify([...(Array.isArray(prev) ? prev : []), ...list]));
+      return { ok: list.length, failed: 0 };
+    } catch (err) { return { ok: 0, failed: list.length }; }
+  }
   return setCookies(session.fromPartition('persist:task-' + id), list);
 });
 async function setCookies(s, list) {
@@ -293,7 +382,8 @@ const okId = id => /^[\w-]+$/.test(String(id));
 ipcMain.handle('session-save', async (e, id) => { if (!trusted(e)) return { ok: false };
   try {
     if (!okId(id) || !(await safeStorage.isAsyncEncryptionAvailable())) return { ok: false };
-    const cookies = await session.fromPartition('persist:task-' + id).cookies.get({});
+    const key = 'task-' + id;
+    const cookies = camou.sessionInfo(key) ? ((await camou.cookiesOf(key)) || []) : await session.fromPartition('persist:task-' + id).cookies.get({});
     fs.mkdirSync(path.dirname(snapFile(id)), { recursive: true });
     fs.writeFileSync(snapFile(id), await safeStorage.encryptStringAsync(JSON.stringify({ at: Date.now(), cookies })));
     return { ok: true, count: cookies.length, at: Date.now() };
@@ -305,6 +395,14 @@ ipcMain.handle('session-restore', async (e, id) => { if (!trusted(e)) return { o
     const { result } = await safeStorage.decryptStringAsync(fs.readFileSync(snapFile(id)));
     const snap = JSON.parse(result), now = Date.now() / 1000;
     const list = (snap.cookies || []).filter(c => !c.expirationDate || c.expirationDate > now);
+    const key = 'task-' + id;
+    const camouTask = camou.sessionInfo(key) || (camou.hasProfile(key) && !fs.existsSync(path.join(app.getPath('userData'), 'Partitions', key)));
+    if (camouTask) {
+      let r;
+      if (camou.sessionInfo(key)) r = await camou.addCookies(key, list);
+      else { try { const dir = camou.profileDir(key), f = path.join(dir, '.msm-pending-cookies.json'); fs.mkdirSync(dir, { recursive: true }); let prev = []; try { prev = JSON.parse(fs.readFileSync(f, 'utf8')); } catch (err) {} fs.writeFileSync(f, JSON.stringify([...(Array.isArray(prev) ? prev : []), ...list])); r = { ok: list.length, failed: 0 }; } catch (err) { r = { ok: 0, failed: list.length }; } }
+      return { ok: true, count: r.ok, failed: r.failed, expired: (snap.cookies || []).length - list.length, at: snap.at };
+    }
     const r = await setCookies(session.fromPartition('persist:task-' + id), list);
     return { ok: true, count: r.ok, failed: r.failed, expired: (snap.cookies || []).length - list.length, at: snap.at };
   } catch (err) { return { ok: false }; }
@@ -336,6 +434,11 @@ ipcMain.handle('secure-save', async (e, text) => { if (!trusted(e)) return false
 
 ipcMain.handle('profile-info', async (e, id) => {
   if (!/^[\w-]+$/.test(String(id))) return null;
+  const key = 'task-' + id;
+  if (camou.sessionInfo(key) || (camou.hasProfile(key) && !fs.existsSync(path.join(app.getPath('userData'), 'Partitions', key)))) {
+    const list = (await camou.cookiesOf(key).catch(() => null)) || [];
+    return { cookies: list.length };
+  }
   const cookies = await session.fromPartition('persist:task-' + id).cookies.get({});
   return { cookies: cookies.length };
 });
@@ -384,7 +487,10 @@ ipcMain.handle('proxy-set', async (e, c) => { if (!trusted(e)) return { ok: fals
     if (next.on || next.host) { const errs = checkProxy(next); if (errs.length) return { ok: false, errors: errs }; }
     if (!(await safeStorage.isAsyncEncryptionAvailable())) return { ok: false, errors: ['Secure storage is not available on this computer, so the proxy was not saved.'] };
     fs.writeFileSync(proxyFile(), await safeStorage.encryptStringAsync(JSON.stringify(next)));
+    const changed = next.on !== proxy.on || next.type !== proxy.type || next.host !== proxy.host || +next.port !== +proxy.port || next.user !== proxy.user || next.pass !== proxy.pass;
     proxy = next; await applyAll();
+    // CamouBrowser takes its route at launch, so its open task pages relaunch to use the new proxy.
+    if (changed && camou.openKeys().length) camou.relaunchAll().catch(() => {});
     proxyStatus = proxy.on ? { state: 'unknown', at: Date.now(), msg: 'Saved. Not tested yet.' } : { state: 'off', at: Date.now(), msg: 'Direct connection' };
     return { ok: true, config: pub(), status: proxyStatus };
   } catch (err) { return { ok: false, errors: ['Could not save: ' + err.message] }; }
@@ -428,6 +534,35 @@ ipcMain.handle('proxy-test', async (e, c) => {
 });
 // Health check every 5 minutes while the proxy is on.
 setInterval(async () => { if (!proxy.on) return; const r = await testProxy().catch(() => ({ ok: false, msg: 'check failed' })); proxyStatus = { state: r.ok ? 'ok' : 'fail', at: Date.now(), msg: r.ok ? `Connected (${r.ms} ms)` : r.msg }; }, 300000);
+
+// ---------- CamouBrowser engine wiring ----------
+function camouProxyCfg() {
+  if (!proxy.on || !proxy.host) return null;
+  const scheme = { http: 'http', https: 'https', socks5: 'socks5' }[proxy.type] || 'http';
+  const p = { server: `${scheme}://${proxy.host}:${+proxy.port}` };
+  if (proxy.user) { p.username = proxy.user; p.password = proxy.pass || ''; }
+  return p;
+}
+function camouNet(id, ev) {
+  if (!id || !ev) return;
+  const n = netOf(id);
+  if (ev.kind === 'response') {
+    n.requests++; const c = ev.status;
+    if (c < 300) n.ok++; else if (c < 400) n.redirects++; else if (c === 429) n.limited++; else if (c < 500) n.client++; else n.server++;
+    if (ev.ms != null) { n.ms += ev.ms; n.timed++; }
+    if (ev.main) n.main = { at: Date.now(), code: c, ms: ev.ms != null ? Math.round(ev.ms) : null, ip: '', cached: false };
+  } else if (ev.kind === 'failed') {
+    n.requests++; n.failed++; n.errors[ev.error] = (n.errors[ev.error] || 0) + 1;
+    n.lastError = { at: Date.now(), error: ev.error, main: !!ev.main, host: '' };
+  }
+}
+camou.configure({
+  profileRoot: path.join(app.getPath('userData'), 'camou', 'profiles'),
+  proxyOf: camouProxyCfg,
+  onNet: camouNet,
+  clipboard: () => { try { return require('electron').clipboard.readText(); } catch (e) { return ''; } },
+  onEvent: (key, type, detail) => { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('camou-event', { key, type, detail }); }
+});
 
 app.whenReady().then(async () => {
   await readProxy(); await applyAll();

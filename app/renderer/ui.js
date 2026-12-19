@@ -1,5 +1,8 @@
 (async () => {
 const KEY = 'msm-app-v1';
+// This renderer's own version. version.json on the site carries the same number as "renderer": when the published
+// one is newer than the one running, the side menu says so (close and reopen the app to pick it up).
+const RVER = '3.3.0';
 // There is no limit on saved tasks. How many have a browser open at once is the app's own limit (Settings → Performance,
 // S.opts.maxRun). Retailer rules, such as Pokémon Center limiting sessions per shopper, come from retailers.js (`sessions`)
 // and only produce a warning: the site still enforces them, and nothing here gets around them.
@@ -18,6 +21,10 @@ const COLORS = ['#2bd4b4','#ff6b5b','#5aa9ff','#f4b740','#c084fc','#34d399','#f4
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 const API = window.monitorApp || { panePreload: '', clearProfile: async () => true, profileInfo: async () => null };
+// Browser engine: 'camou' runs each task in CamouBrowser (Camoucat, anti-detect Firefox) behind the scenes;
+// 'electron' uses the built-in webviews. Chosen in Settings → Performance (or forced by MSM_ENGINE in the shell).
+let ENGINE = 'electron', CAMOU_INFO = null;
+const camouViews = Object.create(null);
 const M = window.MSM; // lib.js: product reading, alert rules, retry backoff, PIN hashing
 // Screen (renderer) version. EVERY update bumps this, app/renderer/version.json and CHANGELOG.md together,
 // so the app can always say whether this copy is the latest or an old one. The app shell has its own
@@ -204,6 +211,200 @@ function build(t, mine) { // mine: a task you just added, so its first load does
   gate(t, () => load(t), mine);
   arm(t);
 }
+// ---------- per-task browser identity (fingerprint variety) ----------
+// Every task already has its own profile (cookies, storage, cache). This makes each task also *present* as its
+// own device: CPU cores, memory, languages, screen size and canvas noise, all stable per task (seeded by its id,
+// so a task is the same device every run — important for its cookies and sign-ins — while tasks differ from each
+// other). The user agent, platform and client hints are left alone, so nothing contradicts anything else.
+function identityFor(t) {
+  let h = 0; const s = String(t.id || 'x'); for (let i = 0; i < s.length; i++) h = (Math.imul(h, 31) + s.charCodeAt(i)) | 0;
+  const r = k => { h = (Math.imul(h ^ (k * 0x9e3779b1), 0x85ebca6b)) | 0; h ^= h >>> 13; return (h >>> 0) / 4294967296; };
+  const dims = [[1920, 1080], [1920, 1200], [2560, 1440], [2560, 1600], [1680, 1050]][Math.floor(r(1) * 5) % 5];
+  return { seed: s, cores: 4 + Math.floor(r(2) * 13), mem: [4, 8, 8, 16][Math.floor(r(3) * 4) % 4],
+    langs: [['en-US'], ['en-US', 'en'], ['en-GB', 'en'], ['en-US', 'en', 'en-GB']][Math.floor(r(4) * 4) % 4], w: dims[0], h: dims[1] };
+}
+// Runs inside each task's page (self-contained; the values come from identityFor). Idempotent per page.
+function identScript(c) {
+  if (window.__msmIdent) return 0; window.__msmIdent = 1;
+  const def = (o, k, v) => { try { Object.defineProperty(o, k, { get: () => v, configurable: true }); } catch (e) {} };
+  def(navigator, 'hardwareConcurrency', c.cores);
+  def(navigator, 'deviceMemory', c.mem);
+  def(navigator, 'languages', c.langs); def(navigator, 'language', c.langs[0]);
+  def(screen, 'width', c.w); def(screen, 'height', c.h); def(screen, 'availWidth', c.w); def(screen, 'availHeight', c.h - 40);
+  try { // canvas noise: pixel reads differ slightly per task, like different graphics hardware, so canvas fingerprints differ
+    let s = 0; for (let i = 0; i < c.seed.length; i++) s = (Math.imul(s, 31) + c.seed.charCodeAt(i)) | 0;
+    const rnd = () => { s ^= s << 13; s ^= s >>> 17; s ^= s << 5; return ((s >>> 0) % 1000) / 1000; };
+    const gid = CanvasRenderingContext2D.prototype.getImageData;
+    CanvasRenderingContext2D.prototype.getImageData = function () { const d = gid.apply(this, arguments); try { for (let i = 0; i < d.data.length; i += 4) if (rnd() < 0.02) d.data[i] = (d.data[i] + (rnd() < 0.5 ? 1 : 255)) & 255; } catch (e) {} return d; };
+  } catch (e) {}
+  return 1;
+}
+// Applied on every navigation (Settings → Performance → Vary each task's browser fingerprint).
+function applyIdent(t) {
+  const w = rt[t.id]?.wv; if (!w || S.opts.unique === false || ENGINE === 'camou') return; // CamouBrowser draws its own identity
+  try { w.executeJavaScript(`(${identScript.toString()})(${JSON.stringify(identityFor(t))})`).catch(() => {}); } catch (e) {}
+}
+// ---------- CamouBrowser engine: task pages driven by Camoucat behind the scenes ----------
+// A CamouBrowser view looks and behaves like a task <webview> (same events and methods) for the UI, but its page
+// runs in Camoucat in the app shell. The shell sends live frames of the page and takes mouse/keyboard input back.
+function newWebview(partition, cls) {
+  if (ENGINE === 'camou' && API.camouOpen) return makeCamouView(partition, cls);
+  const w = document.createElement('webview');
+  w.setAttribute('partition', partition);
+  w.setAttribute('webpreferences', 'backgroundThrottling=no');
+  w.setAttribute('allowpopups', '');
+  if (cls) w.className = cls;
+  return w;
+}
+function makeCamouView(partition, cls) {
+  const key = String(partition).replace(/^persist:/, '');
+  const el = document.createElement('div');
+  el.className = 'camouview' + (cls ? ' ' + cls : '');
+  el.tabIndex = 0; el.setAttribute('partition', partition); el.dataset.camou = key;
+  const img = document.createElement('img'); img.alt = ''; img.draggable = false; el.appendChild(img);
+  let removed = false, url = '', opened = false, opening = null, wantUrl = '', lastFrame = '', frameBusy = false, frameTimer = null, vp = { w: 1920, h: 1080 }, hist = 0;
+  const call = (m, a) => API.camouCall ? API.camouCall(key, m, a) : Promise.resolve(null);
+  const send = ev => { try { if (API.camouInput) API.camouInput(key, ev); } catch (e) {} };
+  const mods = e => [e.shiftKey && 'shift', e.ctrlKey && 'control', e.altKey && 'alt', e.metaKey && 'meta'].filter(Boolean);
+  const at = e => { const r = img.getBoundingClientRect(), w = r.width || 1, h = r.height || 1; return { x: (e.clientX - r.left) * vp.w / w, y: (e.clientY - r.top) * vp.h / h }; };
+  const dispatch = (type, detail) => { const ev = new Event(type); Object.assign(ev, detail || {}); el.dispatchEvent(ev); };
+  el._dispatch = (type, detail) => { if (!removed) dispatch(type, detail); };
+  const startFrames = d => { if (removed) return; clearTimeout(frameTimer); frameTimer = setTimeout(frameTick, d); };
+  async function frameTick() {
+    if (removed) return;
+    if (!el.isConnected || document.hidden || !el.getClientRects().length || getComputedStyle(el).visibility === 'hidden') { startFrames(700); return; }
+    if (frameBusy) { startFrames(180); return; }
+    frameBusy = true;
+    try {
+      const r = await API.camouFrame(key, false);
+      if (!removed && r && r.dataUrl) { if (r.w && r.h) vp = { w: r.w, h: r.h }; if (r.dataUrl !== lastFrame) { lastFrame = r.dataUrl; img.src = r.dataUrl; } }
+    } catch (e) {}
+    frameBusy = false; if (removed) return;
+    const fast = el.classList.contains('dock') || el.classList.contains('mirror') || el.closest('#solveHost');
+    const isOpen = el.closest('.pane.open');
+    startFrames(fast ? 260 : isOpen ? 420 : (document.body.classList.contains('gridview') ? 1100 : 650));
+  }
+  async function openWith(u) {
+    wantUrl = u; url = u;
+    try {
+      const r = await API.camouOpen({ key, url: u, headless: true });
+      if (removed) return;
+      if (!r || r.ok === false) {
+        const why = (r && r.error) || 'CamouBrowser did not start';
+        dispatch('did-fail-load', { isMainFrame: true, errorCode: -2, errorDescription: why, validatedURL: u, url: u });
+        dispatch('did-stop-loading', {});
+        return;
+      }
+      opened = true;
+      if (wantUrl && wantUrl !== u) call('loadURL', wantUrl);
+      startFrames(30);
+    } catch (e) {
+      dispatch('did-fail-load', { isMainFrame: true, errorCode: -2, errorDescription: 'CamouBrowser did not start: ' + String(e.message || e), validatedURL: u, url: u });
+      dispatch('did-stop-loading', {});
+    }
+  }
+  Object.defineProperty(el, 'src', {
+    get: () => url,
+    set: v => {
+      const u = String(v || ''); url = u; wantUrl = u;
+      if (opened) { call('loadURL', u); return; }
+      if (!opening) { opening = openWith(u).finally(() => { opening = null; }); }
+    }
+  });
+  el.loadURL = u => { u = String(u || ''); url = u; wantUrl = u; if (opened) return call('loadURL', u).then(() => true); if (!opening) opening = openWith(u).finally(() => { opening = null; }); return Promise.resolve(true); };
+  el.reload = () => { if (opened) call('reload'); else if (!opening) opening = openWith(wantUrl || url).finally(() => { opening = null; }); return Promise.resolve(true); };
+  el.goBack = () => { if (opened) call('goBack'); };
+  el.goForward = () => { if (opened) call('goForward'); };
+  el.canGoBack = () => hist > 1;
+  el.canGoForward = () => true;
+  el.stop = () => { if (opened) call('stop'); };
+  el.getURL = () => url;
+  el.getWebContentsId = () => 'camou:' + key;
+  el.executeJavaScript = code => opened ? call('eval', code) : Promise.resolve(null);
+  el.capturePage = async () => {
+    let r = null; try { if (opened) r = await API.camouShot(key); } catch (e) {}
+    if (!r || !r.dataUrl) return { isEmpty: () => true, getSize: () => ({ width: 0, height: 0 }), resize: () => ({ getSize: () => ({ width: 0, height: 0 }), toDataURL: () => '' }), toDataURL: () => '' };
+    const size = { width: r.w || vp.w, height: r.h || vp.h }, dataUrl = r.dataUrl;
+    return { isEmpty: () => false, getSize: () => size, toDataURL: () => dataUrl,
+      resize: o => { const w = Math.round(o.width || size.width), h = Math.round(o.height || size.height * w / size.width); return { getSize: () => ({ width: w, height: h }), toDataURL: () => dataUrl }; } };
+  };
+  el.setZoomFactor = () => {};
+  el.copy = () => API.camouEdit && API.camouEdit(key, 'copy');
+  el.paste = () => API.camouEdit && API.camouEdit(key, 'paste');
+  el.selectAll = () => API.camouEdit && API.camouEdit(key, 'selectAll');
+  el.remove = () => {
+    if (removed) return; removed = true; clearTimeout(frameTimer);
+    if (camouViews[key] === el) delete camouViews[key];
+    try { if (API.camouClose) API.camouClose(key); } catch (e) {}
+    HTMLElement.prototype.remove.call(el);
+  };
+  // Navigation events keep the view's URL and history state.
+  el.addEventListener('did-navigate', e => { if (e.url) { url = e.url; hist++; } });
+  el.addEventListener('did-navigate-in-page', e => { if (e.url) url = e.url; });
+  // Input goes to the page through the shell.
+  const BTN = ['left', 'middle', 'right'];
+  el.addEventListener('mousedown', e => { e.preventDefault(); try { el.focus({ preventScroll: true }); } catch (err) {} send({ type: 'mouseDown', ...at(e), button: BTN[e.button] || 'left', clickCount: e.detail || 1, modifiers: mods(e) }); });
+  el.addEventListener('mouseup', e => { send({ type: 'mouseUp', ...at(e), button: BTN[e.button] || 'left', clickCount: e.detail || 1, modifiers: mods(e) }); });
+  let lastMove = 0;
+  el.addEventListener('mousemove', e => { const now = Date.now(); if (now - lastMove < 40) return; lastMove = now; send({ type: 'mouseMove', ...at(e), modifiers: mods(e) }); });
+  el.addEventListener('wheel', e => { e.preventDefault(); send({ type: 'mouseWheel', ...at(e), deltaX: e.deltaX, deltaY: e.deltaY }); }, { passive: false });
+  el.addEventListener('contextmenu', async e => {
+    e.preventDefault(); const p = at(e); let info = null;
+    try { info = await call('contextAt', [p.x, p.y]); } catch (err) {}
+    const r = el.getBoundingClientRect();
+    dispatch('context-menu', { params: { x: e.clientX - r.left, y: e.clientY - r.top, linkURL: (info && info.linkURL) || '', linkText: (info && info.linkText) || '', selectionText: (info && info.selectionText) || '', isEditable: !!(info && info.isEditable) } });
+  });
+  const SPECIAL = { Enter: 'Enter', Tab: 'Tab', Escape: 'Escape', Backspace: 'Backspace', Delete: 'Delete', ArrowLeft: 'Left', ArrowRight: 'Right', ArrowUp: 'Up', ArrowDown: 'Down', Home: 'Home', End: 'End', PageUp: 'PageUp', PageDown: 'PageDown' };
+  el.addEventListener('keydown', e => {
+    const c = e.ctrlKey || e.metaKey, m = mods(e);
+    if (c && e.key.length === 1) { e.preventDefault(); send({ type: 'keyDown', keyCode: e.key.toLowerCase(), modifiers: m }); return; }
+    if (SPECIAL[e.key]) { e.preventDefault(); send({ type: 'keyDown', keyCode: SPECIAL[e.key], modifiers: m }); return; }
+    if (e.key.length === 1 && !c && !e.altKey) { e.preventDefault(); send({ type: 'char', keyCode: e.key }); }
+  });
+  camouViews[key] = el;
+  return el;
+}
+function engineNoteText() {
+  if (!API.camouOpen || !API.camouInfo) return 'CamouBrowser needs a newer app shell.';
+  if (ENGINE === 'camou') return 'Using CamouBrowser' + (CAMOU_INFO && CAMOU_INFO.version ? ' · Camoucat ' + CAMOU_INFO.version : '') + ': every task runs in its own anti-detect profile behind the scenes, shown here as live frames.';
+  if (CAMOU_INFO && CAMOU_INFO.installed) return 'Using the built-in browser. CamouBrowser is installed; pick CamouBrowser here to switch.';
+  if (CAMOU_INFO && CAMOU_INFO.available) return 'Using the built-in browser. ' + (CAMOU_INFO.error || 'The CamouBrowser build is not downloaded yet.') + ' Pick CamouBrowser and open a task to download it.';
+  return 'Using the built-in browser. ' + ((CAMOU_INFO && CAMOU_INFO.error) || 'CamouBrowser is not available in this app shell.');
+}
+function chooseEngine() {
+  const f = CAMOU_INFO && CAMOU_INFO.forced;
+  if (f === 'electron') return 'electron';
+  if (f === 'camou') return API.camouOpen ? 'camou' : 'electron';
+  const pref = S.opts.engine || '';
+  if (pref === 'camou') return API.camouOpen ? 'camou' : 'electron';
+  if (pref === 'electron') return 'electron';
+  return (CAMOU_INFO && CAMOU_INFO.installed && API.camouOpen) ? 'camou' : 'electron';
+}
+async function initEngine() {
+  if (API.camouOpen && API.camouInfo) {
+    try { CAMOU_INFO = await API.camouInfo(); } catch (e) { CAMOU_INFO = { available: false, installed: false, error: 'CamouBrowser status could not be read.' }; }
+    if (API.camouOn) API.camouOn(msg => { const v = camouViews[msg.key]; if (v && v._dispatch) v._dispatch(msg.type, msg.detail); });
+  }
+  ENGINE = chooseEngine();
+  const sel = $('optEngine'); if (sel) sel.value = S.opts.engine || '';
+  const note = $('engineNote'); if (note) note.textContent = engineNoteText();
+}
+function applyEngine() {
+  const next = chooseEngine();
+  if (next === ENGINE) { const note = $('engineNote'); if (note) note.textContent = engineNoteText(); return; }
+  ENGINE = next;
+  if (feedWv) { try { feedWv.remove(); } catch (e) {} feedWv = null; }
+  for (const t of S.tasks) {
+    const r = rt[t.id]; if (!r) continue;
+    if (r.wv) { closeBrowser(t); r.el.querySelector('.stage').innerHTML = ''; }
+    r.hold = null; r.z = null; r.env = null; r.envAt = 0; r.retryAt = 0; clearTimeout(r.retryT); r.fails = 0;
+    setSt(t, { state: '', err: '', captcha: '', stage: '', need: '', title: '', signin: false, live: '' });
+  }
+  log(null, `Browser engine: ${next === 'camou' ? 'CamouBrowser (Camoucat anti-detect Firefox)' : 'built-in browser'}`);
+  const note = $('engineNote'); if (note) note.textContent = engineNoteText();
+  for (const t of S.tasks) { if (t.url && !t.paused && !waitStart(t)) gate(t, () => load(t, true), true); }
+  draw();
+}
 function load(t, force) {
   const r = rt[t.id], st = r.el.querySelector('.stage');
   r.el.querySelector('.url').value = t.url;
@@ -213,10 +414,7 @@ function load(t, force) {
   if (!r.wv && maxRun() && openCount() >= maxRun()) { park(t); return false; } // app limit reached: saved, starts when a browser is free
   if (!r.wv) {
     st.innerHTML = '';
-    const w = document.createElement('webview');
-    w.setAttribute('partition', 'persist:task-' + t.id);
-    w.setAttribute('webpreferences', 'backgroundThrottling=no');
-    w.setAttribute('allowpopups', '');
+    const w = newWebview('persist:task-' + t.id);
     const nav = u => {
       if (!/^https?:/.test(u)) return;
       t.url = u; save();
@@ -231,10 +429,10 @@ function load(t, force) {
     w.addEventListener('crashed', () => gone('crashed'));
     w.addEventListener('did-stop-loading', () => { done(t); classify(t).then(() => afterLoad(t)); const first = r.st.state !== 'loaded'; setSt(t, { state: 'loaded', at: Date.now() }); if (first && !r.st.err) log(t, 'loaded ' + host(r.st.live || t.url)); });
     w.addEventListener('did-fail-load', e => { if (e.isMainFrame && e.errorCode !== -3) done(t); if (e.isMainFrame && e.errorCode !== -3) setSt(t, { err: (e.errorDescription || "page didn't load").replace(/^ERR_/, '').replace(/_/g, ' ').toLowerCase() }); });
-    w.addEventListener('did-navigate', e => { r.code = e.httpResponseCode; tr(t, 'navigate', { code: e.httpResponseCode, url: redact(e.url) }); nav(e.url); });
+    w.addEventListener('did-navigate', e => { r.code = e.httpResponseCode; tr(t, 'navigate', { code: e.httpResponseCode, url: redact(e.url) }); nav(e.url); applyIdent(t); });
     w.addEventListener('did-navigate-in-page', e => { if (e.isMainFrame) nav(e.url); });
     w.addEventListener('page-title-updated', e => setSt(t, { title: String(e.title || '').slice(0, 200) }));
-    w.addEventListener('dom-ready', () => { applyZoom(t); if (t.mode === 'assist') helpers(t); });
+    w.addEventListener('dom-ready', () => { applyZoom(t); applyIdent(t); if (t.mode === 'assist') helpers(t); });
     w.addEventListener('context-menu', e => webMenu(w, e.params));
     w.addEventListener('ipc-message', e => {
       if (e.channel !== 'status') return;
@@ -1531,6 +1729,7 @@ function editAssist(t) {
   $('asTitle').textContent = (t.mode === 'assist' ? 'Assisted settings: ' : 'Make assisted: ') + t.name;
   $('asKw').value = a.keywords || ''; $('asTarget').value = a.target || ''; $('asStart').value = a.start || ''; $('asWatch').value = a.watch || ''; $('asText').value = a.text || ''; $('asEvery').value = String(t.every || 0);
   $('asCookies').checked = a.cookies !== false; $('asRegion').value = a.region || ''; $('asPay').checked = a.fillPay !== false; $('asLogin').checked = a.fillLogin !== false;
+  $('asCart').checked = a.autoCart === true; $('asOrder').checked = a.autoOrder === true;
   $('asWallet').innerHTML = walletOpts(t.wallet); $('asText').hidden = $('asWatch').value !== 'text';
   $('asDlg').showModal();
 }
@@ -1541,7 +1740,7 @@ function applyAssist(t, src) {
   const r = rt[t.id], h = targetHint(t.as.target);
   // The target link only tells the task where to go and what to look for; it starts from the site's home page.
   if (h && host(t.url) !== h.host) { t.url = h.origin + '/'; if (r.wv) { try { r.wv.loadURL(t.url); } catch (e) {} } }
-  r.base = null; r.st.need = ''; r.kw = null; r.kwMiss = null; r.reject = null; r.kwBefore = null; r.crawl = null; clearTimeout(r.kwT);
+  r.base = null; r.st.need = ''; r.kw = null; r.kwMiss = null; r.reject = null; r.kwBefore = null; r.crawl = null; clearTimeout(r.kwT); resetAuto(r);
   arm(t);
   const ev = r.el.querySelector('.every'); if (ev) ev.value = String(t.every);
   if (r.wv) { if (waitStart(t)) { r.wv = null; } } else { clearTimeout(startTimers[t.id]); if (!waitStart(t)) load(t); }
@@ -1549,7 +1748,7 @@ function applyAssist(t, src) {
 }
 $('asForm').onsubmit = e => {
   const t = asEditing; if (!t || e.submitter?.value === 'cancel') { asBatch = []; return; }
-  t.as = { target: $('asTarget').value.trim(), keywords: $('asKw').value.trim(), start: $('asStart').value, watch: $('asWatch').value, text: $('asText').value.trim(), cookies: $('asCookies').checked, region: $('asRegion').value.trim(), fillPay: $('asPay').checked, fillLogin: $('asLogin').checked };
+  t.as = { target: $('asTarget').value.trim(), keywords: $('asKw').value.trim(), start: $('asStart').value, watch: $('asWatch').value, text: $('asText').value.trim(), cookies: $('asCookies').checked, region: $('asRegion').value.trim(), fillPay: $('asPay').checked, fillLogin: $('asLogin').checked, autoCart: $('asCart').checked, autoOrder: $('asOrder').checked };
   if (t.as.region) S.opts.region = t.as.region;
   t.every = +$('asEvery').value; t.wallet = $('asWallet').value || undefined;
   const group = asBatch.includes(t) ? asBatch : [t];
@@ -1726,7 +1925,118 @@ async function addToCart(t) {
   setSt(t, { need: 'Adding to cart…' });
   setTimeout(() => classify(t), 2500); // cart drawer/page usually follows; classify reports the stage
   draw();
+  if (t.mode === 'assist' && t.as?.autoCart === true) autoCart(t); // clicked the moment it appeared, not on the next poll
 }
+
+// ---------- auto add to cart and auto checkout (Assisted, both opt-in) ----------
+// These finish the purchase: the size or variant is picked and Add to cart clicked, then Checkout, then the
+// order is placed once the form is complete. The card security code is never stored and terms are never ticked:
+// when a site asks for either, the task tells you and waits, then places the order itself once you've done your part.
+// Clicks Add to cart / Buy now. Returns 'clicked', 'not available' or 'no button'.
+function clickCart() {
+  const vis = el => { const b = el.getBoundingClientRect(); return b.width > 0 && b.height > 0; };
+  const b = [...document.querySelectorAll('button,input[type=submit],a,[role=button]')].find(el => vis(el) && /add to (cart|bag|basket)|buy now|add to order/i.test(((el.innerText || '') + ' ' + (el.value || '') + ' ' + (el.getAttribute('aria-label') || '')).replace(/\s+/g, ' ').trim()));
+  if (!b) return 'no button';
+  if (b.disabled || b.getAttribute('aria-disabled') === 'true' || /sold out|unavailable/i.test(b.innerText || b.value || '')) return 'not available';
+  b.scrollIntoView({ block: 'center' }); b.click(); return 'clicked';
+}
+// From the cart page, clicks the checkout button. Returns 'clicked' or 'no button'.
+function goCheckout() {
+  const vis = el => { const b = el.getBoundingClientRect(); return b.width > 0 && b.height > 0; };
+  const b = [...document.querySelectorAll('button,input[type=submit],a,[role=button]')].find(el => vis(el) && /check\s?out|go to (?:cart|bag)|view (?:cart|bag)/i.test(((el.innerText || '') + ' ' + (el.value || '') + ' ' + (el.getAttribute('aria-label') || '')).replace(/\s+/g, ' ').trim()));
+  if (!b || b.disabled || b.getAttribute('aria-disabled') === 'true') return 'no button';
+  b.click(); return 'clicked';
+}
+// Looks at a checkout form: are required fields still empty, is the card security code missing, are there terms to
+// accept, and is there a pressable order button? Read-only; the click itself is in clickOrder.
+function orderState() {
+  const vis = el => { const b = el.getBoundingClientRect(); return b.width > 0 && b.height > 0; };
+  const label = el => ((el.name || '') + ' ' + (el.id || '') + ' ' + (el.autocomplete || '') + ' ' + (el.placeholder || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.labels && el.labels[0] ? el.labels[0].textContent : '')).toLowerCase();
+  const fields = [...document.querySelectorAll('input,select')].filter(i => vis(i) && !i.disabled && !i.readOnly && !/hidden|button|submit|checkbox|radio|file/.test(i.type));
+  // Required fields, plus the fields every checkout needs even when the page doesn't mark them required.
+  const needed = fields.filter(i => i.required || i.getAttribute('aria-required') === 'true' || /name|address|street|city|zip|postal|state|country|email|phone|card|cc-|expir/i.test(label(i)));
+  const empty = needed.filter(i => !String(i.value || '').trim());
+  const cvv = fields.some(i => /cvv|cvc|security.?code|csc/.test(label(i)) && !String(i.value || '').trim());
+  const terms = [...document.querySelectorAll('input[type=checkbox]')].filter(c => vis(c) && !c.checked && (c.required || /terms|conditions|agree|consent/.test(label(c))));
+  const str = el => ((el.innerText || '') + ' ' + (el.value || '') + ' ' + (el.getAttribute('aria-label') || '')).replace(/\s+/g, ' ').trim();
+  const b = [...document.querySelectorAll('button,input[type=submit],a,[role=button]')].find(el => vis(el) && /(place|submit|complete|confirm|finish)[\s\S]{0,30}(order|purchase|payment)|^pay$|pay now|order now/i.test(str(el)));
+  return { cvv, terms: terms.length, ready: !!b && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && !empty.length && !cvv && !terms.length };
+}
+// Clicks Place order / Pay now. Only called when orderState said the form is complete.
+function clickOrder() {
+  const vis = el => { const b = el.getBoundingClientRect(); return b.width > 0 && b.height > 0; };
+  const str = el => ((el.innerText || '') + ' ' + (el.value || '') + ' ' + (el.getAttribute('aria-label') || '')).replace(/\s+/g, ' ').trim();
+  const b = [...document.querySelectorAll('button,input[type=submit],a,[role=button]')].find(el => vis(el) && /(place|submit|complete|confirm|finish)[\s\S]{0,30}(order|purchase|payment)|^pay$|pay now|order now/i.test(str(el)));
+  if (!b) return 'no button';
+  if (b.disabled || b.getAttribute('aria-disabled') === 'true') return 'not ready';
+  b.click(); return 'clicked';
+}
+const sizeWant = t => (String((t.as || {}).keywords || '').match(/\b(?:size|sz)\s*:?\s*([\w.\/]+)/i) || [])[1] || t.variant || '';
+// One add-to-cart attempt: pick the size or variant, click Add to cart, then look again so the new
+// stage (usually the cart) is noticed even though nothing new loaded. At most one click per page.
+async function autoCart(t) {
+  const r = rt[t.id], a = t.as || {};
+  if (t.mode !== 'assist' || a.autoCart !== true || !r?.wv || r.hold || t.paused || inQueue(t)) return false;
+  const page = r.st.live || t.url;
+  if (r.cartAt === page || r.cartBusy || r.st.state !== 'loaded') return false;
+  if (r.kw && r.kw !== 'found') return false; // still looking for the product; never click on a candidate page
+  r.cartBusy = true;
+  try {
+    const sz = sizeWant(t);
+    if (sz) {
+      let got = ''; try { got = await r.wv.executeJavaScript(`(${pickVariant.toString()})(${JSON.stringify(sz)})`); } catch (e) {}
+      if (got === 'sold out') { if (r.cartWait !== page) { r.cartWait = page; log(t, `size ${sz} is sold out; it will be added when it comes back`, true); } return false; }
+      if (got === 'not found') { if (r.cartWait !== page) { r.cartWait = page; log(t, `size ${sz} not on this page yet`, true); } return false; }
+      if (r.cartPick !== page) { r.cartPick = page; log(t, `size ${sz} picked`); }
+    }
+    let res = ''; try { res = await r.wv.executeJavaScript(`(${clickCart.toString()})()`); } catch (e) {}
+    if (res === 'clicked') {
+      r.cartAt = page; r.cartWait = null;
+      log(t, 'added to cart' + (sz ? ' (size ' + sz + ')' : ''));
+      need(t, 'Added to cart', 'stock');
+      setTimeout(() => classify(t).catch(() => {}), 2500);
+      return true;
+    }
+    if (res === 'not available' && r.cartWait !== page) { r.cartWait = page; log(t, 'Add to cart is not available yet; it will be clicked when it is', true); }
+    return false;
+  } finally { r.cartBusy = false; }
+}
+// The checkout half: cart page → click Checkout; complete form → place the order; order page → tell you.
+async function autoOrderStep(t) {
+  const r = rt[t.id], a = t.as || {};
+  if (t.mode !== 'assist' || a.autoOrder !== true || !r?.wv || t.paused || r.hold || inQueue(t) || r.st.state !== 'loaded') return;
+  const s = r.st, page = s.live || t.url;
+  const reclass = () => setTimeout(() => classify(t).catch(() => {}), 2500); // pick up the new page's stage
+  if (s.stage === 'cart') {
+    if (r.coAt === page) return;
+    let res = ''; try { res = await r.wv.executeJavaScript(`(${goCheckout.toString()})()`); } catch (e) {}
+    if (res === 'clicked') { r.coAt = page; log(t, 'going to checkout'); reclass(); }
+    else if (r.coMiss !== page) { r.coMiss = page; log(t, 'no checkout button on this page yet', true); }
+  } else if (s.stage === 'checkout' || s.stage === 'filling') {
+    if (r.orderedAt === page || r.orderBusy) return;
+    r.orderBusy = true;
+    try {
+      let st = null; try { st = await r.wv.executeJavaScript(`(${orderState.toString()})()`); } catch (e) {}
+      if (!st) return;
+      if (st.terms && r.termsAsk !== page) { r.termsAsk = page; need(t, 'Accept the terms yourself; the order will be placed for you'); }
+      if (st.cvv && r.cvvAsk !== page) { r.cvvAsk = page; need(t, 'Type the card security code; the order will be placed for you'); }
+      if (!st.ready) return;
+      let res = ''; try { res = await r.wv.executeJavaScript(`(${clickOrder.toString()})()`); } catch (e) {}
+      if (res === 'clicked') { r.orderedAt = page; log(t, 'placed the order'); reclass(); }
+    } finally { r.orderBusy = false; }
+  } else if (s.stage === 'confirmed' && r.orderDone !== true) {
+    r.orderDone = true; need(t, 'Order placed', 'stock'); log(t, 'order confirmed on the page');
+  }
+}
+// Runs every few seconds for Assisted tasks with auto add / auto checkout on: drop pages change without loading
+// anything new, so the stages are re-checked on a timer (each step keeps its own once-per-page guard).
+async function autoSteps(t) {
+  const r = rt[t.id], a = t.as || {};
+  if (t.mode !== 'assist' || !r?.wv || t.paused || r.hold || inQueue(t) || r.st.state !== 'loaded') return;
+  if (a.autoCart === true && r.st.stage === 'product' && Date.now() - (r.cartTry || 0) > 6000) { r.cartTry = Date.now(); await autoCart(t); }
+  await autoOrderStep(t);
+}
+const resetAuto = r => { r.cartAt = r.cartTry = r.cartWait = r.cartPick = r.coAt = r.coMiss = r.orderedAt = r.cvvAsk = r.termsAsk = null; r.orderDone = r.orderBusy = false; };
 const inQueue = t => rt[t.id]?.st.stage === 'queue';
 const isBlocked = t => rt[t.id]?.st.stage === 'blocked';
 async function kwStep(t) {
@@ -1802,7 +2112,7 @@ async function kwStep(t) {
 // Start / stop assisted tasks. Each task runs on its own timers, so all of them work at the same time, minimized or not.
 function startAssist(t, paced) {
   const r = rt[t.id]; if (!r) return;
-  t.paused = false; clearTimeout(r.kwT); r.kw = null; r.crawl = null; r.kwMiss = null; r.reject = null; r.kwBefore = null; r.base = null; r.filled = null; r.st.need = '';
+  t.paused = false; clearTimeout(r.kwT); r.kw = null; r.crawl = null; r.kwMiss = null; r.reject = null; r.kwBefore = null; r.base = null; r.filled = null; r.st.need = ''; resetAuto(r);
   arm(t);
   if (waitStart(t)) return;
   // Starting a whole group at once takes turns per site, like every other bulk load; one task starts now.
@@ -1841,10 +2151,8 @@ let feedWv = null, feedItems = [], feedSeen = new Set(JSON.parse(localStorage.ge
 const feedUrl = a => /^https?:\/\//.test(a) ? a : 'https://x.com/' + a.replace(/^@/, '');
 function feedView() {
   if (feedWv) return feedWv;
-  feedWv = document.createElement('webview');
-  feedWv.setAttribute('partition', 'persist:task-xfeed'); // its own profile: sign in to X here once
-  feedWv.setAttribute('webpreferences', 'backgroundThrottling=no');
-  feedWv.className = 'feedwv'; feedWv.src = feedUrl(F.accounts[0] || 'home');
+  feedWv = newWebview('persist:task-xfeed', 'feedwv'); // its own profile: sign in to X here once
+  feedWv.src = feedUrl(F.accounts[0] || 'home');
   feedWv.addEventListener('context-menu', e => webMenu(feedWv, e.params, true));
   document.body.appendChild(feedWv); placeFeed();
   return feedWv;
@@ -1956,7 +2264,7 @@ ctxEl.addEventListener('click', e => { const b = e.target.closest('[data-ctx]');
 document.addEventListener('mousedown', e => { if (!ctxEl.contains(e.target)) ctxEl.hidden = true; }, true);
 document.addEventListener('keydown', e => { if (e.key === 'Escape') ctxEl.hidden = true; });
 window.addEventListener('blur', () => { if (!ctxActs.length) return; ctxEl.hidden = true; });
-window.msmCtx = (id, params) => { const w = id === 'xfeed' ? feedWv : document.querySelector(`#pane-${id} webview`); webMenu(w, params, id === 'xfeed'); }; // for tests
+window.msmCtx = (id, params) => { const w = id === 'xfeed' ? feedWv : document.querySelector(`#pane-${id} webview, #pane-${id} .camouview`); webMenu(w, params, id === 'xfeed'); }; // for tests
 
 const clean = l => /^https?:\/\/t\.co\//.test(l.href) && /[a-z0-9-]+\.[a-z]/i.test(l.label) ? (/^https?:/.test(l.label) ? l.label : 'https://' + l.label).replace(/…$/, '') : l.href;
 function drawFeed() {
@@ -2302,8 +2610,10 @@ function maxRunMem() {
   $('maxRunMem').textContent = v ? `About ${(v * per / 1024).toFixed(v * per >= 10240 ? 0 : 1)} GB of memory with ${v} open (${per} MB each, ${ms.length ? 'measured on this computer' : 'typical'}), plus about 300 MB for the app.${v * per > 8192 ? ' Make sure your computer has that much free.' : ''}` : 'No limit: each open browser uses about ' + per + ' MB.';
 }
 $('optMaxRun').value = String(S.opts.maxRun); maxRunMem(); $('optMaxRun').oninput = maxRunMem; $('optMaxRun').onchange = () => { maxRunMem(); S.opts.maxRun = +$('optMaxRun').value; save(); log(null, `Browsers open at once: ${S.opts.maxRun || 'no limit'}`); enforce(); draw(); };
+if ($('optEngine')) { $('optEngine').value = S.opts.engine || ''; $('optEngine').onchange = () => { S.opts.engine = $('optEngine').value; save(); applyEngine(); }; }
 $('optSolveDock').checked = S.opts.solveDock !== false; $('optSolveDock').onchange = () => { S.opts.solveDock = $('optSolveDock').checked; save(); };
 $('optShare').checked = S.opts.share !== false; $('optShare').onchange = () => { S.opts.share = $('optShare').checked; save(); log(null, 'Shared checks ' + (S.opts.share ? 'on' : 'off')); draw(); };
+$('optUnique').checked = S.opts.unique !== false; $('optUnique').onchange = () => { S.opts.unique = $('optUnique').checked; save(); log(null, 'Fingerprint variety ' + (S.opts.unique !== false ? 'on: each task presents as its own device (stable per task)' : 'off: every task presents the same')); if (S.opts.unique !== false) S.tasks.forEach(t => applyIdent(t)); draw(); };
 $('optFreePaused').checked = !!S.opts.freePaused; $('optFreePaused').onchange = () => { S.opts.freePaused = $('optFreePaused').checked; save(); if (S.opts.freePaused) S.tasks.filter(t => t.paused && rt[t.id]?.wv && !rt[t.id].hold).forEach(t => { closeBrowser(t); setSt(t, { state: '' }); }); admit(); draw(); };
 for (const [id, k] of [['optConc', 'concurrency'], ['optTimeout', 'timeout'], ['optSiteConc', 'siteConc'], ['optSiteGap', 'siteGap']]) { if (!$(id)) continue; $(id).value = String(S.opts[k]); $(id).onchange = () => { S.opts[k] = +$(id).value; save(); pump(); }; }
 $('notesClear').onclick = () => { NOTES = []; localStorage.setItem('msmNotes', '[]'); draw(); };
@@ -2509,7 +2819,7 @@ $('n-variant').oninput = () => { $('n-varhint').textContent = $('n-variant').val
 // The settings a task or the form carries, without the product itself
 function formCfg() {
   const mon = {}; if ($('n-stock').checked) mon.stock = true; if ($('n-drop').checked) mon.drop = true;
-  return { every: +$('n-every').value, prio: $('n-prio').value, mon, retailer: $('n-retailer').value.trim(), variant: $('n-variant').value.trim(), group: $('n-group').value.trim(), mode: $('n-mode').value, qty: Math.max(1, Math.min(100, +$('n-qty').value || 1)) };
+  return { every: +$('n-every').value, prio: $('n-prio').value, mon, retailer: $('n-retailer').value.trim(), variant: $('n-variant').value.trim(), group: $('n-group').value.trim(), mode: $('n-mode').value, qty: Math.max(1, Math.min(200, +$('n-qty').value || 1)) };
 }
 function taskCfg(t) { return { every: +t.every || 0, prio: t.prio || 'normal', mon: { ...(t.mon || {}) }, retailer: t.retailer || '', variant: t.variant || '', group: t.group === 'Main' ? '' : t.group, mode: t.mode === 'assist' ? 'assist' : 'manual', as: t.as ? { ...t.as, start: '' } : undefined }; }
 // Applies a configuration to a task that add() just made.
@@ -2526,7 +2836,7 @@ $('newForm').onsubmit = e => {
   e.preventDefault();
   const url = norm($('n-url').value); if (!url) { $('newMsg').textContent = $('n-url').value.trim() ? 'That isn\'t a web address. Paste a link that starts with http:// or https://.' : 'Paste the product link first.'; $('n-url').focus(); return; }
   const old = S.tasks.find(x => x.id === $('n-replace').value);
-  const c = formCfg(), want = old ? 1 : Math.max(1, Math.min(100, +$('n-qty').value || 1)), n = want;
+  const c = formCfg(), want = old ? 1 : Math.max(1, Math.min(200, +$('n-qty').value || 1)), n = want;
   const base = $('n-name').value.trim(), made = [];
   if (old) { // Replace: same settings as the old task (the form starts from them), plus its checkout profile, zoom, alerts, mute and stop time
     const nt = replaceTask(old, () => { const t = add(base || old.name, url, c.every, c.group, c.mode); if (!t) return null; setup(t, { ...taskCfg(old), ...c, as: old.as ? { ...old.as, start: '' } : undefined });
@@ -2651,8 +2961,9 @@ async function checkEnv(t) {
 }
 
 // ---------- isolation, browser environment and connection diagnostics (read-only) ----------
-// These report what each task's browser actually presents and how its profile is kept apart. Nothing here changes or
-// varies an identifier: every task is the same browser on the same computer, and the checks flag anything that isn't.
+// These report what each task's browser actually presents and how its profile is kept apart. Each task's cookies,
+// storage and cache are always its own; with fingerprint variety on (the default) each task also presents slightly
+// different cores, memory, languages, screen and canvas noise by design. The checks flag anything that isn't that.
 let NETS = {};
 async function pollNet() { if (API.netStats) NETS = (await API.netStats().catch(() => null)) || NETS; }
 function envProbe() { // runs inside a task page and only reads
@@ -2737,16 +3048,17 @@ setInterval(() => {
   for (const t of S.tasks) { const r = rt[t.id]; if (r?.st.captcha && Date.now() - (r.capSeen || 0) > 8000) setSt(t, { captcha: '' }); }
   checkTimeouts(); checkSchedules(); admit();
   for (const t of S.tasks) { const r = rt[t.id]; if (!r?.stats || t.paused) continue; r.stats.alive = (r.stats.alive || 0) + 1; if (r.wv && !r.hold && !r.st.err && !r.retryAt && r.st.state !== 'waiting') r.stats.up = (r.stats.up || 0) + 1; } // uptime, in seconds
-  if (tick % 5 === 0) { recheckHolds(); pollMetrics(); pollNet(); }
+  if (tick % 5 === 0) { recheckHolds(); pollMetrics(); pollNet(); S.tasks.forEach(t => autoSteps(t).catch(() => {})); }
   if (tick % 60 === 30) sessionHealth();
   if (tick % 15 === 0 && API.proxyGet && PX) API.proxyGet().then(p => { PX = p; drawProxy(); }).catch(() => {});
-  if (document.hasFocus() && document.activeElement?.tagName === 'WEBVIEW') lastAct = Date.now(); // typing or clicking inside a task
+  if (document.hasFocus() && (document.activeElement?.tagName === 'WEBVIEW' || document.activeElement?.classList?.contains('camouview'))) lastAct = Date.now(); // typing or clicking inside a task
   if (S.opts.pin && +S.opts.lockAfter && !locked && Date.now() - lastAct > S.opts.lockAfter * 60000) lockApp();
   $('clock').textContent = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
   if (++tick % 5 === 0) draw();
   if (tick % 10 === 0 && page === 'profiles') profInfo();
 }, 1000);
 
+await initEngine(); // pick the browser engine (CamouBrowser when installed, or the built-in browser)
 S.tasks.forEach(t => build(t));
 setTimeout(() => finishWipes().catch(() => {}), 3000); // finish deletes the app closed before
 if (S.opts.pin) lockApp(); else await loadSecure();

@@ -23,7 +23,7 @@ const inPage = (name, js, gesture) => win.evaluate(([id, js, g]) => document.que
 const ready = name => until(async () => (await inPage(name, 'location.pathname + document.readyState')).endsWith('complete'), 15000, name + ' loaded');
 
 async function launch() {
-  app = await _electron.launch({ executablePath: require('electron'), args: [path.join(__dirname, '..', 'main.js'), ...flags, '--proxy-bypass-list=127.0.0.1'], env: { ...process.env, MSM_LOCAL_UI: '1', MSM_USER_DATA: dataDir } });
+  app = await _electron.launch({ executablePath: require('electron'), args: [path.join(__dirname, '..', 'main.js'), ...flags, '--proxy-bypass-list=127.0.0.1'], env: { ...process.env, MSM_ENGINE: 'electron', MSM_LOCAL_UI: '1', MSM_USER_DATA: dataDir } });
   win = await app.firstWindow();
   win.on('dialog', d => d.accept());
   await win.waitForSelector('#sTotal'); await win.waitForFunction(() => window.msmDebug && window.msmDiag);
