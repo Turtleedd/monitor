@@ -1098,11 +1098,17 @@ function deferTask(t) {
 // once when it is fresh; if the leader's page is open but its reading is stale/absent, a
 // DOM re-read (no request) applies to every follower. Tentative deferral in build() runs
 // before setup() sets alerts, so seeding waits for monOn — setup() seeds then.
-function seedFromLeader(t) {
+// freshOnly: only hand over a fresh reading the follower doesn't have yet (never re-reads the leader's page). Used every
+// second by reconcileShared, for a follower that was deferred before its leader had a reading (or behind another leader):
+// a leader that holds its page (Assisted at "Ready to add to cart") may not read again for a long time, and the follower
+// would otherwise show nothing until then.
+function seedFromLeader(t, freshOnly) {
   const r = rt[t.id]; if (!r?.deferred || t.paused || !+t.every || !monOn(t)) return;
   const ld = leaderOf(t); if (!ld) return;
   const fresh = ld.last?.at && Date.now() - ld.last.at <= Math.max(120000, (+ld.every || 60) * 2000);
-  if (fresh && ld.last.url && !(t.last?.at >= ld.last.at)) {
+  if (freshOnly && !fresh) return;
+  if (fresh && ld.last.url && !(t.last?.at >= ld.last.at) && r.seededAt !== ld.last.at) {
+    r.seededAt = ld.last.at; // applyReading is async: never hand the same reading over twice (alerts would fire twice)
     const p = rt[ld.id]?.prod || { ...ld.last, sizes: ld.last.sizes || [] };
     applyReading(t, p, ld.last.url, retailerSpec(ld), ld).then(() => { saveSoon(); draw(); }).catch(() => {});
   } else if (!fresh && rt[ld.id]?.wv && rt[ld.id].st.stage === 'product' && !rt[ld.id].retryAt) {
@@ -1161,7 +1167,7 @@ function reconcileShared() {
     if (S.opts.share === false || !monitorOnly(t)) { materializeTask(t, S.opts.share === false ? 'shared checks switched off' : 'no longer monitor-only'); continue; }
     // A leader that is merely failing (500/404/timeout/DNS/offline with a retry booked, a Retry-After, a cool-down) is still the
     // leader (leaderOf keeps it): followers wait with it instead of each opening a browser into the same failing page.
-    if (leaderOf(t)) continue;
+    if (leaderOf(t)) { seedFromLeader(t, true); continue; }
     if (hostUntil(t.url) || r.minUntil > now) continue; // restriction: wait for it to lift, don't un-coalesce into it
     // Leader paused/deleted/held (or this task is now designated): promote only the
     // highest-ranked deferred task in the group; the rest stay deferred behind it.
