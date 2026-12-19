@@ -44,8 +44,9 @@ const M = window.MSM; // lib.js: product reading, alert rules, retry backoff, PI
 // Screen (renderer) version. EVERY update bumps this, app/renderer/version.json and CHANGELOG.md together,
 // so the app can always say whether this copy is the latest or an old one. The app shell has its own
 // version (app/package.json, reported by the shell); version.json carries the latest of both.
-const RENDERER_VERSION = '3.5.1';
+const RENDERER_VERSION = '3.6.0';
 const VERSION_HISTORY = [
+  ['3.6.0', 'Every task opens at once again, as before 3.2.1: no page pacing per site and no shared checks by default (each task loads its own page). Saved settings still on the old defaults (2 at once, 3s gap, shared checks on) switch over once; you can turn either back on in Settings. CamouBrowser tasks start together instead of 4 at a time, and the Windows build includes the part CamouBrowser needs ("cannot find package playwright-core" fixed). App download needed for the CamouBrowser fixes.'],
   ['3.5.1', 'Updates reach you on restart: the screen\'s files are now requested by version, so a restart right after an update no longer keeps the previous screen from the browser cache for up to 10 minutes. Sites with pacing off also resume together after a cool-down instead of spread over 2 to 32 seconds. Screen update only.'],
   ['3.5.0', 'Same-site tasks load at once: page pacing (navigations at once, gap) is set per site in Settings → Retailers, for dedicated retailers and any other site your tasks use, including No limit / No gap. A site with pacing off gets all its tasks\' loads at once and their refreshes together. Pokémon Center has no app cap, pacing or session warning and defaults to no pacing. The host-wide 429/503 cool-down and minimum intervals are unchanged. Screen update only.'],
   ['3.4.2', 'Review fixes for shared checks and waits: one leader election for open and shared tasks; a leader that is retrying or backing off keeps its followers waiting (and they go back to the shared check when it recovers); Grid, Reload all, Open in all and Send link wait out cool-downs and Retry-After like any automatic load (only your single Refresh skips them); a finished page is never re-judged by a spinner restart; scheduled leaders do not hold followers; paused-task and Close-paused-browser behaviour restored; coalesced, failure-safe saving; Retry-After up to 7 days, fractional/duplicate values, kept across a restart; 404/410 pages are rechecked without giving up; Pokémon Center stock alerts keep extra followers closed past 2 sessions. App download needed for the shell parts.'],
@@ -79,7 +80,10 @@ if (repairedIds) console.warn(`repaired ${repairedIds} duplicate or invalid task
 // Settings of removed features (Drop alerts, Agent & automation) are dropped from older saved files, along with their local data.
 for (const k of ['feed', 'robots', 'adblock', 'webhook']) delete S.opts?.[k];
 try { ['feedSeen', 'msmSessionLog'].forEach(k => localStorage.removeItem(k)); } catch (e) {}
-S.opts = Object.assign({ retry: { base: 30, max: 600, limit: 8 }, lockAfter: 0, concurrency: 0, siteConc: 2, siteGap: 3, hset: {}, maxRun: 16, freePaused: true, share: true, solveDock: true, solveW: 0, timeout: 60, templates: [], view: { sort: 'prio', group: false }, rset: {}, nk: {}, shop: null, debug: false, sound: false, notify: false, open: true, every: 0, zoom: 1, gridCols: 0, gridScale: 'fit', peekScale: 'fit' }, S.opts);
+S.opts = Object.assign({ retry: { base: 30, max: 600, limit: 8 }, lockAfter: 0, concurrency: 0, siteConc: 0, siteGap: 0, hset: {}, maxRun: 16, freePaused: true, share: false, solveDock: true, solveW: 0, timeout: 60, templates: [], view: { sort: 'prio', group: false }, rset: {}, nk: {}, shop: null, debug: false, sound: false, notify: false, open: true, every: 0, zoom: 1, gridCols: 0, gridScale: 'fit', peekScale: 'fit' }, S.opts);
+// 3.6.0: every task opens at once by default again (as before 3.2.1). Saved settings still on the previous defaults
+// switch over once: per-site pacing 2 at once / 3s gap -> none, shared checks -> off. Custom values are kept.
+if (!S.opts.loadAll360) { if (+S.opts.siteConc === 2 && +S.opts.siteGap === 3) { S.opts.siteConc = 0; S.opts.siteGap = 0; } S.opts.share = false; S.opts.loadAll360 = true; }
 const rt = {}; // runtime state per task id (not saved)
 // Writes every task's still-running Retry-After minimum (and gave-up / reason) so it survives a restart (RETRY_STATE above).
 function persistRetry() {

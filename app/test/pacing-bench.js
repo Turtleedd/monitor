@@ -1,6 +1,7 @@
 // Same-site timing benchmark: N tasks on ONE site start together, and how far apart their page requests reach the site.
 // Usage: xvfb-run -a node test/pacing-bench.js [N=8] [mode=default|site-off|global-off] [delayMs=800]
-//   default    : app defaults (2 navigations at once per site, 3s gap)
+//   default    : app defaults (3.6.0: no per-site pacing)
+//   paced      : the app-wide per-site values set to 2 at once, 3s gap (the 3.2.1–3.5.x default)
 //   site-off   : this site alone set to "No limit / No gap" (Settings → Retailers → Other sites; S.opts.hset)
 //   global-off : the app-wide per-site values set to 0 (affects every site)
 //   pokemon    : the tasks are on www.pokemoncenter.com (a local stand-in via --host-resolver-rules and the test
@@ -40,6 +41,7 @@ if (process.getuid && process.getuid() === 0) flags.push('--no-sandbox');
   const opts = { open: false };
   if (MODE === 'site-off') opts.hset = { '127.0.0.1': { conc: 0, gap: 0 } };
   if (MODE === 'global-off') Object.assign(opts, { siteConc: 0, siteGap: 0 });
+  if (MODE === 'paced') Object.assign(opts, { siteConc: 2, siteGap: 3, loadAll360: true });
   const tasks = Array.from({ length: N }, (_, i) => ({ id: 'b' + i, name: 'Bench ' + i, url: `${url}/p/${i}`, every: 15, zoom: 1, c: i % 8, group: 'Main', mon: { stock: true, drop: true } }));
   fs.writeFileSync(path.join(dataDir, 'tasks.json'), JSON.stringify({ tasks, opts }));
   const app = await _electron.launch({ executablePath: require('electron'), args: [path.join(__dirname, '..', 'main.js'), ...flags, ...net], env: { ...(PC ? Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(https?|all|no)_proxy$/i.test(k))) : process.env), MSM_ENGINE: 'electron', MSM_LOCAL_UI: '1', MSM_USER_DATA: dataDir } });

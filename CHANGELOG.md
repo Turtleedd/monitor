@@ -2,6 +2,12 @@
 
 ## Desktop app
 
+### 3.6.0 every task opens at once again (app + screen: download the new app)
+- **Defaults back to "all at once"** (as before 3.2.1): no per-site pacing (was 2 at once, 3s gap) and shared checks off (same-product duplicates each load their own page). Saved settings still on the old defaults switch over once (`loadAll360`); custom pacing values are kept. Both can be turned back on in Settings.
+- **CamouBrowser starts together:** the shell no longer queues Camoucat launches 4 at a time; "Browsers open at once" is the only bound.
+- **Windows build fix:** `playwright-core` (a peer dependency of `camoucat`) was a devDependency, so electron-packager left it out and CamouBrowser tasks failed with "Cannot find package 'playwright-core'". It's now a runtime dependency.
+- Pokémon Center's own `pace` default is removed: it follows the app-wide/per-site settings like every site (no cap, no session warning).
+
 ### 3.5.1 updates load on restart (screen update)
 - **Root cause:** the screen's files were requested as `?v=14` since 3.4.0, and GitHub Pages lets them be cached for 10 minutes, so a restart soon after an update kept the old screen (seen as "Screen 3.4.2 · Old version" after 3.5.0 went live). They're now requested by the screen version (`?v=3.5.1`), and a test keeps that in step with `RENDERER_VERSION`.
 - **Cool-down end on unpaced sites:** tasks on a site with pacing off resume together when its cool-down or `Retry-After` ends, instead of being spread over 2–32s. Paced sites keep the spread. The cool-down itself is unchanged.

@@ -16,13 +16,9 @@ function configure(c) { Object.assign(cfg, c); }
 const S = new Map(); // key ("task-<id>") -> session
 let genSeq = 0;
 
-// Limit how many Camoucat browsers start at the same moment.
-let starting = 0; const slotWait = [];
-async function slot(fn) {
-  if (starting >= 4) await new Promise(r => slotWait.push(r));
-  starting++;
-  try { return await fn(); } finally { starting--; const n = slotWait.shift(); if (n) n(); }
-}
+// Camoucat browsers start together (no launch queue): tasks you start at once open at once. The app's
+// "Browsers open at once" limit (Settings → Performance) is what bounds how many run.
+const slot = fn => fn();
 
 function info() {
   return new Promise(resolve => {

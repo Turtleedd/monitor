@@ -182,7 +182,7 @@ test('embedded state: formatted prices still count as candidates', async () => {
 test('sessions-per-shopper room: no retailer is capped (Pokémon Center cap removed at the user\'s request)', () => {
   const pc = R.byId('pokemoncenter');
   assert.equal(pc.sessions, undefined);
-  assert.deepEqual(pc.pace, { conc: 0, gap: 0 }, 'Pokémon Center defaults to no pacing: all its tasks load at once until you set otherwise');
+  assert.equal(pc.pace, undefined, 'no Pokémon Center pacing of its own: it follows the app-wide setting (none by default)');
   assert.equal(pc.minEvery, 60);
   for (const id of ['pokemoncenter', 'target', 'walmart', 'bestbuy', 'gamestop', 'shopify', 'generic']) assert.equal(R.sessionRoom(R.byId(id), 50), Infinity, id + ' is never capped');
   // the room calculation itself still works for an entry that names a limit

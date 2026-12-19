@@ -1,5 +1,6 @@
 // Per-site page pacing in the real app: a site set to "No limit / No gap" gets all its tasks' page loads at once and
-// their periodic refreshes together; a site on the defaults (2 at once, 3s gap) is still paced. Uses pacing-bench.js.
+// their periodic refreshes together, and so does a site on the defaults (3.6.0: no pacing); pacing set to 2 at once /
+// 3s gap still paces. Uses pacing-bench.js.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('path');
@@ -12,8 +13,13 @@ test('a site with pacing off: its tasks start their page loads at once and refre
   assert.ok(sec(r.burstFirstToLastRequest) < 1.5, 'startup loads reached the site together: ' + JSON.stringify(r));
   assert.ok(sec(r.refreshRoundSpread) < 1.5, 'refresh round arrived together: ' + JSON.stringify(r));
 });
-test('a site on the default pacing is still paced (2 at once, 3s gap between starts)', () => {
-  const r = bench(4, 'default');
+test('defaults (3.6.0): every task on a site loads at once and refreshes together', () => {
+  const r = bench(6, 'default');
+  assert.ok(sec(r.burstFirstToLastRequest) < 1.5, 'startup loads reached the site together: ' + JSON.stringify(r));
+  assert.ok(sec(r.refreshRoundSpread) < 1.5, 'refresh round arrived together: ' + JSON.stringify(r));
+});
+test('pacing set to 2 at once / 3s gap is still honoured', () => {
+  const r = bench(4, 'paced');
   assert.ok(sec(r.burstFirstToLastRequest) >= 6, 'startup loads took turns: ' + JSON.stringify(r));
   assert.ok(sec(r.refreshRoundSpread) >= 6, 'refreshes took turns: ' + JSON.stringify(r));
 });
