@@ -57,6 +57,7 @@ if (process.getuid && process.getuid() === 0) flags.push('--no-sandbox');
     const A = i => SAME ? [(arr[0] || [])[i], (arr[0] || [])[N + i]].filter(Boolean) : arr[i] || [], F = i => SAME ? [(fin[0] || [])[i]].filter(Boolean) : fin[i] || [];
     await wait(() => tasks.every((_, i) => F(i).length), 60000);
     await wait(() => tasks.every((_, i) => A(i).length >= 2), PC ? 130000 : 60000); // Pokémon Center's minimum interval is 60s
+    if (process.env.BENCH_DEBUG && !A(0).length) console.error('DEBUG', JSON.stringify(await win.evaluate(() => ({ dbg: window.msmDebug(), url: location.href }))).slice(0, 3000));
     const first = tasks.map((_, i) => A(i)[0]).filter(Boolean), done = tasks.map((_, i) => F(i)[0]).filter(Boolean);
     const second = tasks.map((_, i) => A(i)[1]).filter(Boolean);
     const t0 = Math.min(...first), r = v => (v / 1000).toFixed(2) + 's';

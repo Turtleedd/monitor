@@ -127,9 +127,25 @@ function createWindow() {
   win.webContents.on('did-fail-load', (e, code, desc, url, isMain) => {
     if (isMain && !fellBack && url.startsWith(REMOTE_BASE)) { fellBack = true; local(); }
   });
-  const timer = setTimeout(() => { if (!fellBack && win.webContents.getURL() === '') { fellBack = true; local(); } }, 8000);
-  win.loadURL(REMOTE + '?t=' + Date.now(), { extraHeaders: 'pragma: no-cache\n' }).catch(() => {}).finally(() => clearTimeout(timer));
+  const remote = () => {
+    const timer = setTimeout(() => { if (!fellBack && win.webContents.getURL() === '') { fellBack = true; local(); } }, 8000);
+    win.loadURL(REMOTE + '?t=' + Date.now(), { extraHeaders: 'pragma: no-cache\n' }).catch(() => {}).finally(() => clearTimeout(timer));
+  };
+  // A build can ship a newer screen than the live site has yet (a new download before the site is updated): then the
+  // bundled copy is used, so the screen is never older than the app it came with. Unknown/unreachable: the live site.
+  liveScreenOlder().then(older => { if (older) { fellBack = true; local(); } else remote(); });
   wireWindow(win);
+}
+const verParts = v => String(v || '').split('.').map(n => parseInt(n, 10) || 0);
+const verNewer = (a, b) => { const x = verParts(a), y = verParts(b); for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); return false; };
+async function liveScreenOlder() {
+  let bundled = ''; try { bundled = JSON.parse(fs.readFileSync(path.join(__dirname, 'renderer', 'version.json'), 'utf8')).renderer; } catch (e) { return false; }
+  try {
+    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 3000);
+    const res = await net.fetch(REMOTE_BASE + 'version.json?t=' + Date.now(), { signal: ctl.signal, cache: 'no-store' }).finally(() => clearTimeout(t));
+    const live = res.ok ? (await res.json()).renderer : '';
+    return !!live && verNewer(bundled, live);
+  } catch (e) { return false; }
 }
 function wireWindow(win) {
   // If the app's own screen crashes, load it again (tasks, sessions and settings are all on disk).

@@ -6,6 +6,7 @@
 - **Defaults back to "all at once"** (as before 3.2.1): no per-site pacing (was 2 at once, 3s gap) and shared checks off (same-product duplicates each load their own page). Saved settings still on the old defaults switch over once (`loadAll360`); custom pacing values are kept. Both can be turned back on in Settings.
 - **Built-in browser is the default engine.** CamouBrowser (Camoucat) runs only when chosen in Settings → Browser engine; the shell enforces this (`camou-info` reports `forced: 'electron'` unless `opts.engine === 'camou'`), so an older screen can't pick it automatically. The Windows zip is built on Linux, so Camoucat's native module (impit) was the Linux one and every CamouBrowser task failed with "couldn't load native bindings"; this project doesn't maintain the anti-detect engine. The shell also no longer queues Camoucat launches 4 at a time.
 - **Windows build fix:** `playwright-core` (a peer dependency of `camoucat`) was a devDependency, so electron-packager left it out and CamouBrowser tasks failed with "Cannot find package 'playwright-core'". It's now a runtime dependency.
+- **A new download never runs an older screen.** At startup the shell compares its bundled screen with the live site's `version.json` and uses the bundled copy when the live one is older (a release shipped before the site is updated).
 - Pokémon Center's own `pace` default is removed: it follows the app-wide/per-site settings like every site (no cap, no session warning).
 
 ### 3.5.1 updates load on restart (screen update)
