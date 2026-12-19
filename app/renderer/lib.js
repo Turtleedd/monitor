@@ -117,6 +117,23 @@
     return out;
   }
 
+  // ---------- Add to cart click (runs inside the shop's page) ----------
+  // Self-contained (sent as fn.toString()). Clicks the first visible Add to cart button once, the same one
+  // pointAtCart outlines. allowBuy=false is your Add to cart press in the app: "Buy now" never counts.
+  // allowBuy=true is the opt-in Assisted auto add-to-cart, where "Buy now" counts too.
+  // Returns { ok, status: 'clicked' | 'not available' | 'no button', label }.
+  function clickCart(allowBuy) {
+    const vis = el => { const b = el.getBoundingClientRect(); return b.width > 0 && b.height > 0; };
+    const text = el => ((el.innerText || '') + ' ' + (el.value || '') + ' ' + ((el.getAttribute && el.getAttribute('aria-label')) || '')).replace(/\s+/g, ' ').trim();
+    const re = allowBuy ? /add to (cart|bag|basket)|buy now|add to order/i : /add to (cart|bag|basket)|add to order/i;
+    const b = [...document.querySelectorAll('button,input[type=submit],a,[role=button]')].find(el => vis(el) && re.test(text(el)));
+    if (!b) return { ok: false, status: 'no button', label: '' };
+    const label = (text(b) || 'Add to cart').slice(0, 60);
+    if (b.disabled || b.getAttribute('aria-disabled') === 'true' || /sold out|unavailable/i.test(b.innerText || b.value || '')) return { ok: false, status: 'not available', label };
+    b.scrollIntoView({ block: 'center' }); b.click();
+    return { ok: true, status: 'clicked', label };
+  }
+
   // ---------- alert rules ----------
   // prev: the last saved reading (or null). cur: the new reading. mon: the task's alert settings.
   // Returns a list of { kind, msg }. Each rule fires on the change, not on every check.
@@ -195,7 +212,7 @@
   // an older build, a hand-edited tasks.json, or a restored backup). The first task keeps the profile;
   // a repaired task starts with a fresh profile, so profile-derived state is cleared with the old id.
   function repairTaskIds(tasks, make) {
-    const seen = new Set(['xfeed']); // the Drop-alerts profile is persist:task-xfeed
+    const seen = new Set(['xfeed']); // reserved: persist:task-xfeed was the removed Drop-alerts window's profile and may still be on disk
     let changed = 0;
     for (const t of tasks || []) {
       const id = String(t.id || '');
@@ -232,9 +249,12 @@
     return out;
   }
   const ENV_KEYS = { ua: 'user agent', platform: 'platform', uaPlatform: 'client-hint platform', brands: 'client-hint brands', langs: 'languages', tz: 'time zone', screen: 'screen size', cores: 'CPU cores', mem: 'device memory', gpu: 'graphics' };
-  function envDiffs(list) {
-    const out = [];
+  // ignore: ENV_KEYS names that differ per task by design (fingerprint variety varies cores,
+  // memory, languages and screen) and must not be flagged as inconsistencies.
+  function envDiffs(list, ignore) {
+    const out = [], skip = new Set(ignore || []);
     for (const [k, name] of Object.entries(ENV_KEYS)) {
+      if (skip.has(k)) continue;
       const by = new Map(); for (const { t, e } of list || []) { const v = String(e[k] ?? ''); if (!by.has(v)) by.set(v, []); by.get(v).push(t.name); }
       if (by.size > 1) { const [[common]] = [...by.entries()].sort((a, b) => b[1].length - a[1].length); out.push(`Not the same ${name} in every task: ` + [...by.entries()].filter(([v]) => v !== common).map(([v, n]) => `${n.join(', ')} show "${v || 'nothing'}"`).join('; ') + ` (the others "${common || 'nothing'}"). Reload those tasks; if it stays, report it.`); }
     }
@@ -290,17 +310,6 @@
     return { state, shell, renderer, latestShell: latest.shell || '', latestRenderer: latest.renderer || '', shellOld, uiOld,
       label: state === 'latest' ? 'Latest version' : shellOld && uiOld ? 'App + screen update available' : shellOld ? 'App update available' : 'Screen update available — reload the app' };
   }
-  // Product keywords from a drop post: drop links, mentions, hashtags and drop/queue
-  // filler words, keep the first few meaningful words. The target link's own words are
-  // preferred by the finder; this is only a fallback when the link has no product slug.
-  const DROP_WORDS = new Set(['queue', 'waiting', 'room', 'live', 'now', 'drop', 'drops', 'restock', 'restocked', 'available', 'in', 'stock', 'link', 'links', 'shop', 'buy', 'get', 'yours', 'today', 'tomorrow', 'alert', 'alerts', 'release', 'released', 'launch', 'launched', 'new', 'the', 'a', 'an', 'and', 'for', 'at', 'on', 'to', 'of', 'is', 'are', 'go', 'hurry', 'before', 'gone', 'sold', 'out', 'just', 'check', 'open', 'closed', 'starts', 'ends', 'soon']);
-  function keywordsFromText(text) {
-    const words = String(text || '').replace(/https?:\/\/\S+/gi, ' ').replace(/[@#][\w-]+/g, ' ')
-      .toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').split(/[^a-z0-9.]+/)
-      .map(w => w.replace(/^\.+|\.+$/g, '')).filter(w => w.length > 1 && !DROP_WORDS.has(w) && !/^\d+$/.test(w));
-    return [...new Set(words)].slice(0, 8).join(' ');
-  }
-
   // ---------- robots.txt (finder crawl respect) ----------
   function parseRobots(text) {
     const groups = []; let cur = null;
@@ -323,23 +332,7 @@
     }
     return !best || best.allow;
   }
-  // ---------- one config object (export/import) ----------
-  const CONFIG_KEYS = { concurrency: 'number', siteConc: 'number', siteGap: 'number', maxRun: 'number', timeout: 'number', share: 'boolean', freePaused: 'boolean', sound: 'boolean', notify: 'boolean', open: 'boolean', debug: 'boolean', robots: 'boolean', adblock: 'boolean', webhook: 'string' };
-  function validateConfig(obj) {
-    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { ok: false, errors: ['config must be a JSON object'], value: {} };
-    const errors = [], value = {};
-    for (const [k, v] of Object.entries(obj)) {
-      if (!(k in CONFIG_KEYS)) { errors.push('unknown setting: ' + k); continue; }
-      if (typeof v !== CONFIG_KEYS[k]) { errors.push(k + ' must be a ' + CONFIG_KEYS[k]); continue; }
-      if (k === 'webhook' && v && !/^https:\/\//.test(v)) { errors.push('webhook must be an https URL'); continue; }
-      const range = { concurrency: [0, 50], siteConc: [1, 10], siteGap: [1, 120], maxRun: [1, 64], timeout: [10, 600] }[k];
-      if (range && (v < range[0] || v > range[1])) { errors.push(k + ' must be between ' + range[0] + ' and ' + range[1]); continue; }
-      value[k] = v;
-    }
-    return { ok: !errors.length, errors, value };
-  }
-  const exportConfig = opts => Object.fromEntries(Object.keys(CONFIG_KEYS).filter(k => opts && k in opts).map(k => [k, opts[k]]));
 
-  const M = { readProduct, productAlerts, sizeKey, availability, uniqueId, repairTaskIds, envIssues, envDiffs, osOfUA, money, backoffDelay, dur, hashPin, makePin, checkPin, compareVersions, versionStatus, keywordsFromText, parseRobots, robotsAllowed, validateConfig, exportConfig };
+  const M = { readProduct, clickCart, productAlerts, sizeKey, availability, uniqueId, repairTaskIds, envIssues, envDiffs, osOfUA, money, backoffDelay, dur, hashPin, makePin, checkPin, compareVersions, versionStatus, parseRobots, robotsAllowed };
   if (typeof module === 'object' && module.exports) module.exports = M; else root.MSM = M;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

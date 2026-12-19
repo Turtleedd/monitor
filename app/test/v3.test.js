@@ -1,5 +1,5 @@
 // 3.0 workflows in the real app: website setup and manual intervention, crash recovery, network interruption,
-// notifications, diagnostics, measurements and safe saving.
+// notifications, diagnostics and safe saving.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -134,18 +134,14 @@ test('dashboard: totals, paused, attention, availability changes and health', as
   await until(async () => +(await win.locator('#sPaused').innerText()) === 1, 5000, 'paused count');
   assert.equal(+(await win.locator('#sTotal').innerText()), saved().tasks.length);
   assert.match(await win.locator('#health').innerText(), /error|Direct connection/);
-  assert.match(await win.locator('#health').innerText(), /App memory \d+ MB/);
-});
-
-test('analytics: real measurements per task, including browser memory and CPU', async () => {
-  await win.click('#nav [data-page=activity]'); await win.click('#subnav [data-page=stats]');
-  await until(async () => /\d+ MB/.test(await win.locator('#statRows').innerText()), 15000, 'per-task memory');
-  const top = await win.locator('#statTop').innerText();
-  assert.match(top, /Avg response\s+\d+\.\d\ds/i); assert.match(top, /Memory\s+\d+ MB/i);
+  assert.match(await win.locator('#health').innerText(), /\d+ checks? this session/);
+  assert.equal(await win.locator('#subnav [data-page=stats], #page-stats, #page-alerts, #clock').count(), 0, 'Analytics, Drop alerts and the clock are gone');
 });
 
 test('diagnostics: debug trace, and an exported report without secrets', async () => {
-  await win.click('#nav [data-page=settings]'); await win.check('#optDebug');
+  await win.click('#nav [data-page=settings]');
+  if (!(await win.locator('#diagBox').evaluate(d => d.open))) await win.click('#diagBox > summary'); // Diagnostics is collapsed by default
+  await win.check('#optDebug');
   await add('Secret', S.url + '/product/cap?token=abc123secret&email=me@example.com');
   await until(async () => task('Secret').last, 20000, 'loaded');
   await row('Secret').locator('td').nth(1).click(); await win.click('#histTech summary');
@@ -160,7 +156,8 @@ test('diagnostics: debug trace, and an exported report without secrets', async (
 test('queue-to-cart: a received link waits in the queue, finds the product, Add to cart is your click', async () => {
   await add('QueueBox', S.url + '/product/cap');
   const url = S.url + '/queue/drop';
-  await win.evaluate(([id, url]) => window.msmArmLink(id, url, 'Elite Trainer Box live now, queue open'), [task('QueueBox').id, url]);
+  // This link's address has no product words, so the task's own Assisted keywords (kept when a link arrives) drive the finder.
+  await win.evaluate(([id, url]) => window.msmArmLink(id, url, 'elite trainer box'), [task('QueueBox').id, url]);
   await until(async () => /In queue/.test(await status('QueueBox')), 20000, 'standing in the queue');
   const armed = task('QueueBox');
   assert.equal(armed.mode, 'assist'); assert.equal(armed.as.target, url); assert.match(armed.as.keywords, /elite trainer box/);
@@ -172,11 +169,12 @@ test('queue-to-cart: a received link waits in the queue, finds the product, Add 
 
 test('version status: app + screen versions and history are shown, offline never claims latest', async () => {
   const v = await win.evaluate(() => window.msmVersion());
-  assert.equal(v.renderer, '3.3.0');
-  assert.match(await win.locator('#ver').innerText(), /Screen 3\.3\.0/);
+  assert.equal(v.renderer, '3.4.0');
+  assert.match(await win.locator('#ver').innerText(), /Screen 3\.4\.0/);
   await win.click('#nav [data-page=settings]');
+  if (!(await win.locator('#verBox').evaluate(d => d.open))) await win.click('#verBox > summary'); // version history is collapsed by default
   assert.match(await win.locator('#verHistory').innerText(), /3\.2\.3/);
-  assert.match(await win.locator('#verNow').innerText(), /screen 3\.3\.0/);
+  assert.match(await win.locator('#verNow').innerText(), /screen 3\.4\.0/);
 });
 
 test('safe saving: a damaged task file is recovered from the last good copy on restart', async () => {

@@ -101,14 +101,16 @@ test('changed layout: the generic reader stands in and the integration is flagge
   await until(async () => task('PC')?.last?.price === 44.99, 25000, 'fallback reading');
   const notes = await win.evaluate(() => JSON.parse(localStorage.getItem('msmNotes') || '[]'));
   assert.ok(notes.some(n => n.kind === 'integration' && /layout may have changed/.test(n.text)), 'flagged');
-  await win.click('#nav [data-page=activity]'); await win.click('#subnav [data-page=stats]');
-  await until(async () => /Layout changed/.test(await win.locator('#rhRows').innerText()), 5000, 'health shown');
-  assert.match(await win.locator('#rhRows').innerText(), /Best Buy[\s\S]*Working/);
+  await win.click('#nav [data-page=settings]'); // integration health lives in Settings → Retailers
+  if (!(await win.locator('#rsBox').evaluate(d => d.open))) await win.click('#rsBox > summary'); // under Advanced, collapsed by default
+  await until(async () => /Layout changed/.test(await win.locator('#rsRows').innerText()), 5000, 'health shown');
+  assert.match(await win.locator('#rsRows').innerText(), /Best Buy[\s\S]*?Working/);
   S.state.layout = 'normal';
 });
 
 test('retailer settings: minimum interval and compatibility are shown and enforced', async () => {
   await win.click('#nav [data-page=settings]');
+  if (!(await win.locator('#rsBox').evaluate(d => d.open))) await win.click('#rsBox > summary'); // under Advanced, collapsed by default
   const row = win.locator('#rsRows tr', { hasText: 'Pokémon Center' });
   assert.match(await row.innerText(), /1m \(default\)[\s\S]*limits sessions per shopper \(about 2\)[\s\S]*never blocks/);
   await win.click('#nav [data-page=tasks]');

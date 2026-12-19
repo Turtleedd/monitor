@@ -1,4 +1,4 @@
-// Unit tests for renderer/lib.js (alert rules, retry backoff, PIN hashing). Run: npm test
+// Unit tests for renderer/lib.js (alert rules, Add to cart click, retry backoff, PIN hashing). Run: npm test
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const M = require('../renderer/lib.js');
@@ -82,6 +82,9 @@ test('browser presentation: inconsistencies and cross-task differences are flagg
   const diffs = M.envDiffs([{ t: { name: 'A' }, e: good }, { t: { name: 'B' }, e: { ...good, tz: 'Europe/London', dpr: 2 } }]);
   assert.equal(diffs.length, 1);
   assert.match(diffs.join(' '), /time zone/); assert.doesNotMatch(diffs.join(' '), /display scaling/, 'dpr follows pane zoom and must not be compared');
+  const varied = [{ t: { name: 'A' }, e: good }, { t: { name: 'B' }, e: { ...good, langs: 'fr-CA, fr', screen: '2560×1440', cores: 16, mem: 16 } }];
+  assert.deepEqual(M.envDiffs(varied, ['langs', 'screen', 'cores', 'mem']), [], 'deliberate fingerprint variety is not flagged');
+  assert.ok(M.envDiffs(varied).length >= 4, 'without the ignore list the same differences are flagged');
 });
 
 test('versions: latest, update available, and unknown are told apart', () => {
@@ -95,9 +98,41 @@ test('versions: latest, update available, and unknown are told apart', () => {
   assert.equal(M.versionStatus({ shell: '3.2.0', renderer: '3.2.3' }, null).state, 'unknown', 'no check, no false "latest"');
 });
 
-test('drop post keywords keep the product, drop the filler', () => {
-  assert.equal(M.keywordsFromText('LIVE NOW: Pokémon Elite Trainer Box restock, queue is open https://t.co/abc #pokemon @shop'), 'pokémon elite trainer box'.normalize('NFKD').replace(/[\u0300-\u036f]/g, ''));
-  assert.equal(M.keywordsFromText('queue waiting room live now'), '');
+// clickCart runs inside a task page from its source text (fn.toString()), so it is run here the same way, in a
+// separate context with only a fake `document`: that also proves it is self-contained.
+const vm = require('node:vm');
+const btn = (text, o = {}) => ({ innerText: text, value: '', disabled: !!o.disabled, clicked: false, attrs: o.attrs || {},
+  getBoundingClientRect: () => ({ width: o.hidden ? 0 : 120, height: o.hidden ? 0 : 40 }), getAttribute(k) { return this.attrs[k] ?? null; },
+  scrollIntoView() {}, click() { this.clicked = true; } });
+const cartOn = (els, allowBuy) => vm.runInNewContext(`(${M.clickCart.toString()})(${allowBuy})`, { document: { querySelectorAll: () => els } });
+
+test('Add to cart you press never clicks Buy now; the opt-in auto add-to-cart may', () => {
+  const buy = btn('Buy now'), add = btn('Add to cart');
+  const manual = cartOn([buy, add], false);
+  assert.equal(manual.status, 'clicked'); assert.equal(manual.ok, true); assert.equal(manual.label, 'Add to cart');
+  assert.equal(add.clicked, true); assert.equal(buy.clicked, false, 'Buy now untouched');
+  const onlyBuy = btn('Buy now');
+  assert.deepEqual({ ...cartOn([onlyBuy], false) }, { ok: false, status: 'no button', label: '' }, 'only Buy now: nothing to press');
+  assert.equal(onlyBuy.clicked, false);
+  const auto = cartOn([onlyBuy], true);
+  assert.equal(auto.status, 'clicked'); assert.equal(onlyBuy.clicked, true);
+});
+
+test('ui.js has one clickCart: your press passes false, the opt-in auto add-to-cart passes true', () => {
+  const ui = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'renderer', 'ui.js'), 'utf8');
+  assert.doesNotMatch(ui, /function\s+clickCart\b/, 'no local copy that could shadow (hoist over) the shared one');
+  assert.equal(ui.split('M.clickCart.toString()})(false)').length - 1, 1);
+  assert.equal(ui.split('M.clickCart.toString()})(true)').length - 1, 1);
+});
+
+test('Add to cart: no button and a disabled or sold-out button are failures, not clicks', () => {
+  assert.equal(cartOn([btn('Add to wishlist'), btn('Add to cart', { hidden: true })], false).status, 'no button');
+  assert.equal(cartOn([], true).ok, false);
+  for (const b of [btn('Add to cart', { disabled: true }), btn('Add to bag', { attrs: { 'aria-disabled': 'true' } }), btn('Add to cart - Sold out')]) {
+    const r = cartOn([b], false);
+    assert.equal(r.status, 'not available'); assert.equal(r.ok, false); assert.equal(b.clicked, false);
+    assert.equal(cartOn([b], true).status, 'not available');
+  }
 });
 
 test('backoff doubles up to the cap with a small spread', () => {
@@ -131,12 +166,4 @@ test('robots.txt: disallowed crawl paths are respected, allow wins when longer',
   assert.equal(M.robotsAllowed(txt, '/collections/new'), true);
   assert.equal(M.robotsAllowed(txt, '/product/abc'), true);
   assert.equal(M.robotsAllowed('', '/anything'), true);
-});
-
-test('config: only known, correctly typed settings import', () => {
-  assert.equal(M.validateConfig({ siteGap: 5, robots: true, webhook: 'https://example.com/hook' }).ok, true);
-  assert.equal(M.validateConfig({ siteGap: 'fast' }).ok, false);
-  assert.equal(M.validateConfig({ fingerprint: 'spoof' }).ok, false);
-  assert.equal(M.validateConfig({ webhook: 'http://example.com' }).ok, false);
-  assert.deepEqual(M.exportConfig({ siteGap: 3, pin: 'secret', webhook: '' }), { siteGap: 3, webhook: '' });
 });

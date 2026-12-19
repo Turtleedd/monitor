@@ -19,7 +19,7 @@ You can also click the extension's toolbar icon to open a copy of the monitor th
 
 Chrome on iPhone and iPad doesn't support extensions, so blocked sites only load on a computer.
 
-## Desktop app (version 3.0)
+## Desktop app
 
 A desktop product monitor and purchasing assistant. Each task watches one product page in its own browser profile (like a separate Chrome user), reads price, stock, sizes and SKU, and tells you when something changes. It prepares what it can (opens the page, selects your size when you ask, fills checkout forms) and, with the two auto switches in its Assisted settings, can finish the purchase itself: pick the size, add to cart, go to checkout and place the order. Robot checks, sign-ins, the card security code and terms to accept stay yours.
 
@@ -36,7 +36,6 @@ See **[ARCHITECTURE.md](ARCHITECTURE.md)** for how it fits together, **[docs/RET
 - **Manual intervention:** robot checks, blocked pages, sign-in requests, age checks and repeated crashes hold the task with its page open, notify you, notice when you've finished, and wait for **Resume**. Every intervention is recorded.
 - **Website setup:** your country, postcode and currency are saved once. The app picks your country when a site asks, flags terms you need to accept, and warns when a site shows another currency. It never accepts terms, confirms age or picks a location that isn't yours.
 - **Notifications** with read/unread, kinds (restock, price, needs you, failures, network, crashes, integrations), per-kind delivery settings, per-task mute and duplicate suppression.
-- **Analytics** from real measurements: response times, successful and failed checks, uptime, network errors, memory and CPU per task browser, notification delivery and integration health.
 - **Diagnostics:** an exportable report with secrets removed, debug mode with a step-by-step trace per task, screenshots on failures, error types and history.
 - **Network proxy:** one app-wide HTTP, HTTPS or SOCKS5 proxy with encrypted login, test, health checks, failure notifications and a direct fallback.
 
@@ -46,11 +45,11 @@ Download the zip for your computer, unzip it, and open **Multi-site Monitor**. O
 ### Using it
 The app has five sections.
 
-**Dashboard.** Totals (tasks, monitoring, paused, needing attention, in stock), a one-line system health summary (proxy, recent errors, loading, integrations, memory), what needs your attention, recent availability and price changes, and recent notifications.
+**Dashboard.** Totals (tasks, monitoring, paused, needing attention, in stock), a one-line system health summary (proxy, recent errors, loading, checks this session, integrations, site cool-downs), what needs your attention, recent availability and price changes, and recent notifications.
 
 **Tasks.** Press **+ New task** (top right, everywhere) and paste a product link: that's the only required field. The form shows which integration the site uses. Defaults: name from the product, retailer from the link, checks every minute (or your default), Normal priority, alerts for stock and price drops. **Variant** (a size or colour) also alerts when that variant is available. **More options** has start and stop times, group, Manual or Assisted, and copies. **Save as template** keeps the settings, including how many copies to make (pick the template, paste the link, Create, and they all start); templates are listed on this page (rename, delete, start a task from one).
 
-The task list has search, retailer and status filters, sort (priority, recent activity, name, price), group by retailer, and checkboxes for bulk pause, resume and delete (delete asks first and can be undone for 8 seconds). Click a row for **details**: product, availability, SKU, checkout progress, monitoring status, last successful check, next check, attempts, site setup needs, interventions, recent errors, activity, and folded technical details (with the trace in debug mode). Buttons: Open, Pause or Resume, Duplicate, Save as template, Edit, and **Select <variant> on the page** (it selects; you add to cart). The **Grid** tab shows every task's live page; **Drop alerts** watches X accounts for drop links. **Groups, Assisted controls and preview** (folded) has per-group start/stop, cookie import and inline previews.
+The task list has search, retailer and status filters, sort (priority, recent activity, name, price), group by retailer, and checkboxes for bulk pause, resume and delete (delete asks first and can be undone for 8 seconds). Click a row for **details**: product, availability, SKU, checkout progress, monitoring status, last successful check, next check, attempts, site setup needs, interventions, recent errors, activity, and folded technical details (with the trace in debug mode). Buttons: Open, Pause or Resume, Duplicate, Save as template, Edit, and **Select <variant> on the page** (it selects; you add to cart). The **Grid** tab shows every task's live page. **Groups, Assisted controls and preview** (folded) has per-group start/stop, cookie import and inline previews.
 
 **Saved tasks and running browsers.** You can save any number of tasks. Only running tasks have a browser open. **Settings → Performance → Browsers open at once** (default 16, up to 200, or No limit; a memory estimate is shown next to it — about 125 MB each) is the app's limit on that: tasks over it show **Saved: waiting for a free browser** and start on their own, high priority first, when a task is paused, deleted or stops. Lowering the limit closes the lowest-priority idle browsers straight away; a task that needs you (held, in a queue, in cart or checkout, or showing an alert) keeps its browser. **Paused tasks close their browser** to free memory (a switch in the same box turns this off); Resume reopens it in the same profile, so sign-ins and cookies are kept. The Dashboard shows how many browsers are open against the limit.
 
@@ -66,11 +65,11 @@ The task list has search, retailer and status filters, sort (priority, recent ac
 
 **Solve panel.** Press **Solve** (top right; the number is how many tasks need you). The tasks that stopped for you (robot check, sign-in, age or terms step, block, a button only you can press) appear one at a time, with the task's own page enlarged at the side. Use ‹ › or the row of tasks to move between them, choose All tasks to see every task, press **Full size** to focus one, **Resume** when you're done, and drag the panel's edge to resize it. **Pop out** (app 3.2) puts it in its own window you can move to another monitor. You click, scroll and type there and it goes to the task's page; **Back to side panel** returns it. You do the step yourself; the app never answers or clicks it.
 
-**Right-click** in the X window or any task page for Copy link (t.co links are copied as the real address), Open link as a Manual task, Send link to tasks, Copy and Paste. In Drop alerts → Recent posts, clicking a link copies it.
+**Right-click** in any task page for Copy link (t.co links are copied as the real address), Open link as a Manual task, Send link to tasks, Copy and Paste.
 
 **Profiles.** Checkout profiles and saved logins (encrypted with your computer's keychain; the card security code is never stored), and the browser sessions table: open a profile, reload, save or restore its state, or clear it.
 
-**Activity.** **Notifications** (filter by kind, unread only, mark all read, Copy link on each), **Needs you** (tasks waiting for you, plus the intervention history), **Logs** (activity, saved error history by type, screenshots), and **Analytics** (measured performance per task and per retailer integration).
+**Activity.** **Notifications** (filter by kind, unread only, mark all read, Copy link on each), **Needs you** (tasks waiting for you, plus the intervention history), and **Logs** (activity, saved error history by type, screenshots).
 
 **Settings.** Defaults; **Notifications** (sound, desktop, open the task, and which kinds do that); **Shopping preferences** (country, postcode, currency); **Retailers** (each integration's minimum interval, pages loading at once and gap between pages, site restriction, health, and an on/off switch to fall back to the generic reader); Retries; Performance (browsers open at once, close paused browsers, pages loading at once, per site and the gap between them, timeout); **Network proxy**; Security (PIN lock, auto-lock); **Diagnostics** (debug mode, export report).
 
@@ -78,7 +77,7 @@ The task list has search, retailer and status filters, sort (priority, recent ac
 One proxy for all tasks, for networks where you're required or allowed to use one. Address, port and an optional login (stored encrypted, never shown again), an optional bypass list, and **Connect directly if the proxy can't be reached**. **Test connection** explains failures plainly. While on, it's checked every 5 minutes; you're notified when it starts failing and when it recovers. On/off applies immediately without closing pages or sign-ins. SOCKS5 can't use a login (a browser-engine limit). There is deliberately no per-task proxy and no rotation.
 
 ### Troubleshooting
-- **A task shows "Layout changed" for its retailer** (Analytics, Settings → Retailers): the site changed its page. Readings still work through the generic reader; the integration needs an update (see docs/RETAILERS.md). You can switch the integration off in Settings → Retailers meanwhile.
+- **A task shows "Layout changed" for its retailer** (Settings → Retailers): the site changed its page. Readings still work through the generic reader; the integration needs an update (see docs/RETAILERS.md). You can switch the integration off in Settings → Retailers meanwhile.
 - **"Paused for you" and nothing happens:** open the task (Needs you → Open), finish the step on the page, then press Resume.
 - **Rate limited or blocked:** the app waits at least 5 minutes on HTTP 429/503 and never retries a block automatically, and every task on that site pauses with it (see the Dashboard; Clear cool-down overrides it). If a site keeps blocking, run fewer tasks on it, use longer intervals, set **Pages loading at once per site** to 1 and raise the **Gap between pages on the same site**. The app doesn't hide what it is or change its connection to get around a block. Pokémon Center limits sessions per shopper (about 2); running more than that is allowed but the site may block or queue the extras.
 - **Proxy failing:** Settings → Network proxy → Test connection shows the reason. Turn on direct fallback or switch the proxy off.
@@ -104,7 +103,7 @@ npm start            # runs the app (loads the live UI from GitHub Pages; falls 
 
 To run with **your local UI edits** instead of the live site, temporarily point `REMOTE` in `app/main.js` at an unreachable URL (for example `http://127.0.0.1:1/x/index.html`). The app then falls back to the bundled `app/renderer/`. Don't commit that change.
 
-**Tests** (from `app/`): `npm test`. It runs the unit tests for `renderer/lib.js` (alert rules, backoff, PIN hashing) and end-to-end tests that start the real app against a fake local shop (`test/shop.js`). The end-to-end tests also use a small local proxy (`test/proxy.js`). They cover:
+**Tests** (from `app/`): `npm run check` syntax-checks the app's JS; `npm test` runs the unit tests for `renderer/lib.js` (alert rules, the Add to cart click, backoff, PIN hashing) and `renderer/retailers.js`, and end-to-end tests that start the real app against a fake local shop (`test/shop.js`). The end-to-end tests also use a small local proxy (`test/proxy.js`). They cover:
 - reading prices, stock and sizes
 - edit, alerts and history
 - pause and resume
@@ -124,7 +123,8 @@ To run with **your local UI edits** instead of the live site, temporarily point 
 - stability (`test/stability.test.js`): shared checks (only the leader loads the page, followers get the reading and alert, handover on pause, switch off), offline without using retries and recovery when back, a rate limit pausing the other tasks on that site (Dashboard, Clear cool-down, recovery), two tasks on one site starting at least the site gap apart, profile reset reported but your own clear not, browser configuration change recorded
 - isolation (`test/isolation.test.js`): cookies, local storage, session storage and IndexedDB kept apart between two tasks on the same site; sign-in pop-up in the same profile reporting back; refused permissions; network counters and details; the isolation check (including shared imported cookies); a cookie set just before quitting kept; a delete interrupted by quitting finished on the next start
 - task management (`test/tasks.test.js`): the browser limit drives the scheduler, saved tasks wait without a browser, pause frees the browser and keeps cookies, 30 saved tasks with 4 running, lowering the limit, Replace keeping settings plus Undo; Pokémon Center 3rd task runs with a warning (retailers tests)
-- 3.0: sign-in and age holds, terms flagged, cookie decline, country pick, browser crash recovery, network outage recovery, notifications, dashboard, analytics, diagnostics redaction, damaged task file recovery
+- 3.0: sign-in and age holds, terms flagged, cookie decline, country pick, browser crash recovery, network outage recovery, notifications, dashboard, diagnostics redaction, queue-to-cart, damaged task file recovery
+- auto add to cart and auto checkout (`test/auto.test.js`); the CamouBrowser engine (`test/camou.test.js`, only with `MSM_CAMOU=1` and the Camoucat build installed)
 
 **Performance runs:** `npm run perf -- <minutes> <tasks> <every> <slots>` (for example `npm run perf -- 12 16 15 4`) prints startup times, response times, check counts, uptime, memory and CPU every 30 seconds, with a network outage in the middle. On headless Linux, run `xvfb-run -a npm test`. The tests set `MSM_LOCAL_UI=1` (use the bundled UI) and `MSM_USER_DATA=<temp dir>` (throwaway data folder). You can use the same variables yourself for local UI work, instead of editing `REMOTE`. Set `MSM_TEST_DEBUG=1` to print the UI's console output.
 
@@ -133,21 +133,20 @@ On Linux without a keyring, add `--password-store=basic` so encrypted storage wo
 **Build installers** (from `app/`):
 
 ```bash
-npx electron-packager . "Multi-site Monitor" --platform=win32  --arch=x64   --out=dist --overwrite --ignore='^/node_modules'
-npx electron-packager . "Multi-site Monitor" --platform=darwin --arch=arm64 --out=dist --overwrite --ignore='^/node_modules'
-npx electron-packager . "Multi-site Monitor" --platform=darwin --arch=x64   --out=dist --overwrite --ignore='^/node_modules'
+npm run build:win    # electron-packager . "Multi-site Monitor" --platform=win32 --arch=x64 --out=dist --overwrite --ignore=^/dist --ignore=^/test
+npm run build:mac    # same, --platform=darwin --arch=arm64,x64
 ```
 
-Or use `npm run build:win` / `npm run build:mac`. Zip each folder in `dist/` and hand those out. Mac builds are unsigned: users run `xattr -cr "/Applications/Multi-site Monitor.app"` once.
+Don't add `--ignore=^/node_modules`: the app needs its runtime dependency `camoucat` (electron-packager already leaves out devDependencies). Zip each folder in `dist/` and hand those out. Mac builds are unsigned: users run `xattr -cr "/Applications/Multi-site Monitor.app"` once.
 
 **Releasing:**
 
 | You changed | What to do | Users need to |
 |---|---|---|
 | `app/renderer/*` only | Bump `RENDERER_VERSION` + `VERSION_HISTORY` in `ui.js`, `renderer` in `app/renderer/version.json`, and add a `CHANGELOG.md` entry — every update, no exceptions — then push to `main`. GitHub Pages serves it in about 1 minute. | Restart the app (the sidebar says **Latest** or **Old version**) |
-| `main.js`, `host-preload.js`, `pane-preload.js`, `package.json` | Bump `app/package.json` `version` **and** `app/renderer/version.json` `shell` to match, push, rebuild, then share the new zips | Reinstall (the app shows "App update available") |
-| Website (`index.html`, `app.js`) | Bump `app.js?v=N` in `index.html`, push | Reload the page |
-| Extension (`extension/`) | Bump `manifest.json` version, rezip to `multi-site-monitor-unblocker.zip`, push | Reload the unpacked extension |
+| `main.js`, `camou.js`, `host-preload.js`, `pane-preload.js`, `popout.html`, `popout-preload.js`, `package.json` | Bump `app/package.json` `version` **and** `app/renderer/version.json` `shell` to match, push, rebuild, then share the new zips | Reinstall (the app shows "App update available") |
+| Website (`index.html`, `app.js`) | Bump `app.js?v=N` in `index.html`, run `node scripts/sync-extension.mjs` to copy both files into `extension/`, push | Reload the page |
+| Extension (`extension/`) | Bump `manifest.json` version, run `node scripts/sync-extension.mjs --check` (dashboard copies must match the website), rezip the contents of `extension/` to `multi-site-monitor-unblocker.zip`, push | Reload the unpacked extension |
 
 New UI code must keep working on older app versions. Feature-detect `window.monitorApp` methods before using them.
 

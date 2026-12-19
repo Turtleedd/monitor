@@ -1,6 +1,6 @@
 {
 const KEY='msm-v1',MAX=16;
-const COLORS=['#1240e0','#e8452c','#0f9d8a','#c026d3','#f59e0b','#0891b2','#65a30d','#db2777','#7c3aed','#ea580c','#0d9488','#4f46e5','#b45309','#be123c','#15803d','#6b7280'];
+const COLORS=['#7f9fd1','#c98f7a','#7fb3a2','#c2a774','#9d9cc8','#8db37f','#c48ea3','#78a6c2','#c29a74','#9fb27a','#76adb0','#ad94c0','#bdb075','#c08888','#82b796','#8a93a3'];
 const BLOCKS=['google.com','gmail.com','youtube.com/watch','facebook.com','instagram.com','x.com','twitter.com','linkedin.com','github.com','amazon.com','reddit.com','chatgpt.com','claude.ai','outlook.com','office.com','microsoft.com','apple.com','netflix.com','paypal.com','chase.com','bankofamerica.com','wellsfargo.com','slack.com','notion.so','discord.com','minecraft.net'];
 const PICKS=[['Wikipedia','https://en.wikipedia.org/wiki/Special:Random'],['Map','https://www.openstreetmap.org/export/embed.html?bbox=-125,24,-66,50&layer=mapnik'],['Example','https://example.com']];
 const I={back:'<path d="M15 18l-6-6 6-6"/>',fwd:'<path d="M9 18l6-6-6-6"/>',re:'<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>',out:'<path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',max:'<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',x:'<path d="M6 6l12 12M18 6L6 18"/>',min:'<path d="M5 18h14"/>'};

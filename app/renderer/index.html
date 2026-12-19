@@ -4,37 +4,36 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Multi-site Monitor</title>
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:">
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="ui.css?v=13">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+<link rel="stylesheet" href="ui.css?v=14">
 </head>
 <body>
-<nav id="nav">
+<nav id="nav" aria-label="Main">
  <div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="5" width="11" height="9" rx="2.5"/><rect x="18" y="5" width="11" height="9" rx="2.5" class="b"/><rect x="3" y="18" width="11" height="9" rx="2.5" class="b"/><rect x="18" y="18" width="11" height="9" rx="2.5" class="c"/></svg><span>Monitor</span></div>
- <div class="status"><b>All systems running</b><span id="ver">Desktop app</span><span class="live">Profiles isolated</span><span id="proxyBadge" hidden></span></div>
- <button data-page="dashboard" class="on"><svg viewBox="0 0 24 24"><path d="M4 13h7V4H4zM13 20h7v-9h-7zM4 20h7v-5H4zM13 4v5h7V4z"/></svg>Dashboard</button>
- <button data-page="tasks"><svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>Tasks</button>
- <button data-page="profiles"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>Profiles</button>
- <button data-page="activity"><svg viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></svg>Activity<span id="capBadge" class="badge"></span></button>
- <button data-page="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 0 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 0 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 0 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 0 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>Settings</button>
+ <button data-page="dashboard" class="on" title="Dashboard" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13h7V4H4zM13 20h7v-9h-7zM4 20h7v-5H4zM13 4v5h7V4z"/></svg><span class="nl">Dashboard</span></button>
+ <button data-page="tasks" title="Tasks"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg><span class="nl">Tasks</span></button>
+ <button data-page="profiles" title="Profiles"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg><span class="nl">Profiles</span></button>
+ <button data-page="activity" title="Activity"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></svg><span class="nl">Activity</span><span id="capBadge" class="badge"></span></button>
+ <button data-page="settings" title="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 0 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 0 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 0 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 0 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg><span class="nl">Settings</span></button>
+ <footer class="status"><span id="ver">Desktop app</span><span id="proxyBadge" hidden></span></footer>
 </nav>
 <div id="content">
- <header id="top"><h1 id="pageTitle">Dashboard</h1><nav id="subnav" aria-label="Section"></nav><span id="clock"></span><button id="solveBtn" title="Solve panel: tasks that need you, one at a time, at the side">Solve<span id="solveBadge" class="badge"></span></button><button id="newTask" class="primary">+ New task</button></header>
+ <header id="top"><h1 id="pageTitle">Dashboard</h1><nav id="subnav" aria-label="Section"></nav><button id="solveBtn" title="Solve panel: tasks that need you, one at a time, at the side">Solve<span id="solveBadge" class="badge"></span></button><button id="newTask" class="primary">+ New task</button></header>
 
  <section id="page-dashboard" class="page on">
-  <div class="stats">
-   <div class="stat prof"><span>Total tasks</span><b id="sTotal">0</b></div>
-   <div class="stat run"><span>Monitoring</span><b id="sRun">0</b></div>
-   <div class="stat paused"><span>Paused</span><b id="sPaused">0</b></div>
-   <div class="stat need"><span>Need attention</span><b id="sNeed">0</b></div>
-   <div class="stat stock"><span>In stock</span><b id="sStock">0</b></div>
+  <div class="summary" role="group" aria-label="Summary">
+   <div class="metric"><span>Total tasks</span><b id="sTotal">0</b></div>
+   <div class="metric"><span>Monitoring</span><b id="sRun">0</b></div>
+   <div class="metric"><span>Paused</span><b id="sPaused">0</b></div>
+   <div class="metric"><span>Need attention</span><b id="sNeed">0</b></div>
+   <div class="metric"><span>In stock</span><b id="sStock">0</b></div>
   </div>
-  <div class="health" id="health"></div>
-  <p class="lead" id="strictNote" style="margin:0"></p>
-  <div class="box" id="attnBox"><div class="boxh"><h2>Needs your attention</h2><button data-go="captcha">Open all</button></div><div id="attn"></div></div>
-  <div class="cols even">
-   <div class="box"><div class="boxh"><h2>Availability changes</h2><button data-go="tasks">All tasks</button></div><ol id="changes" class="loglist"></ol></div>
-   <div class="box"><div class="boxh"><h2>Recent notifications</h2><button data-go="activity">All</button></div><ol id="notesRecent" class="loglist"></ol></div>
+  <div class="box" id="attnBox" hidden><div class="boxh"><h2>Needs your attention</h2><button data-go="captcha">Open all</button></div><div id="attn"></div></div>
+  <div class="health" id="health" role="status"></div>
+  <details class="capnote" id="capBox"><summary id="capSum">Browser capacity</summary><p class="sub" id="strictNote"></p></details>
+  <div class="cols">
+   <div class="box"><div class="boxh"><h2>Availability changes</h2><button class="ghost" data-go="tasks">All tasks</button></div><ol id="changes" class="loglist"></ol></div>
+   <div class="box"><div class="boxh"><h2>Recent notifications</h2><button class="ghost" data-go="activity">All</button></div><ol id="notesRecent" class="loglist"></ol></div>
   </div>
  </section>
 
@@ -43,33 +42,61 @@
   <div class="box mainlist">
    <div class="toolbar">
     <input id="fSearch" type="search" placeholder="Search products" aria-label="Search products" spellcheck="false">
-    <select id="fRetailer" aria-label="Retailer"><option value="">All retailers</option></select>
     <select id="fStatus" aria-label="Status"><option value="">All statuses</option><option value="need">Needs you</option><option value="run">Running</option><option value="in">In stock</option><option value="out">Sold out</option><option value="err">Errors and retries</option><option value="paused">Paused</option><option value="sched">Scheduled</option></select>
-    <select id="fSort" aria-label="Sort"><option value="prio">Sort: priority</option><option value="recent">Sort: recent activity</option><option value="name">Sort: name</option><option value="price">Sort: price</option></select>
-    <label class="toggle"><input type="checkbox" id="fGroup"> Group by retailer</label>
+    <div class="quiet">
+     <select id="fRetailer" aria-label="Retailer"><option value="">All retailers</option></select>
+     <select id="fSort" aria-label="Sort"><option value="prio">Sort: priority</option><option value="recent">Sort: recent activity</option><option value="name">Sort: name</option><option value="price">Sort: price</option></select>
+     <label class="toggle"><input type="checkbox" id="fGroup"> Group by retailer</label>
+    </div>
    </div>
-   <div class="bulkbar" id="bulkBar" hidden><b id="bulkN"></b><button data-bulk="pause">Pause</button><button data-bulk="resume">Resume</button><button data-bulk="delete" class="x">Delete…</button><button data-bulk="none">Clear selection</button></div>
-   <div class="tblwrap"><table class="tbl full mon"><thead><tr><th><input type="checkbox" id="selAll" aria-label="Select all shown"></th><th>Task</th><th>Retailer</th><th>Stock</th><th>Price</th><th>Last check</th><th>Status</th><th></th></tr></thead><tbody id="dashMon"></tbody></table></div>
+   <div class="bulkbar" id="bulkBar" hidden><b id="bulkN"></b><button data-bulk="pause">Pause</button><button data-bulk="resume">Resume</button><button data-bulk="delete" class="x">Delete…</button><span class="grow"></span><button data-bulk="none" class="ghost">Clear selection</button></div>
+   <div class="tblwrap"><table class="tbl full mon"><thead><tr><th><input type="checkbox" id="selAll" aria-label="Select all shown"></th><th>Task</th><th>Retailer</th><th>Stock</th><th>Price</th><th>Last check</th><th>Status</th><th><span class="sr">Actions</span></th></tr></thead><tbody id="dashMon"></tbody></table></div>
   </div>
+  <details class="box" id="tplBox"><summary>Templates <span class="sub" id="tplCount"></span></summary>
+   <p class="lead">Saved settings for new tasks. Make one from the New task form or a task's details.</p>
+   <div id="tplList"></div></details>
   <details class="box" id="grpBox"><summary>Groups, Assisted controls and preview</summary><div id="groups"></div>
    <form id="allForm" class="addrow"><input id="allUrl" placeholder="Open one address in every task" aria-label="Open one address in every task" spellcheck="false"><button>Open in all</button><button type="button" id="reloadAll">Reload all</button></form></details>
-  <div class="box" id="tplBox"><div class="boxh"><h2>Templates</h2><span class="sub">Saved settings for new tasks. Make one from the New task form or from a task's details.</span></div><div id="tplList"></div></div>
  </section>
 
  <section id="page-grid" class="page">
-  <div class="addrow gridbar">
+  <div class="gridbar">
    <label class="field">Show <select id="gridGroup"><option value="">All groups</option></select></label>
-   <label class="field">Columns <select id="gridCols"><option value="0">Auto</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option></select></label>
-   <label class="field">Page scale <select id="gridScale"><option value="fit">Fit page</option><option value="1">100%</option><option value="0.75">75%</option><option value="0.5">50%</option><option value="0.33">33%</option><option value="0.25">25%</option></select></label>
-   <label class="field">Tile size <select id="gridSize"><option value="300">Small</option><option value="420" selected>Medium</option><option value="600">Large</option></select></label>
    <label class="toggle" title="Show only tasks that need a CAPTCHA, verification, or your attention"><input type="checkbox" id="gridNeedsOnly"> Needs you only</label>
-   <span class="sub">Every task keeps running. Click a tile name to open full size. Use “Needs you only” to focus on CAPTCHAs and checks.</span>
+   <div class="viewctl" role="group" aria-label="View">
+    <span class="vl" aria-hidden="true">View</span>
+    <label class="field">Columns <select id="gridCols"><option value="0">Auto</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option></select></label>
+    <label class="field">Page scale <select id="gridScale"><option value="fit">Fit page</option><option value="1">100%</option><option value="0.75">75%</option><option value="0.5">50%</option><option value="0.33">33%</option><option value="0.25">25%</option></select></label>
+    <label class="field">Tile size <select id="gridSize"><option value="300">Small</option><option value="420" selected>Medium</option><option value="600">Large</option></select></label>
+   </div>
+   <span class="sub">Every task keeps running. Click a tile's name to open it full size.</span>
   </div>
   <div id="gridHost"></div>
  </section>
+
  <section id="page-profiles" class="page">
+  <div class="box"><div class="boxh"><h2>Browser sessions</h2></div>
+   <p class="lead">Every task has its own browser profile, so sign-ins, cookies and cache never mix; <b>Save state</b> keeps an encrypted copy you can <b>Restore</b> later.</p>
+   <div class="tblwrap"><table class="tbl full"><thead><tr><th>Profile</th><th>Used by</th><th>Saved data</th><th>Saved state</th><th>Status</th><th>Last loaded</th><th><span class="sr">Actions</span></th></tr></thead><tbody id="profRows"></tbody></table></div>
+   <p class="sub" id="sessMsg"></p>
+  </div>
+  <div class="box"><div class="boxh"><h2>Saved logins</h2><button id="lNew">+ New login</button></div>
+   <p class="lead">Encrypted on this computer; on a saved site's sign-in page, press <b>Fill login</b> in the task's bar and sign in yourself.</p>
+   <div id="lList"></div>
+  </div>
+  <form id="lForm" class="box" hidden>
+   <div class="boxh"><h2 id="lTitle">New login</h2></div>
+   <div class="wgrid">
+    <label>Site<input id="l-site" placeholder="nike.com" spellcheck="false"></label>
+    <label>Email or username<input id="l-user" autocomplete="off" spellcheck="false"></label>
+    <label>Password<input id="l-pass" type="password" autocomplete="new-password"></label>
+   </div>
+   <label class="toggle"><input type="checkbox" id="lShow"> Show password</label>
+   <p class="sub" id="lMsg"></p>
+   <div class="addrow end"><button type="button" id="lCancel">Cancel</button><button class="primary">Save login</button></div>
+  </form>
   <div class="box"><div class="boxh"><h2>Checkout profiles</h2><button id="wNew">+ New checkout profile</button></div>
-   <p class="lead">Saved shipping, billing and card details, encrypted on this computer. Assign one to a task. When a task reaches a checkout form, a bar appears at the top of the task: press <b>Fill checkout</b> (or <b>Autofill</b> any time). You review and place the order yourself. The card security code (CVV) is never saved, so you type it at checkout.</p>
+   <p class="lead">Encrypted shipping, billing and card details; press <b>Fill checkout</b> at a checkout form, then type the CVV (never saved) and place the order yourself.</p>
    <div id="wList" class="wlist"></div>
   </div>
   <form id="wForm" class="box" hidden>
@@ -101,61 +128,21 @@
     <label>Expiry year<input id="w-c-year" inputmode="numeric" placeholder="YYYY" maxlength="4"></label>
    </div>
    <p class="sub" id="wMsg"></p>
-   <div class="addrow" style="justify-content:flex-end"><button type="button" id="wCancel">Cancel</button><button class="primary">Save profile</button></div>
+   <div class="addrow end"><button type="button" id="wCancel">Cancel</button><button class="primary">Save profile</button></div>
   </form>
-  <div class="box"><div class="boxh"><h2>Saved logins</h2><button id="lNew">+ New login</button></div>
-   <p class="lead">Account sign-ins, encrypted on this computer like your cards. When a task shows a sign-in page for a saved site, a bar appears at the top of the task: press <b>Fill login</b> and then sign in yourself.</p>
-   <div id="lList"></div>
-  </div>
-  <form id="lForm" class="box" hidden>
-   <div class="boxh"><h2 id="lTitle">New login</h2></div>
-   <div class="wgrid">
-    <label>Site<input id="l-site" placeholder="nike.com" spellcheck="false"></label>
-    <label>Email or username<input id="l-user" autocomplete="off" spellcheck="false"></label>
-    <label>Password<input id="l-pass" type="password" autocomplete="new-password"></label>
-   </div>
-   <label class="sub" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="lShow"> Show password</label>
-   <p class="sub" id="lMsg"></p>
-   <div class="addrow" style="justify-content:flex-end"><button type="button" id="lCancel">Cancel</button><button class="primary">Save login</button></div>
-  </form>
-  <div class="box"><div class="boxh"><h2>Isolation check</h2><button id="isoRun">Check isolation</button></div>
-   <p class="lead">Checks that every task keeps its own cookies, storage and page, finds cookies that are the same in several tasks (for example one cookie file imported into many), and reads what each task's browser presents (user agent, platform, languages, time zone, screen) to flag anything inconsistent. It only reads: the app gives every task the same browser and never changes or varies these per task.</p>
-   <ol id="isoOut" class="loglist"></ol></div>
-  <h2 style="margin-top:6px">Browser sessions</h2>
-  <p class="lead">Every task has its own browser profile, like a separate Chrome user. Logins, cookies, saved data and cache never mix between tasks, and they stay signed in between restarts. <b>Save state</b> keeps an encrypted copy of that task's cookies on this computer, and <b>Restore</b> puts them back into the same task, for example after you clear it or a site signs you out. <b>Open</b> shows the live browser so you can use it yourself. Clearing a profile signs that task out of everything.</p>
-  <div class="box"><table class="tbl full"><thead><tr><th></th><th>Profile</th><th>Used by</th><th>Saved data</th><th>Saved state</th><th>Status</th><th>Last loaded</th><th></th></tr></thead><tbody id="profRows"></tbody></table><p class="sub" id="sessMsg"></p></div>
+  <h2 class="grouph">Advanced</h2>
+  <details class="box" id="isoBox"><summary>Isolation check</summary>
+   <p class="lead">Reads each task's cookies, storage and what its browser presents, and flags cookies shared between tasks or anything inconsistent. It never changes anything.</p>
+   <div class="addrow"><button id="isoRun">Check isolation</button></div>
+   <ol id="isoOut" class="loglist"></ol></details>
  </section>
 
- <section id="page-alerts" class="page">
-  <div class="box"><div class="boxh"><h2>Watch X accounts for drop links</h2></div>
-   <p class="lead">The app checks these accounts one at a time in its own X window. When a new post has a link and one of your drop words, you get an alert and a task opens on that link, ready for you to join the waiting room. Sign in to X once in the window below if it asks.</p>
-   <label class="toggle"><input type="checkbox" id="feedOn"> Watch for drop alerts</label>
-   <div class="acctbox"><span class="sub">Accounts</span><div id="feedAcctList" class="chips"></div>
-    <form id="feedAddForm" class="addrow"><input id="feedAdd" placeholder="@handle or x.com link (add several with commas)" spellcheck="false" aria-label="Add X account"><button>Add account</button></form></div>
-   <div class="wgrid">
-    <label>Check each account<select id="feedEvery"><option value="15">Every 15s (fastest)</option><option value="30">Every 30s</option><option value="60">Every 1m</option><option value="120">Every 2m</option><option value="300">Every 5m</option></select></label>
-    <label>Tasks per site<select id="feedPer"><option value="1">1 (recommended)</option><option value="2">2</option></select></label>
-    <label style="grid-column:span 2">Drop words (any one)<input id="feedWords" spellcheck="false"></label>
-    <label>Only these sites (optional)<input id="feedSites" placeholder="pokemoncenter.com" spellcheck="false"></label>
-   </div>
-   <label class="toggle"><input type="checkbox" id="feedAuto"> Open a task on the link automatically</label>
-   <p class="sub">Pokémon Center and similar stores block people who open many sessions at once, so this opens at most 1 or 2 tasks per site and never opens another while one is in the queue.</p>
-   <p class="sub" id="feedStatus"></p>
-  </div>
-  <div class="cols"><div class="box"><div class="boxh"><h2>Recent posts</h2></div><ol id="feedList" class="feedlist"></ol></div>
-  <div class="box"><div class="boxh"><h2>X window</h2></div><div id="feedHost"></div></div></div>
- </section>
  <section id="page-activity" class="page">
   <div class="box"><div class="boxh"><h2>Notifications</h2>
    <select id="noteKind" aria-label="Kind"><option value="">All kinds</option><option value="stock">Restock and availability</option><option value="price">Price</option><option value="need">Needs you</option><option value="fail">Failures</option><option value="network">Network</option><option value="crash">Browser crashes</option><option value="integration">Retailer integrations</option></select>
    <label class="toggle"><input type="checkbox" id="noteUnread"> Unread only</label>
-   <button id="notesRead">Mark all read</button><button id="notesClear">Clear</button></div>
+   <button id="notesRead">Mark all read</button><button id="notesClear" class="ghost">Clear</button></div>
    <ol id="notes" class="loglist tall"></ol></div>
- </section>
- <section id="page-stats" class="page">
-  <div class="box"><div class="boxh"><h2>Performance</h2><span class="sub" id="statSince"></span><button id="statReset">Reset counters</button></div><div id="statTop" class="stats"></div></div>
-  <div class="box"><div class="boxh"><h2>Per task</h2></div><div class="tblwrap"><table class="tbl full"><thead><tr><th>Task</th><th>Checks</th><th>Failed</th><th>Avg response</th><th>Uptime</th><th>Memory</th><th>CPU</th><th>Crashes</th></tr></thead><tbody id="statRows"></tbody></table></div></div>
-  <div class="box"><div class="boxh"><h2>Retailer integrations</h2></div><div class="tblwrap"><table class="tbl full"><thead><tr><th>Retailer</th><th>Integration</th><th>Readings</th><th>Health</th><th>Avg read time</th></tr></thead><tbody id="rhRows"></tbody></table></div></div>
  </section>
  <section id="page-captcha" class="page">
   <div class="box"><div class="boxh"><h2>Waiting for you</h2>
@@ -170,25 +157,27 @@
    <select id="logCat" aria-label="Failure type"><option value="">Any type</option></select>
    <select id="logTask" aria-label="Which task"><option value="">All tasks</option></select></div>
    <div id="catSum" class="chips"></div>
-   <ol id="logAll" class="loglist tall"></ol><div class="addrow" style="justify-content:flex-end"><button type="button" id="errClear">Clear saved error history</button></div></div>
+   <ol id="logAll" class="loglist tall"></ol><div class="addrow end"><button type="button" id="errClear" class="ghost">Clear saved error history</button></div></div>
   <div class="box"><div class="boxh"><h2>Screenshots</h2><span class="sub">Taken when a task fails, is blocked or is held for a robot check. Click one to enlarge. Kept until you close the app.</span></div><div id="shotList" class="shots"></div></div>
  </section>
 
  <section id="page-settings" class="page">
+  <h2 class="grouph">General</h2>
   <div class="box"><div class="boxh"><h2>Defaults</h2></div>
    <label class="field">Auto-refresh for new tasks <select id="optEvery"><option value="0">No refresh</option><option value="30">Every 30s</option><option value="60">Every 1m</option><option value="300">Every 5m</option><option value="900">Every 15m</option></select></label>
    <label class="field">Zoom for new tasks <select id="optZoom"><option value="1">100%</option><option value="0.9">90%</option><option value="0.75">75%</option><option value="0.6">60%</option></select></label>
   </div>
   <div class="box"><div class="boxh"><h2>Notifications</h2></div>
-   <p class="lead">Every notification is kept in Activity. These choose which ones also play a sound, show a desktop notification and open the task. A task can be muted in its Edit dialog.</p>
+   <p class="lead">Every notification is kept in Activity. Choose which ones also alert you; a task can be muted in its Edit dialog.</p>
    <label class="toggle"><input type="checkbox" id="optSound"> Play a sound</label>
    <label class="toggle"><input type="checkbox" id="optNotify"> Show a desktop notification</label>
    <label class="toggle"><input type="checkbox" id="optOpen" checked> Open the task when it needs you</label>
    <label class="toggle"><input type="checkbox" id="optSolveDock" checked> ... in the Solve panel at the side (off: full size)</label>
+   <h3>Alert for</h3>
    <div class="checks" id="nkinds"></div>
   </div>
   <div class="box"><div class="boxh"><h2>Shopping preferences</h2></div>
-   <p class="lead">Your real country, delivery postcode and currency. When a site asks you to pick a country or region, the app selects this one for you and shows the other things the site needs. It never accepts terms, confirms your age or picks a location that isn't yours: those stay your clicks.</p>
+   <p class="lead">Your real country, postcode and currency, selected for you when a site asks for a region. Terms, age checks and other choices stay your clicks.</p>
    <div class="wgrid">
     <label>Country<input id="rg-country" placeholder="United States" spellcheck="false"></label>
     <label>ZIP or postal code<input id="rg-zip" spellcheck="false" autocomplete="off"></label>
@@ -196,32 +185,30 @@
    </div>
    <p class="sub" id="rgMsg"></p>
   </div>
-  <div class="box"><div class="boxh"><h2>Retailers</h2></div>
-   <p class="lead">Each supported retailer has its own integration that reads that site's product data. Other sites use the generic reader (structured product data, then the visible page). A retailer's minimum check interval slows down any faster task on that site. <b>Loading at once</b> and <b>Gap between pages</b> override the app-wide per-site pacing (Settings → Performance) for that retailer only, for example to send several tasks to one site faster. A shorter gap and more pages at once make a block more likely, and the site's own rules (like a sessions-per-shopper limit) still apply.</p>
-   <div class="tblwrap"><table class="tbl full"><thead><tr><th>Retailer</th><th>Integration</th><th>Minimum interval</th><th>Loading at once</th><th>Gap between pages</th><th>Site restriction</th><th>Health</th><th>Use</th></tr></thead><tbody id="rsRows"></tbody></table></div>
-  </div>
+
+  <h2 class="grouph">Monitoring</h2>
   <div class="box"><div class="boxh"><h2>Retries</h2></div>
-   <p class="lead">When a page fails to load or the site says to slow down (a rate limit, HTTP 429), the task waits and tries again, doubling the wait each time up to the longest wait. Pages that block you (access denied, robot checks) are not retried; they alert you instead.</p>
+   <p class="lead">Failed loads and rate limits are retried with a doubling wait. Blocks and robot checks alert you instead.</p>
    <label class="field">First retry after <select id="optRBase"><option value="15">15 seconds</option><option value="30">30 seconds</option><option value="60">1 minute</option><option value="120">2 minutes</option></select></label>
    <label class="field">Longest wait <select id="optRMax"><option value="120">2 minutes</option><option value="300">5 minutes</option><option value="600">10 minutes</option><option value="1800">30 minutes</option><option value="3600">1 hour</option></select></label>
    <label class="field">Stop retrying after <select id="optRLimit"><option value="3">3 tries</option><option value="5">5 tries</option><option value="8">8 tries</option><option value="12">12 tries</option><option value="0">Never stop</option></select></label>
   </div>
   <div class="box"><div class="boxh"><h2>Performance</h2></div>
-   <p class="lead">Limits how many tasks load a page at the same moment, which keeps the app light on slower computers. Automatic loads (opening the app, auto-refresh and retries) wait their turn, high-priority tasks first. A page that keeps loading past the timeout is stopped and retried like any other failure.</p>
-   <label class="field">Browser engine <select id="optEngine"><option value="">Automatic (CamouBrowser when installed)</option><option value="camou">CamouBrowser (Camoucat anti-detect Firefox)</option><option value="electron">Built-in browser</option></select><span class="sub" id="engineNote"></span></label>
+   <p class="lead">The app's own limits, for your computer's memory and CPU. Tasks over the browser limit wait as Saved and start when one frees up, high priority first.</p>
    <label class="field">Browsers open at once <select id="optMaxRun"><option value="0">No limit</option><option value="1">1</option><option value="2">2</option><option value="4">4</option><option value="6">6</option><option value="8">8</option><option value="12">12</option><option value="16">16</option><option value="24">24</option><option value="32">32</option><option value="48">48</option><option value="64">64</option><option value="80">80</option><option value="100">100</option><option value="120">120</option><option value="160">160</option><option value="200">200</option></select><span class="sub" id="maxRunMem"></span></label>
-   <label class="toggle"><input type="checkbox" id="optShare"> Share checks between tasks on the same product (one task checks, the others take its reading; their pages and carts stay their own)</label>
-   <label class="toggle"><input type="checkbox" id="optUnique"> Vary each task's browser fingerprint (CPU cores, memory, languages, screen size and canvas noise), so many tasks on one site don't read as one device. Each task keeps its own stable identity, and its own cookies</label>
-   <label class="toggle"><input type="checkbox" id="optFreePaused"> Close a paused task's browser to free memory (sign-ins are kept)</label>
-   <p class="sub">These are the app's own limits, for your computer's memory and CPU. You can save any number of tasks: ones over the limit wait as "Saved" with no browser and start by themselves when one frees up, high priority first. Retailer rules are separate: a site that limits sessions per shopper (shown under Retailers) still enforces that whatever you set here.</p>
    <label class="field">Pages loading at once <select id="optConc"><option value="0">No limit</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="6">6</option><option value="8">8</option></select></label>
    <label class="field">Pages loading at once per site <select id="optSiteConc"><option value="0">No limit</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></label>
    <label class="field">Gap between pages on the same site <select id="optSiteGap"><option value="0">No gap</option><option value="1">1 second</option><option value="2">2 seconds</option><option value="3">3 seconds</option><option value="5">5 seconds</option><option value="10">10 seconds</option></select></label>
-   <p class="sub">Many tasks on one site reach it one after another instead of all at once, which sites are much less likely to treat as a flood. If a site blocks or rate-limits one task, every task on that site waits out a shared cool-down (Dashboard shows it, with a button to clear it).</p>
    <label class="field">Page load timeout <select id="optTimeout"><option value="15">15 seconds</option><option value="30">30 seconds</option><option value="60">1 minute</option><option value="120">2 minutes</option><option value="0">No timeout</option></select></label>
+   <p class="sub">A block on one task makes every task on that site wait out a shared cool-down, shown on the Dashboard. Site rules, like a sessions-per-shopper limit, still apply whatever you set here.</p>
+   <label class="toggle"><input type="checkbox" id="optShare"> Share checks between tasks on the same product (one task checks, the others take its reading; their pages and carts stay their own)</label>
+   <label class="toggle"><input type="checkbox" id="optUnique"> Vary each task's browser fingerprint (CPU cores, memory, languages, screen size and canvas noise), so many tasks on one site don't read as one device. Each task keeps its own stable identity, and its own cookies</label>
+   <label class="toggle"><input type="checkbox" id="optFreePaused"> Close a paused task's browser to free memory (sign-ins are kept)</label>
   </div>
+
+  <h2 class="grouph">Connection &amp; security</h2>
   <div class="box" id="proxyBox"><div class="boxh"><h2>Network proxy</h2><span id="pxState" class="pill">Off</span></div>
-   <p class="lead">One proxy for all tasks, for networks where you're required or allowed to use one (work, school, or your own test setup). Every task uses the same route, so site limits still apply. Each task keeps its own profile and sign-ins when you switch the proxy on or off, and open pages are not closed.</p>
+   <p class="lead">One proxy for every task, for networks where you're required or allowed to use one. Sign-ins are kept and open pages stay open when you switch it.</p>
    <form id="pxForm">
     <label class="toggle"><input type="checkbox" id="px-on"> Use this proxy</label>
     <div class="wgrid">
@@ -234,42 +221,36 @@
     </div>
     <label class="toggle"><input type="checkbox" id="px-fallback"> If the proxy can't be reached, connect directly instead of failing</label>
     <p class="sub" id="pxMsg"></p>
-    <div class="addrow" style="justify-content:flex-end"><button type="button" id="pxTest">Test connection</button><button class="primary">Save proxy</button></div>
+    <div class="addrow end"><button type="button" id="pxTest">Test connection</button><button class="primary">Save proxy</button></div>
    </form>
   </div>
   <div class="box"><div class="boxh"><h2>Security</h2></div>
-   <p class="lead">Checkout profiles and saved logins are encrypted with your computer's keychain, and the card security code (CVV) is never saved. A PIN adds a lock screen. While the app is locked, profiles and logins are not loaded at all, so nobody can view, change or fill them. Tasks keep running behind the lock.</p>
+   <p class="lead">Profiles and logins are encrypted with your computer's keychain and the CVV is never saved. A PIN adds a lock screen; while locked they aren't loaded, and tasks keep running.</p>
    <p class="sub" id="pinState"></p>
-   <form id="pinForm" class="addrow"><input id="pinOld" type="password" placeholder="Current PIN" autocomplete="off" hidden aria-label="Current PIN"><input id="pinNew" type="password" placeholder="New PIN, 4 or more characters" autocomplete="new-password" aria-label="New PIN"><button class="primary" id="pinSet">Set PIN</button><button type="button" id="pinOff" hidden>Remove PIN</button><button type="button" id="lockNow" hidden>Lock now</button></form>
+   <form id="pinForm" class="addrow"><input id="pinOld" type="password" placeholder="Current PIN" autocomplete="off" hidden aria-label="Current PIN"><input id="pinNew" type="password" placeholder="New PIN, 4 or more characters" autocomplete="new-password" aria-label="New PIN"><button id="pinSet">Set PIN</button><button type="button" id="pinOff" hidden>Remove PIN</button><button type="button" id="lockNow" hidden>Lock now</button></form>
    <label class="field">Lock automatically after <select id="optLock"><option value="0">Never</option><option value="5">5 minutes away</option><option value="15">15 minutes away</option><option value="30">30 minutes away</option><option value="60">1 hour away</option></select></label>
    <p class="sub" id="pinMsg"></p>
   </div>
-  <div class="box"><div class="boxh"><h2>Agent &amp; automation</h2></div>
-   <p class="lead">For your own scripts and handoffs. Playwright code can attach to the running app (start it with <code>MSM_AGENT_PORT=9222</code>, then <code>connect_over_cdp</code>); see docs/AGENT.md. CAPTCHAs, 2FA and logins always pause for a human in the Solve panel — they are never solved automatically.</p>
-   <label class="field">Handoff webhook (https, optional) <input id="optWebhook" placeholder="https://example.com/monitor-handoff" spellcheck="false" style="min-width:320px"></label>
-   <label class="toggle"><input type="checkbox" id="optRobots" checked> Respect robots.txt when the keyword finder crawls category pages</label>
-   <label class="toggle"><input type="checkbox" id="optAdblock"> Block known ad/tracker hosts in task pages (built-in list, page itself never blocked)</label>
-   <div class="addrow">
-     <button id="cfgExport">Export config</button>
-     <label class="sub">Import config <input id="cfgImport" type="file" accept="application/json"></label>
-     <button id="slogExport">Export session log</button>
-     <button id="selfTest">Run consistency self-test</button>
-   </div>
-   <p class="sub" id="agentMsg"></p>
-   <ol class="loglist" id="selfTestOut"></ol>
+
+  <h2 class="grouph">Advanced</h2>
+  <div class="box"><div class="boxh"><h2>Browser engine</h2></div>
+   <label class="field">Engine for task browsers <select id="optEngine"><option value="">Automatic (CamouBrowser when installed)</option><option value="camou">CamouBrowser (Camoucat anti-detect Firefox)</option><option value="electron">Built-in browser</option></select><span class="sub" id="engineNote"></span></label>
   </div>
-  <div class="box"><div class="boxh"><h2>Diagnostics</h2></div>
-   <p class="lead">A diagnostic report is one file with versions, settings, task states, error history, interventions, retailer health and measurements. Passwords, card details, cookies, emails and sign-in tokens in addresses are removed first.</p>
+  <details class="box" id="rsBox"><summary>Retailer integrations and overrides</summary>
+   <p class="lead">Supported retailers have their own integration; other sites use the generic reader. Overrides here replace the app-wide pacing for that retailer only, and the site's own limits still apply.</p>
+   <div class="tblwrap"><table class="tbl full"><thead><tr><th>Retailer</th><th>Integration</th><th>Minimum interval</th><th>Loading at once</th><th>Gap between pages</th><th>Site restriction</th><th>Health</th><th>Use</th></tr></thead><tbody id="rsRows"></tbody></table></div>
+  </details>
+  <details class="box" id="diagBox"><summary>Diagnostics</summary>
+   <p class="lead">One report file with versions, settings, task states and error history. Passwords, cards, cookies, emails and sign-in tokens are removed first.</p>
    <label class="toggle"><input type="checkbox" id="optDebug"> Debug mode: keep a step-by-step trace of every page load (shown in each task's technical details)</label>
-   <div class="addrow"><button id="diagExport" class="primary">Export diagnostic report</button><span class="sub" id="diagMsg"></span></div>
-  </div>
+   <div class="addrow"><button id="diagExport">Export diagnostic report</button><span class="sub" id="diagMsg"></span></div>
+  </details>
   <div class="box"><div class="boxh"><h2>About &amp; updates</h2><span class="pill" id="verState">Checking…</span></div>
    <p class="lead" id="verNow">Version …</p>
    <p class="sub" id="verLatest"></p>
-   <div class="addrow"><button id="verCheck">Check for updates</button><span class="sub">The screen updates live from the project site; a new app download is only needed when the app itself changes.</span></div>
-   <h3>Version history</h3>
-   <ol class="loglist" id="verHistory"></ol>
-   <p class="sub">Tasks keep running in the background while minimized. Links and pop-ups stay inside their task.</p></div>
+   <div class="addrow"><button id="verCheck">Check for updates</button><span class="sub">The screen updates live; a new download is only needed when the app itself changes.</span></div>
+   <details id="verBox"><summary>Version history</summary><ol class="loglist" id="verHistory"></ol></details>
+  </div>
  </section>
 </div>
 
@@ -279,16 +260,16 @@
   <h2>Send link to tasks</h2>
   <p class="sub" id="sendUrl" style="word-break:break-all"></p>
   <div id="sendList" class="sendlist"></div>
-  <label class="field">New tasks to add <input id="sendNew" type="number" min="0" max="200" value="0" style="width:70px"></label>
+  <label class="field">New tasks to add <input id="sendNew" type="number" min="0" max="200" value="0" style="width:80px"></label>
   <label class="toggle"><input type="checkbox" id="sendAssist" checked> Queue + find product: each task waits in the queue if there is one, then looks for the product by keywords and gets Add to cart ready for your click</label>
   <p class="sub" id="sendMsg"></p>
-  <div class="addrow" style="justify-content:flex-end"><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">Send</button></div>
+  <div class="addrow dlgfoot end"><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">Send</button></div>
  </form>
 </dialog>
 <dialog id="asDlg">
  <form method="dialog" id="asForm">
   <h2 id="asTitle">Assisted settings</h2>
-  <p class="sub">Assisted tasks do the waiting and typing. When a task receives a link it opens it, holds its place in the queue if there is one, then searches by keywords, opens the best match and gets Add to cart ready. Pressing <b>Add to cart</b> in the app clicks that one button for you; checkout and placing the order stay yours. It stops and alerts you for robot checks. The two switches at the bottom let the task finish the purchase for you.</p>
+  <p class="sub">Assisted tasks open a link they receive, hold their place in any queue, find the product by keywords and get Add to cart ready for your click. Checkout and placing the order stay yours unless you turn on the last two switches. Robot checks always stop and alert you.</p>
   <div class="wgrid">
    <label style="grid-column:1/-1">Target product link (optional, not opened directly)<input id="asTarget" placeholder="paste the product's link; the task finds its own way there from the site's home page" spellcheck="false"></label>
    <label style="grid-column:1/-1">Find a product by keywords (optional; filled from the target link if left empty)<input id="asKw" placeholder='for example: dunk low panda -kids size:10   ("quotes" = exact phrase, - = skip)' spellcheck="false"></label>
@@ -300,21 +281,22 @@
    <label>Checkout profile<select id="asWallet"></select></label>
   </div>
   <label class="toggle"><input type="checkbox" id="asCookies"> Close cookie banners by declining optional cookies (never accepts them)</label>
+  <h3>Purchase assistance</h3>
   <label class="toggle"><input type="checkbox" id="asPay"> Fill checkout forms when they appear</label>
   <label class="toggle"><input type="checkbox" id="asLogin"> Fill my saved login on sign-in pages</label>
   <label class="toggle"><input type="checkbox" id="asCart"> Add to cart for me when the product is in stock (the size or variant is picked first)</label>
   <label class="toggle"><input type="checkbox" id="asOrder"> Continue to checkout and place the order for me (waits for the card security code, which is never stored, and for terms you must accept)</label>
-  <p class="sub">Queues: when the task lands in an online queue or waiting room, refreshing pauses so it keeps its place. The moment it is through, you get an alert and the keyword finder carries on by itself.</p>
-  <div class="addrow" style="justify-content:flex-end"><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">Save</button></div>
+  <p class="sub">In an online queue or waiting room, refreshing pauses so the task keeps its place; once through, you're alerted and the keyword finder carries on.</p>
+  <div class="addrow dlgfoot end"><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">Save</button></div>
  </form>
 </dialog>
 <dialog id="cookieDlg">
  <form method="dialog" id="cookieForm">
   <h2 id="cookieTitle">Import cookies</h2>
-  <p class="lead">Paste cookies exported from a browser (for example with a cookie-export extension), or choose a file. JSON and Netscape cookies.txt both work. The same cookies are added to each task's own profile in this group.</p>
+  <p class="lead">Paste cookies exported from a browser, or choose a file (JSON or Netscape cookies.txt). They are added to each task's own profile in this group.</p>
   <textarea id="cookieText" rows="9" spellcheck="false" placeholder='[{"domain":".example.com","name":"session","value":"...","path":"/","secure":true}]'></textarea>
   <div class="addrow"><input type="file" id="cookieFile" accept=".json,.txt,application/json,text/plain"><span id="cookieMsg" class="sub"></span></div>
-  <div class="addrow" style="justify-content:flex-end"><button value="cancel" formnovalidate>Cancel</button><button class="primary" id="cookieGo" value="go">Import</button></div>
+  <div class="addrow dlgfoot end"><button value="cancel" formnovalidate>Cancel</button><button class="primary" id="cookieGo" value="go">Import</button></div>
  </form>
 </dialog>
 <dialog id="newDlg">
@@ -342,7 +324,7 @@
    </div>
   </details>
   <p class="sub" id="newMsg"></p>
-  <div class="addrow dlgfoot"><input id="n-tplname" placeholder="Template name" aria-label="Template name" autocomplete="off"><button type="button" id="n-savetpl">Save as template</button><span class="grow"></span><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">Create task</button></div>
+  <div class="addrow dlgfoot"><input id="n-tplname" placeholder="Template name" aria-label="Template name" autocomplete="off"><button type="button" id="n-savetpl" class="ghost">Save as template</button><span class="grow"></span><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">Create task</button></div>
  </form>
 </dialog>
 <dialog id="editDlg">
@@ -362,16 +344,20 @@
   <div class="wgrid montog">
    <label class="toggle"><input type="checkbox" id="m-stock"> It's in stock (or back in stock)</label>
    <label class="toggle"><input type="checkbox" id="m-drop"> The price drops</label>
-   <label class="toggle"><input type="checkbox" id="m-change"> The price changes at all</label>
-   <label class="toggle"><input type="checkbox" id="m-page"> The page content changes</label>
-   <label>The price is at or under<input id="m-below" type="number" min="0" step="0.01" placeholder="for example 49.99"></label>
-   <label>These sizes are available<input id="m-size" placeholder="for example 10, 10.5" spellcheck="false"></label>
-   <label style="grid-column:1/-1">This text appears on the page<input id="m-text" placeholder="for example Add to cart" spellcheck="false"></label>
-   <label class="toggle" style="grid-column:1/-1"><input type="checkbox" id="e-mute"> Mute this task: keep its notifications in Activity, but no sound, desktop notification or opening the task</label>
   </div>
+  <details id="e-more"><summary>More alert conditions</summary>
+   <div class="wgrid montog">
+    <label class="toggle"><input type="checkbox" id="m-change"> The price changes at all</label>
+    <label class="toggle"><input type="checkbox" id="m-page"> The page content changes</label>
+    <label>The price is at or under<input id="m-below" type="number" min="0" step="0.01" placeholder="for example 49.99"></label>
+    <label>These sizes are available<input id="m-size" placeholder="for example 10, 10.5" spellcheck="false"></label>
+    <label style="grid-column:1/-1">This text appears on the page<input id="m-text" placeholder="for example Add to cart" spellcheck="false"></label>
+   </div>
+  </details>
+  <label class="toggle"><input type="checkbox" id="e-mute"> Mute this task: keep its notifications in Activity, but no sound, desktop notification or opening the task</label>
   <p class="sub" id="e-now"></p>
   <p class="sub" id="editMsg"></p>
-  <div class="addrow" style="justify-content:flex-end"><button type="button" id="e-hist">Details</button><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">Save</button></div>
+  <div class="addrow dlgfoot"><button type="button" id="e-hist" class="ghost">Details</button><span class="grow"></span><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">Save</button></div>
  </form>
 </dialog>
 <dialog id="histDlg">
@@ -382,7 +368,7 @@
   <h3>Recent errors</h3><ol id="histErr" class="loglist short"></ol>
   <h3>Activity</h3><ol id="histList" class="loglist"></ol>
   <details id="histTech"><summary>Technical details</summary><div id="histTechBody"></div></details>
-  <div class="addrow dlgfoot"><button type="button" id="h-open">Open browser</button><button type="button" id="h-pause"></button><button type="button" id="h-dup">Duplicate</button><button type="button" id="h-replace" title="Stop and delete this task and set up a new one with the same settings">Replace…</button><button type="button" id="h-tpl">Save as template</button><button type="button" id="h-edit">Edit</button><span class="grow"></span><button class="primary" value="ok">Close</button></div>
+  <div class="addrow dlgfoot"><button type="button" id="h-open">Open browser</button><button type="button" id="h-pause"></button><button type="button" id="h-edit">Edit</button><button type="button" id="h-dup" class="ghost">Duplicate</button><button type="button" id="h-replace" class="ghost" title="Stop and delete this task and set up a new one with the same settings">Replace…</button><button type="button" id="h-tpl" class="ghost">Save as template</button><span class="grow"></span><button class="primary" value="ok">Close</button></div>
  </form>
 </dialog>
 <div id="lock" hidden>
@@ -396,13 +382,13 @@
  </form>
 </div>
 <div id="toast" role="status"><span id="toastText"></span><button id="toastBtn">Undo</button></div>
-<script src="lib.js?v=13"></script>
-<script src="retailers.js?v=13"></script>
-<script src="ui.js?v=13"></script>
+<script src="lib.js?v=14"></script>
+<script src="retailers.js?v=14"></script>
+<script src="ui.js?v=14"></script>
 <aside id="solveDock" hidden aria-label="Solve panel">
  <div class="sdh"><b id="sdName">Solve</b><span id="sdCount" class="sub"></span><span class="grow"></span>
-  <button id="sdPrev" title="Previous task">‹</button><button id="sdNext" title="Next task">›</button>
-  <button id="sdPop" title="Open in its own window, for another monitor">Pop out</button><button id="sdClose" title="Close the panel" aria-label="Close">×</button></div>
+  <button id="sdPrev" title="Previous task" aria-label="Previous task">‹</button><button id="sdNext" title="Next task" aria-label="Next task">›</button>
+  <button id="sdPop" title="Open in its own window, for another monitor">Pop out</button><button id="sdClose" title="Close the panel" aria-label="Close the Solve panel">×</button></div>
  <div class="sdh2"><span id="sdWhy"></span><span class="grow"></span><select id="sdShow" aria-label="Show"><option value="need">Needs you</option><option value="all">All tasks</option></select>
   <button id="sdCart" class="primary" hidden>Add to cart</button><button id="sdResume" class="primary" hidden>Resume</button><button id="sdFocus" title="Open this task full size">Full size</button></div>
  <nav id="sdChips" aria-label="Tasks"></nav>

@@ -15,28 +15,31 @@ Most new work happens in `app/renderer/`.
 ```
 app/
   main.js           Electron main process (the "shell")
+  camou.js          CamouBrowser (Camoucat) engine, driven from the shell
   host-preload.js   Preload for the app window; exposes window.monitorApp (IPC bridge)
   pane-preload.js   Preload injected into every task webview; reports CAPTCHA / sign-in
-  package.json      Shell version, Electron + packager versions
+  popout.html, popout-preload.js   Solve pop-out window
+  package.json      Shell version, Electron + packager versions; `npm run check` syntax-checks the JS
   renderer/         The UI (the part that updates live without a reinstall)
     index.html      Layout: five sections in the left nav (Dashboard, Tasks, Profiles, Activity, Settings); Tasks and
-                    Activity have tabs (#subnav: List/Grid/Drop alerts; Notifications/Needs you/Logs/Analytics) + dialogs
+                    Activity have tabs (#subnav: List/Grid; Notifications/Needs you/Logs) + dialogs
     ui.css          Dark theme
-    lib.js          Pure helpers shared with the Node tests (window.MSM): readProduct (runs in the page),
-                    productAlerts, backoffDelay, PIN hashing (PBKDF2 via Web Crypto)
+    lib.js          Pure helpers shared with the Node tests (window.MSM): readProduct and clickCart (run in the page),
+                    productAlerts, task ids, browser-report checks, backoffDelay, PIN hashing, versionStatus, robots.txt
     retailers.js    Retailer integrations (window.MSR): RETAILERS descriptions, retailerFor, readRetailer (runs in the
                     page), health. See docs/RETAILERS.md
-    ui.js           All UI logic: one async IIFE, about 1,500 lines
-  test/             npm test: lib.test.js (unit), e2e.test.js, retailers.test.js, v3.test.js (Playwright _electron),
+    ui.js           All UI logic: one async IIFE, about 2,850 lines
+    version.json    {"shell", "renderer"}: the newest published versions of each (see "Shell vs. renderer")
+  test/             npm test: unit (lib.test.js, retailers-unit.test.js) and Playwright _electron end-to-end
+                    (e2e, retailers, v3, solve, stability, isolation, tasks, auto; camou with MSM_CAMOU=1), with
                     shop.js (fake shop), retail-sim.js (simulated retailers over HTTPS), proxy.js; perf.js (npm run perf)
-    version.json    {"shell": "x.y.z"}: the newest shell version (see "Versioning")
 ```
 
 ### Browser engine: CamouBrowser (3.3, shell)
 
 - `app/camou.js` wraps the public `camoucat` npm launcher (CamouBrowser / Camoucat anti-detect Firefox). Each task opened in CamouBrowser gets a persistent context (`userData/camou/profiles/task-<id>`) and is driven through Playwright: navigation, page events, `evaluate`, screenshots and mouse/keyboard input. The app-wide proxy is passed at launch with `geoip: true` (relaunching open CamouBrowser pages on change). CamouBrowser pages live in the main process; the shell sends them to the renderer as `camou-event` messages and live JPEG frames (`camou-frame`), and the renderer sends input back (`camou-input`/`camou-edit`).
 - Renderer: `newWebview(partition, cls)` returns a real `<webview>` for the built-in engine or a `makeCamouView()` element (class `camouview`) shaped like a webview (same events, `executeJavaScript`, `capturePage`, `getURL`, `getWebContentsId` returns `camou:<key>`, input and context menu). `ENGINE` is chosen in `initEngine()` from `MSM_ENGINE`, `S.opts.engine`, or whether `camoucat` reports an installed build; `applyEngine()` switches engines and reloads tasks. In CamouBrowser mode `applyIdent` is skipped because Camoucat supplies the fingerprint.
-- Shell hooks: `clear-profile` / `profile-orphans` / `isolation-report` / `cookies-import` / `session-*` / `profile-info` / `metrics` / `net-stats` are engine-aware (CamouBrowser profiles under `userData/camou/profiles`); the solve pop-out streams frames from `camou.frame` and forwards input through `camou.input`; `before-quit` closes all Camoucat contexts.
+- Shell hooks: `clear-profile` / `profile-orphans` / `isolation-report` / `cookies-import` / `session-*` / `profile-info` / `net-stats` are engine-aware (CamouBrowser profiles under `userData/camou/profiles`); the solve pop-out streams frames from `camou.frame` and forwards input through `camou.input`; `before-quit` closes all Camoucat contexts.
 - Tests: the existing end-to-end tests force `MSM_ENGINE=electron`; `test/camou.test.js` (run with `MSM_CAMOU=1` and the Camoucat build installed) covers the CamouBrowser engine.
 
 ### Shell vs. renderer: how updates reach users
@@ -44,7 +47,7 @@ app/
 - `main.js` loads the renderer from **GitHub Pages**: `https://turtleedd.github.io/monitor/app/renderer/index.html?t=<now>`, with no cache.
 - If that fails to load (offline, or no response within 8 seconds), it falls back to the copy bundled inside the installed app.
 - **Renderer-only changes** (`app/renderer/*`): commit and push to `main`. Pages redeploys in about 1 minute. Users get the change the next time they open the app. No reinstall is needed.
-- **Shell changes** (`main.js`, `host-preload.js`, `pane-preload.js`, `package.json`, Electron version): these need a new build and a reinstall. Do the following:
+- **Shell changes** (`main.js`, `camou.js`, `host-preload.js`, `pane-preload.js`, `popout.html`, `popout-preload.js`, `package.json`, Electron version): these need a new build and a reinstall. Do the following:
   1. Bump `app/package.json` `version`.
   2. Bump `app/renderer/version.json` `shell` to the same value. The live renderer compares this with `monitorApp.version()` and shows "App update available" in the side menu.
   3. Rebuild (see README) and hand out the new zips.
@@ -54,8 +57,7 @@ app/
 
 - Each task is a `<webview partition="persist:task-<id>">`, so cookies, localStorage, IndexedDB and cache are separate per task.
 - `main.js` `will-attach-webview` refuses any partition that isn't `persist:task-*`. It forces `sandbox`, `contextIsolation`, no Node, and `pane-preload.js`.
-- Special profiles reuse that pattern:
-  - `persist:task-xfeed` is the X (Twitter) window for Drop alerts.
+- The id `xfeed` stays reserved: `persist:task-xfeed` belonged to the removed Drop-alerts window and may still be on disk (it is never reused or auto-wiped).
 - Pop-ups and `target=_blank` links load inside the same task (`setWindowOpenHandler` in `main.js`).
 - The user agent has the `Electron/x` token removed. Cookies are flushed to disk every 5 seconds and on quit.
 - Background throttling is off for all webviews, so minimized tasks keep running at full speed.
@@ -64,12 +66,11 @@ app/
 
 | File | Contents | Written by |
 |---|---|---|
-| `tasks.json` | `{tasks:[...], opts:{...}}`: task list, settings and Drop-alerts settings. Written atomically (`tasks.json.tmp` then rename) with the previous good copy kept as `tasks.json.bak`; `store-load` falls back to the `.bak`, and the renderer keeps a third copy in localStorage | IPC `store-save` |
+| `tasks.json` | `{tasks:[...], opts:{...}}`: task list and settings (settings of removed features, like `opts.feed`, are dropped on load). Written atomically (`tasks.json.tmp` then rename) with the previous good copy kept as `tasks.json.bak`; `store-load` falls back to the `.bak`, and the renderer keeps a third copy in localStorage | IPC `store-save` |
 | `proxy.bin` | App-wide proxy `{on,type,host,port,user,pass,bypass,fallback}`, encrypted with `safeStorage`. Only the shell reads it, and the password never goes to the UI | IPC `proxy-set` |
 | `sessions/<id>.bin` | Saved session state for a task (its cookies), encrypted with `safeStorage` | IPC `session-save` |
 | `wallet.bin` | Checkout profiles and saved logins, encrypted with Electron `safeStorage` (OS keychain). Format inside: `{w:[...wallets], l:[...logins]}`. **The card CVV is never stored.** | IPC `secure-save` |
 | Partitions | Each task's browser profile | Chromium |
-| localStorage `feedSeen` | Post IDs already seen by Drop alerts | renderer |
 
 Task object: `{id, name, url, every, zoom, c, group, wallet, mode: 'manual'|'assist', as: {...assisted settings}, paused, prio: 'high'|'low'|undefined, mon: {stock, drop, change, page, below, size, text}, last: {url, name, price, currency, avail, sizes:[{v,in}], at, textHit, sig}}`.
 
@@ -88,7 +89,9 @@ The PIN lock only protects the app window on this computer account. It is not en
 | `importCookies(id, list)` | Import cookies the user exported themselves (JSON or Netscape format) |
 | `version()` | Shell version |
 | `saveSession(id)` / `restoreSession(id)` / `sessionInfo(id)` / `deleteSession(id)` | Encrypted cookie snapshot of one task, restored into the same task (2.3) |
-| `metrics()` | 3.0: memory (MB) and CPU (%) of every process, keyed by web contents id (`webview.getWebContentsId()`), plus app totals |
+| `netStats()` / `isolationReport(ids)` / `profileOrphans(keep)` | Per-task network counters and refused permissions; read-only isolation check; profile folders no saved task owns (3.1) |
+| `solvePop(on)` / `solveShow(wcId, meta)` / `onSolveCmd(cb)` | Solve pop-out window (3.2) |
+| `camouInfo()` / `camouOpen(p)` / `camouCall(...)` / `camouFrame(...)` / `camouInput(...)` / … | CamouBrowser engine (3.3) |
 | `proxyGet()` / `proxySet(c)` / `proxyTest(c)` | App-wide proxy. It is applied with `session.setProxy` to every session except the UI's, takes effect live, and answers proxy sign-in in `app.on('login')`. The test runs in a throwaway session against `MSM_PROXY_TEST_URL` (default gstatic generate_204). A health check runs every 5 minutes while the proxy is on (2.3) |
 
 ### Renderer (`ui.js`) map
@@ -104,8 +107,8 @@ The PIN lock only protects the app window on this computer account. It is not en
   - `helpers` / `pageHelpers` close cookie banners and pick the region.
   - `kwStep` is the keyword finder. Its steps are: current page, then site search (`siteSearch`), then crawl (`crawlLinks`, at most `CRAWL_MAX` = 12 pages with a fixed `CRAWL_GAP` = 4 seconds).
   - `pickProduct(q, hint)` does the matching. `targetHint(link)` handles the target product link. `verifyProduct` checks the product page.
-  - `highlightCart` / `pointAtCart` / `pointAtSize` outline elements and set `r.cartReady`. `addToCart(t)` / page-side `clickCart` click the one enabled Add to cart button **only when the user presses Add to cart in the app** (task row or Solve panel), once per page; never automatically, never Buy now, never checkout.
-  - `armLinkTask(t, url, text)` is the link-intake flow (drop alerts, Send link to tasks with Queue + find product): the task becomes Assisted targeting the received link, keywords fall back to `MSM.keywordsFromText(post text)`, the link opens so the task can stand in the queue, and `assistAfterLoad` resumes the finder when the stage leaves `queue` (`r.queueSince` tracks the wait).
+  - `highlightCart` / `pointAtCart` / `pointAtSize` outline elements and set `r.cartReady`. The page-side click is one function, `MSM.clickCart(allowBuy)` (lib.js, unit-tested), returning `{ok, status: 'clicked'|'not available'|'no button', label}`. `addToCart(t)` calls it with `false` **only when the user presses Add to cart in the app** (task row or Solve panel), once per page: never Buy now, never checkout. The opt-in Assisted auto add-to-cart (`autoCart`) calls it with `true` (Buy now allowed).
+  - `armLinkTask(t, url)` is the link-intake flow (Send link to tasks with Queue + find product): the task becomes Assisted targeting the received link (its own keywords kept), the link opens so the task can stand in the queue, and `assistAfterLoad` resumes the finder when the stage leaves `queue` (`r.queueSince` tracks the wait). The finder's crawl always respects robots.txt (`MSM.robotsAllowed`).
   - `startAssist` / `stopAssist` start and stop tasks.
 - **Versions:** `RENDERER_VERSION` + `VERSION_HISTORY` in ui.js, latest shell/renderer in `app/renderer/version.json`, shell version from `API.version()`. `MSM.versionStatus` (lib.js, unit-tested) decides latest / update / unknown; sidebar + Settings → About & updates always show both versions and the status. Every update bumps renderer version, version.json, in-app history and CHANGELOG together.
 - **Product monitor:** after every load, `afterLoad(t)` does the retry bookkeeping, then `readProd(t)` runs `MSM.readProduct` in the page. It reads JSON-LD Product/ProductGroup/offers/hasVariant, then meta and microdata, then visible price, size controls and sold-out text, and re-reads once after 3s if no price showed. `MSM.productAlerts(prev, cur, t.mon)` returns alerts that fire on the *change*, not on every check; when a variant is specified and listed in the reading, stock and price are judged by that variant. Readings carry `confidence`/`issues` when retailer and generic sources disagree, and `t.last` keeps them for diagnostics. All hits from one check are joined into one `alertMon` call (one notification); `need()` also skips a message identical to the one still waiting. Assisted watches keep `r.stockWas` / `r.textWas` / `r.base` so they alert once per change. `alertMon` raises them through `need()`, and stock and size alerts also outline Add to cart. `t.last` is saved, so alerts don't repeat after a restart.
@@ -113,8 +116,8 @@ The PIN lock only protects the app window on this computer account. It is not en
 - **Retries:** `scheduleRetry(t, why, minSec)` uses `MSM.backoffDelay` (base × 2^(n-1), capped, ±10% spread so failing tasks don't retry in the same instant). It stops after `opts.retry.limit` tries. Network errors and 429/503 retry. A 429/503 waits at least `BLOCK_COOLDOWN`. Other blocked pages are never retried. `refresh(t)` (any manual refresh) resets the count.
 - **Manual intervention:** `hold(t, why, kind)` runs on a CAPTCHA (from `pane-preload.js`) or a blocked page. It stops refresh, retries and the finder, keeps the webview as is, takes a screenshot and notifies. `holdCleared(t)` runs when the check disappears or a later load isn't blocked. It changes the status to "Step cleared: press Resume". `unhold(t)` is the Resume button.
 - **Stats and screenshots:** `stat()` counts checks, failures, alerts and load times per task for the session. `shot(t, why)` calls `webview.capturePage()`. Hidden tasks briefly get `.pane.snap` (on-screen, clipped to 1px, behind the UI), because hidden webviews don't paint.
-- **Task controls:** `editTask` / `#editForm` (priority, alerts, interval, type). Editing respects `STRICT_CAP`. `pauseTask` / `resumeTask` work for any task. `openHist` / `drawHist` show the Task details dialog (product and monitoring `<dl>`s, next check from paused/hold/waiting/retry/queue/`r.nextAt`, recent `ERRS`, folded `#histTech`). `byPrio` sorts lists.
-- **New task form:** `openNew(tpl)` / `#newForm`. `formCfg()` reads the form, `taskCfg(t)` reads a task, `setup(t, cfg)` applies one to a task that `add()` made (so `add()` keeps enforcing `STRICT_CAP` and the task limit). `t.autoName` means "rename from the product name" (`readProd`); editing the name clears it. Saved task fields added in 2.4: `retailer`, `variant`, `autoName`, `okAt` (last successful load).
+- **Task controls:** `editTask` / `#editForm` (priority, alerts, interval, type). `pauseTask` / `resumeTask` work for any task. `openHist` / `drawHist` show the Task details dialog (product and monitoring `<dl>`s, next check from paused/hold/waiting/retry/queue/`r.nextAt`, recent `ERRS`, folded `#histTech`). `byPrio` sorts lists.
+- **New task form:** `openNew(tpl)` / `#newForm`. `formCfg()` reads the form, `taskCfg(t)` reads a task, `setup(t, cfg)` applies one to a task that `add()` made. `t.autoName` means "rename from the product name" (`readProd`); editing the name clears it. Saved task fields added in 2.4: `retailer`, `variant`, `autoName`, `okAt` (last successful load).
 - **Templates:** `S.opts.templates` = `[{id, name, cfg}]`. `saveTpl(name, cfg)` (same name overwrites), `drawTpl()` on the Tasks page, `[data-t]` actions use/ren/del.
 - **Duplicate:** `dupTask(t)` = `add()` + `setup(n, taskCfg(t))` + a deep copy of `t.mon`. New id, so a new `persist:task-<id>` profile and empty history.
 - **Main list:** `mainRows()` renders `#dashMon`. `shownTasks()` applies `#fSearch` (task name, product name, retailer), `#fRetailer`, `#fStatus` (`statusKey`) and `#fSort` (`S.opts.view`). `retailerOf(t)` = `t.retailer` or the host. `SEL` holds ticked ids for the `[data-bulk]` bar; `removeMany(ts)` deletes with one 8s Undo (`toastBtn`). `r.lastAct` (set by `log`) drives "most recent activity".
@@ -123,7 +126,7 @@ The PIN lock only protects the app window on this computer account. It is not en
 - **Schedules:** `startOf(t)` is `t.start`, or `t.as.start` for Assisted tasks. `waitStart` parks a task until then (state `waiting`). `checkSchedules()` runs in the 1-second tick: it starts waiting tasks whose time has passed and pauses tasks past `t.stop`. No long `setTimeout`s, so it survives sleep and has no 24.8-day limit.
 - **Failure types:** `failCat(text)` sorts every bad log entry. `ERRS` (localStorage `msmErrors`, 300 entries) is the saved error history behind the Logs page filter.
 - **Queue rule:** when `rt[id].st.stage === 'queue'`, nothing refreshes or navigates that task (`arm`, `kwStep`, `helpers` all check `inQueue`).
-- **Drop alerts:** `pollFeed` checks one account per tick in the `xfeed` webview. `readPosts` parses `article` elements. `onPost` decides what happens with a new post. `taskForLink` creates or opens a task, capped per site. `openSend` / `sendPlan` handle sending a link to several tasks. `STRICT_SITES` lists sites capped at `STRICT_CAP` = 2 tasks, enforced in `add()`, `taskForLink()` and `sendPlan()`. Pages detected as blocked set `rt[id].blockUntil` (5-minute no-refresh cool-down) and pause Assisted.
+- **Right-click and Send link:** `webMenu(wv, params)` is the task-page context menu (Copy link with t.co unwrapping via `clean()`, Open link as a Manual task, Send link to tasks, Copy/Paste). `openSend` / `sendPlan` send a link to several tasks (paced through `gate()`, site-restriction warning only). Pages detected as blocked set `rt[id].blockUntil` (5-minute no-refresh cool-down) and pause Assisted.
 - Page-side helper functions are injected with `webview.executeJavaScript('(' + fn.toString() + ')(args)')`, so they must be self-contained, with no outside variables.
 
 ### Solve panel (3.2)
@@ -161,7 +164,7 @@ The PIN lock only protects the app window on this computer account. It is not en
 - **Website setup:** `needsPage()` (runs in the page) finds a visible password field, an age gate, unticked terms checkboxes and a country chooser. `siteNeeds(t)` (after every load, before reading) holds for sign-in (`auth`, only for monitoring/Assisted tasks or after a shop page) and age (`gate`), picks the saved country with `pageHelpers({region})`, flags terms (never ticks them) and currency mismatches, and keeps `r.reqs` for the details dialog. `recheckHolds()` (every 5 s) notices a finished sign-in or age check without a reload. Cookie banners (Assisted, `pageHelpers({cookies})`) are declined, never accepted.
 - **Interventions:** `IVH` (localStorage `msmIvh`, 200) records every `hold`, `holdCleared` and `unhold` with times.
 - **Notifications:** `note(t, text, kind)` with kinds `stock, price, need, fail, network, crash, integration`, `read` flags and duplicate suppression (same unread text within 10 minutes is counted, not repeated; returns false). `alarm(t, kind)` delivers sound/desktop/open only for kinds switched on in `S.opts.nk` and tasks without `t.mute`. `need(t, why, kind)`.
-- **Measurements:** `stat()` per task (checks, fails, ms, crashes, `alive`/`up` seconds for uptime), `ST0` app counters, `pollMetrics()` every 5 s (`API.metrics`), `drawStats()` (Analytics), `drawDash()` (Dashboard health).
+- **Counters:** `stat()` per task (checks, fails, ms, crashes, `alive`/`up` seconds), shown in task details and the diagnostic report; `ST0`, `DUPS`, `SHARED` app counters (`msmDebug`); `drawDash()` (Dashboard health, including checks this session and average load time).
 - **Diagnostics:** `redact()` on every log line and notification; `diagReport()` / `window.msmDiag()` builds the export (deep-redacted, no PIN, no proxy login, no wallets). `tr()` keeps a 200-step trace per task when `S.opts.debug` is on.
 - **Settings:** `S.opts.shop = {country, zip, cur}` (`S.opts.region` kept in step for older code), `S.opts.rset`, `S.opts.nk`, `S.opts.debug`.
 - **Navigation:** `go(page)` maps sub-pages to their section with `SECTIONS` / `parentOf` and draws `#subnav`.

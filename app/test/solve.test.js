@@ -46,7 +46,7 @@ test('the side panel cycles through tasks that need you, shows each page large, 
   await win.click('#solveBtn');
   await until(async () => !(await win.locator('#solveDock').isHidden()), 3000, 'panel open');
   let s = await solve();
-  assert.equal(s.meta.total, 2); assert.match(s.meta.why, /robot check|CAPTCHA/i);
+  assert.equal(s.meta.total, 2); assert.match(s.meta.why, /robot check|CAPTCHA|Paused for you|Step cleared/i); // label may flip to cleared once detection sees the step is done
   const first = s.id;
   const box = await win.locator('#solveHost').boundingBox();
   const pane = await win.locator(`#pane-${first}`).boundingBox();

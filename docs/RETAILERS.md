@@ -8,7 +8,7 @@ Every retailer integration lives in `app/renderer/retailers.js` as a plain descr
 2. `ui.js` (`readProd`) runs `readRetailer` in the page with that description and the generic reader (`MSM.readProduct` in `lib.js`: JSON-LD, meta tags, then the visible page).
 3. The description's sources are tried in order: `shopify`, `state`, `sel`. Each fills only the fields that are still empty. Fields the integration supplied are listed in `got`.
 4. Anything still empty is filled by the generic reader.
-5. `health(spec, reading)` says `ok` (the integration supplied price or stock), `fallback` (it supplied neither, so the generic reader did the work: the site's layout has probably changed) or `none`. The app shows this in Analytics and Settings → Retailers, and notifies once per session when an integration falls back.
+5. `health(spec, reading)` says `ok` (the integration supplied price or stock), `fallback` (it supplied neither, so the generic reader did the work: the site's layout has probably changed) or `none`. The app shows this in Settings → Retailers, and notifies once per session when an integration falls back.
 
 A reading is `{ name, price, currency, avail: 'in' | 'out' | '', sizes: [{ v, in, sku, price }], sku, src, got, retailer, hint, confidence, issues }`. `confidence` is `high`, `medium`, `low` or empty; `issues` records disagreements between the retailer source and the generic reader, or embedded product data that could not be matched to the page. Stock, price, size and SKU changes go through the same alert rules as every other task (`MSM.productAlerts`), so a new integration gets restock and price notifications for free. When a task specifies a variant, those rules judge stock and price by that variant when the reading lists it.
 
@@ -38,7 +38,7 @@ A reading is `{ name, price, currency, avail: 'in' | 'out' | '', sizes: [{ v, in
 
 ## Status of the built-in integrations
 
-All were written from each site's known page structure and tested against the simulated pages in `app/test/retail-sim.js`. None could be tested against the live sites from the build environment, so the first real-world readings are the real test: watch Analytics → Retailer integrations after first use.
+All were written from each site's known page structure and tested against the simulated pages in `app/test/retail-sim.js`. None could be tested against the live sites from the build environment, so the first real-world readings are the real test: watch Settings → Retailers after first use.
 
 | Integration | Source |
 |---|---|

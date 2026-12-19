@@ -99,7 +99,7 @@ test('a session survives the browser being closed by pause (same profile on resu
 test('any number of saved tasks: 30 are saved, only the limit run, the rest start as places free', async () => {
   await win.click('#nav [data-page=settings]'); await setOpt('optMaxRun', '4'); await win.click('#nav [data-page=tasks]');
   await add('Many', S.url + '/product/cap', { qty: 30 });
-  assert.equal(await win.getAttribute('#n-qty', 'max'), '100');
+  assert.equal(await win.getAttribute('#n-qty', 'max'), '200'); // copies cap matches the 200-browser limit
   assert.equal(saved().tasks.length, 33);
   await until(async () => (await browsers()) === 4, 8000, '4 open');
   const waiting = await win.evaluate(() => [...document.querySelectorAll('#dashMon tr.row')].filter(r => /Saved: waiting/i.test(r.innerText)).length);
@@ -120,7 +120,9 @@ test('Replace keeps the task\'s settings, cleans up the old one, and can be undo
   const id = task('C').id;
   await row('C').locator('td').nth(1).click();
   await win.click('#h-edit');
-  await win.selectOption('#e-prio', 'high'); await win.fill('#e-group', 'Drops'); await win.fill('#m-below', '11'); await win.check('#e-mute');
+  await win.selectOption('#e-prio', 'high'); await win.fill('#e-group', 'Drops');
+  if (!(await win.locator('#e-more').evaluate(d => d.open))) await win.click('#e-more > summary'); // "More alert conditions"
+  await win.fill('#m-below', '11'); await win.check('#e-mute');
   await win.click('#editForm button[value=ok]');
   await until(async () => task('C').prio === 'high' && task('C').group === 'Drops', 5000, 'C edited');
   const before = saved().tasks.map(t => t.name);

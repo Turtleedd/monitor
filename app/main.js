@@ -14,13 +14,6 @@ const REMOTE = 'https://turtleedd.github.io/monitor/app/renderer/index.html';
 const REMOTE_BASE = REMOTE.replace(/[^/]*$/, '');
 // Test hooks (used by `npm test`): a separate data folder, and the bundled UI instead of the live one.
 if (process.env.MSM_USER_DATA) app.setPath('userData', process.env.MSM_USER_DATA);
-// Agent mode (opt-in, local only): MSM_AGENT_PORT=9222 lets your own Playwright code attach with
-// connect_over_cdp instead of launch(). Anyone who can reach that port controls the app, so it
-// binds to 127.0.0.1 and is off unless you set it.
-if (/^\d+$/.test(process.env.MSM_AGENT_PORT || '')) {
-  app.commandLine.appendSwitch('remote-debugging-port', process.env.MSM_AGENT_PORT);
-  app.commandLine.appendSwitch('remote-debugging-address', '127.0.0.1');
-}
 const LOCAL_UI = process.env.MSM_LOCAL_UI === '1';
 const storeFile = () => path.join(app.getPath('userData'), 'tasks.json');
 
@@ -52,11 +45,6 @@ const taskId = s => { const m = /[\\/]Partitions[\\/]task-([\w-]+)$/.exec(s.stor
 const ALLOW = new Set(['fullscreen', 'clipboard-sanitized-write', 'pointerLock']);
 const NET = {}; // task id -> counters (this run of the app)
 const netOf = id => NET[id] = NET[id] || { since: Date.now(), requests: 0, ok: 0, redirects: 0, client: 0, server: 0, limited: 0, failed: 0, cached: 0, ms: 0, timed: 0, errors: {}, lastError: null, main: null, denied: {} };
-// Optional ad/tracker blocking: a small built-in list of well-known tracker/ad hosts, off by
-// default, never blocks the page itself. Not a substitute for uBlock; no list is downloaded.
-const TRACKERS = ['doubleclick.net', 'googlesyndication.com', 'google-analytics.com', 'googletagmanager.com', 'facebook.net', 'connect.facebook.net', 'amazon-adsystem.com', 'scorecardresearch.com', 'quantserve.com', 'hotjar.com', 'fullstory.com', 'mixpanel.com', 'segment.io', 'amplitude.com', 'criteo.com', 'taboola.com', 'outbrain.com'];
-let adblockOn = false;
-try { adblockOn = !!JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'adblock.json'), 'utf8')).on; } catch (e) {}
 // Sensitive IPC only from the app's own top frame (bundled UI or the live site), never from a task page.
 const trusted = e => {
   try {
@@ -71,7 +59,6 @@ function guard(s) {
     s.setPermissionCheckHandler((wc, perm) => ALLOW.has(perm));
     s.setDevicePermissionHandler(() => false);
     const started = new Map();
-    s.webRequest.onBeforeRequest((d, cb) => cb({ cancel: adblockOn && d.resourceType !== 'mainFrame' && TRACKERS.some(h => { try { const x = new URL(d.url).hostname; return x === h || x.endsWith('.' + h); } catch (e) { return false; } }) }));
     s.webRequest.onSendHeaders(d => { started.set(d.id, d.timestamp); });
     s.webRequest.onCompleted(d => {
       const n = netOf(id), t0 = started.get(d.id); started.delete(d.id);
@@ -217,15 +204,6 @@ ipcMain.handle('store-save', (e, text) => { if (!trusted(e)) return false;
   fs.renameSync(tmp, f);
   return true;
 });
-// Real measurements for the Analytics page: memory and CPU of every process, keyed by the web contents id
-// the UI knows its task browsers by (webview.getWebContentsId()).
-ipcMain.handle('metrics', () => {
-  const byPid = new Map(app.getAppMetrics().map(m => [m.pid, m]));
-  const pages = webContents.getAllWebContents().map(w => { const m = byPid.get(w.getOSProcessId()); return { wc: w.id, type: w.getType(), mem: m ? Math.round(m.memory.workingSetSize / 1024) : null, cpu: m ? +m.cpu.percentCPUUsage.toFixed(1) : null }; });
-  for (const key of camou.openKeys()) pages.push({ wc: 'camou:' + key, type: 'camouview', mem: null, cpu: null });
-  const all = app.getAppMetrics();
-  return { at: Date.now(), pages, totalMem: Math.round(all.reduce((a, m) => a + m.memory.workingSetSize, 0) / 1024), totalCpu: +all.reduce((a, m) => a + m.cpu.percentCPUUsage, 0).toFixed(1), procs: all.length };
-});
 // ---------- solve window: one task's live page in its own window (for a second monitor) ----------
 // It shows a live picture of the task's own page and passes your mouse and keyboard to that page, so you solve the check
 // (or press the button) yourself, in the task's own browser and session. Nothing is answered or clicked for you.
@@ -308,13 +286,6 @@ ipcMain.on('solve-input', (e, ev) => {
 ipcMain.on('solve-cmd', (e, c) => toMain(c));
 
 ipcMain.handle('app-version', () => require('./package.json').version);
-ipcMain.handle('adblock-get', () => adblockOn);
-ipcMain.handle('adblock-set', (e, on) => {
-  if (!trusted(e)) return false;
-  adblockOn = !!on;
-  try { fs.writeFileSync(path.join(app.getPath('userData'), 'adblock.json'), JSON.stringify({ on: adblockOn })); } catch (err) {}
-  return adblockOn;
-});
 
 // ---------- CamouBrowser engine (Camoucat): one persistent profile per task, driven in the main process ----------
 // The renderer opens a task's CamouBrowser page ("task-<id>"), gets live frames and events from it, and sends its
@@ -444,7 +415,7 @@ ipcMain.handle('profile-info', async (e, id) => {
 });
 
 // ---------- app-wide proxy (one setting for every task; no per-task exits, no rotation) ----------
-// Saved encrypted in userData/proxy.bin (it can hold a password). Applied to every task profile and the X window,
+// Saved encrypted in userData/proxy.bin (it can hold a password). Applied to every task profile,
 // not to the app's own UI. Changing it never closes a task or signs it out: new requests use the new route.
 let proxy = { on: false };
 let proxyStatus = { state: 'off', at: 0, msg: '' };

@@ -39,7 +39,7 @@ test.after(async () => {
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
-const nav = async p => { const par = { logs: 'activity', captcha: 'activity', stats: 'activity', grid: 'tasks', alerts: 'tasks' }[p]; await win.click('#nav [data-page=' + (par || p) + ']'); if (par) await win.click('#subnav [data-page=' + p + ']'); };
+const nav = async p => { const par = { logs: 'activity', captcha: 'activity', grid: 'tasks' }[p]; await win.click('#nav [data-page=' + (par || p) + ']'); if (par) await win.click('#subnav [data-page=' + p + ']'); };
 const row = name => win.locator('#dashMon tr', { hasText: name });
 async function addTask(name, url, every = '0') {
   await win.click('#newTask');
@@ -79,6 +79,7 @@ test('reads price and sizes from the visible page, and sold-out pages', async ()
 test('edit a task: alerts for price drop, target price and a size', async () => {
   await row('Runner').locator('[data-r=edit]').click();
   await win.check('#m-drop');
+  if (!(await win.locator('#e-more').evaluate(d => d.open))) await win.click('#e-more > summary'); // target price and sizes sit under "More alert conditions"
   await win.fill('#m-below', '100');
   await win.fill('#m-size', '10');
   await win.fill('#e-name', 'Runner 3');
