@@ -17,7 +17,7 @@
   const RETAILERS = [
     {
       id: 'pokemoncenter', name: 'Pokémon Center', hosts: ['pokemoncenter.com'],
-      strict: true, sessions: 2, minEvery: 60, pace: { maxConc: 2, minGap: 1 }, // maxConc = page navigations in progress at once (a slot is held until DOM-ready), minGap = seconds between navigation starts. The site limits sessions per shopper (about 2); the app warns above that and never blocks your own tasks, but a shared-check follower stays closed on an alert once `sessions` are open
+      strict: true, minEvery: 60, pace: { conc: 0, gap: 0 }, // pace = this site's DEFAULT page pacing (0 = no limit / no gap: all its tasks load at once), used until you pick other values in Settings → Retailers; no cap, no session limit (the host-wide 429/503 cool-down still applies)
       state: { script: '#__NEXT_DATA__', paths: { product: '*:name,price' } },
       sel: { name: 'h1', price: '[class*=price i]', buy: 'button[class*=add-to-cart i],button[data-testid*=add-to-cart i]', soldOut: '[class*=sold-out i],[class*=out-of-stock i]' }
     },

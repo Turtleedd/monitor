@@ -2,6 +2,13 @@
 
 ## Desktop app
 
+### 3.5.0 same-site tasks load at once (screen update)
+- **Per-site page pacing.** "Navigations at once" and "Gap between pages" can be set per site in Settings → Retailers: dedicated retailers as before, and now every other site your tasks use (an "Other sites" list). Unset means the app-wide value (still 2 at once, 3s gap by default). No limit + No gap turns pacing off for that site.
+- **Pacing off means truly together.** Same-site refreshes used to be staggered across the interval (each task given its own phase plus ±7.5% jitter) even with pacing off. On a site with pacing off, refreshes now line up on a shared clock tick every round. Paced sites keep the stagger.
+- **Pokémon Center.** The 3.4.1 hard cap (2 at once, 1s gap), the sessions-per-shopper warning and the follower session cap are removed at your request. Pokémon Center defaults to no pacing; you can still set values for it.
+- **Unchanged:** host-wide 429/503 cool-down and Retry-After, 15s minimum interval, retailer minimum intervals (Pokémon Center 60s), same-product shared checks (Settings → Performance), Browsers open at once.
+- **Measured** (local test site, 800ms responses, 8 tasks on one site starting together): first-to-last request 25.4s → 0.06s, refresh round spread 25.5s → 0.02s. 8 Pokémon Center tasks (local stand-in): 25.9s → 0.01s, refresh spread 58.0s → 0.01s. `node test/pacing-bench.js N mode` reproduces.
+
 ### 3.4.2 review fixes: shared checks, waits and saving (shell + renderer, download the new app)
 Compliance is unchanged and tightened: nothing here retries or loads before a site's `Retry-After` or a host cool-down through any automatic or bulk path. Only your single explicit Refresh on one task skips those waits, as before. Nothing disguises automation or gets around site limits, challenges or restrictions.
 - **One leader election.** Open and shared (deferred) tasks now use the same rule, so a shared follower can no longer be left with no readings behind a leader that itself follows a healthier open task (for example an Assisted one). The follower follows the task that really loads the page.

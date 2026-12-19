@@ -1,8 +1,8 @@
 (async () => {
 const KEY = 'msm-app-v1';
 // There is no limit on saved tasks. How many have a browser open at once is the app's own limit (Settings → Performance,
-// S.opts.maxRun). Retailer rules, such as Pokémon Center limiting sessions per shopper, come from retailers.js (`sessions`)
-// and only produce a warning: the site still enforces them, and nothing here gets around them.
+// S.opts.maxRun). A retailer entry in retailers.js may name a sessions-per-shopper limit (`sessions`) that produces a warning;
+// none does today (Pokémon Center's was removed at your request in 3.5.0). The site still enforces its own rules.
 // Gentler crawl defaults to reduce "unusual activity" flags.
 const CRAWL_MAX = 12;
 const CRAWL_GAP = 4000; // fixed pause between pages
@@ -44,8 +44,9 @@ const M = window.MSM; // lib.js: product reading, alert rules, retry backoff, PI
 // Screen (renderer) version. EVERY update bumps this, app/renderer/version.json and CHANGELOG.md together,
 // so the app can always say whether this copy is the latest or an old one. The app shell has its own
 // version (app/package.json, reported by the shell); version.json carries the latest of both.
-const RENDERER_VERSION = '3.4.2';
+const RENDERER_VERSION = '3.5.0';
 const VERSION_HISTORY = [
+  ['3.5.0', 'Same-site tasks load at once: page pacing (navigations at once, gap) is set per site in Settings → Retailers, for dedicated retailers and any other site your tasks use, including No limit / No gap. A site with pacing off gets all its tasks\' loads at once and their refreshes together. Pokémon Center has no app cap, pacing or session warning and defaults to no pacing. The host-wide 429/503 cool-down and minimum intervals are unchanged. Screen update only.'],
   ['3.4.2', 'Review fixes for shared checks and waits: one leader election for open and shared tasks; a leader that is retrying or backing off keeps its followers waiting (and they go back to the shared check when it recovers); Grid, Reload all, Open in all and Send link wait out cool-downs and Retry-After like any automatic load (only your single Refresh skips them); a finished page is never re-judged by a spinner restart; scheduled leaders do not hold followers; paused-task and Close-paused-browser behaviour restored; coalesced, failure-safe saving; Retry-After up to 7 days, fractional/duplicate values, kept across a restart; 404/410 pages are rechecked without giving up; Pokémon Center stock alerts keep extra followers closed past 2 sessions. App download needed for the shell parts.'],
   ['3.4.1', 'Multi-task and Pokémon Center optimization: same-product duplicates share the leader check without opening a browser or making a request until an alert or you open them; load slots release at DOM-ready; 401/403/429/503/5xx/404 responses are told apart and Retry-After is honoured; host cool-downs survive restart; Pokémon Center pacing floors cannot be overridden below the site-safe minimum. App download needed for the shell parts.'],
   ['3.4.0', 'Lean cleanup and premium redesign: calmer graphite interface, grouped settings, and a focused Dashboard/Tasks flow. Agent & automation, Analytics and X Drop alerts removed. CamouBrowser and built-in browser engines, Grid, Solve panel and checkout assistance all stay. Manual Add to cart can no longer click Buy now. App download needed for the shell parts.'],
@@ -77,7 +78,7 @@ if (repairedIds) console.warn(`repaired ${repairedIds} duplicate or invalid task
 // Settings of removed features (Drop alerts, Agent & automation) are dropped from older saved files, along with their local data.
 for (const k of ['feed', 'robots', 'adblock', 'webhook']) delete S.opts?.[k];
 try { ['feedSeen', 'msmSessionLog'].forEach(k => localStorage.removeItem(k)); } catch (e) {}
-S.opts = Object.assign({ retry: { base: 30, max: 600, limit: 8 }, lockAfter: 0, concurrency: 0, siteConc: 2, siteGap: 3, maxRun: 16, freePaused: true, share: true, solveDock: true, solveW: 0, timeout: 60, templates: [], view: { sort: 'prio', group: false }, rset: {}, nk: {}, shop: null, debug: false, sound: false, notify: false, open: true, every: 0, zoom: 1, gridCols: 0, gridScale: 'fit', peekScale: 'fit' }, S.opts);
+S.opts = Object.assign({ retry: { base: 30, max: 600, limit: 8 }, lockAfter: 0, concurrency: 0, siteConc: 2, siteGap: 3, hset: {}, maxRun: 16, freePaused: true, share: true, solveDock: true, solveW: 0, timeout: 60, templates: [], view: { sort: 'prio', group: false }, rset: {}, nk: {}, shop: null, debug: false, sound: false, notify: false, open: true, every: 0, zoom: 1, gridCols: 0, gridScale: 'fit', peekScale: 'fit' }, S.opts);
 const rt = {}; // runtime state per task id (not saved)
 // Writes every task's still-running Retry-After minimum (and gave-up / reason) so it survives a restart (RETRY_STATE above).
 function persistRetry() {
@@ -681,14 +682,17 @@ const timers = {};
 function arm(t) {
   clearInterval(timers[t.id]); if (rt[t.id]) rt[t.id].nextAt = 0;
   if (!+t.every) return;
-  // Jitter the interval slightly so multiple tasks don't fire in lockstep.
   const base = Math.max(+t.every, minEveryOf(t)) * 1000; // a retailer's minimum interval wins over a faster setting
-  const jitter = Math.floor(base * 0.15);
+  const h = host(rt[t.id]?.st.live || t.url), spaced = sitePaced(h);
+  // Paced site: jitter the interval slightly and give each same-site task its own phase, so tasks armed together
+  // (startup, Start all) check that site one after another instead of in a burst.
+  // Pacing off for the site (no limit, no gap): no jitter and a shared phase, the next multiple of the interval on
+  // the clock, so tasks with the same interval refresh together, every round, instead of drifting apart.
+  const jitter = spaced ? Math.floor(base * 0.15) : 0;
   const interval = base + Math.floor(Math.random() * jitter) - Math.floor(jitter / 2), ms = Math.max(15000, base, interval); // jitter never dips below the retailer minimum
-  // Tasks on the same site take turns: each one's first check is pushed back by its share of the interval, so
-  // several tasks armed together (startup, Start all) check that site one after another instead of in a burst.
-  const h = host(rt[t.id]?.st.live || t.url), peers = S.tasks.filter(x => +x.every && host(rt[x.id]?.st.live || x.url) === h);
-  const phase = h && peers.length > 1 ? Math.floor(ms * Math.max(0, peers.indexOf(t)) / peers.length) : 0;
+  const peers = spaced ? S.tasks.filter(x => +x.every && host(rt[x.id]?.st.live || x.url) === h) : [];
+  const grid = () => { const d = ms - Date.now() % ms; return d < 1000 ? d + ms : d; }; // delay to the next shared tick, at least 1s away
+  const phase = !h ? 0 : spaced ? (peers.length > 1 ? Math.floor(ms * Math.max(0, peers.indexOf(t)) / peers.length) : 0) : grid() - ms;
   if (rt[t.id]) rt[t.id].nextAt = Date.now() + ms + phase;
   const tick = () => {
     const w = rt[t.id]?.wv, s = rt[t.id]?.st || {}, r = rt[t.id];
@@ -710,7 +714,8 @@ function arm(t) {
     if (canShare(t) && shareGroup(t).some(x => x !== t && rankOf(x, t) < 0 && leaderBacking(x))) { SHARED++; tr(t, 'shared check (leader backing off)'); return; } // the product's checker is retrying/waiting out a Retry-After: don't load the same failing page around it
     gate(t, () => { w.reload(); });
   };
-  timers[t.id] = setTimeout(() => { tick(); timers[t.id] = setInterval(tick, ms); }, ms + phase); // clearInterval clears either
+  if (spaced || !h) timers[t.id] = setTimeout(() => { tick(); timers[t.id] = setInterval(tick, ms); }, ms + phase); // clearInterval clears either
+  else { const next = () => { timers[t.id] = setTimeout(() => { tick(); next(); }, grid()); }; next(); } // re-aimed at the shared tick every round: no drift between same-site tasks
 }
 // ---------- manual intervention ----------
 // When a task hits something only you can do (a robot check, a blocked page), it holds: no refreshes, retries
@@ -778,12 +783,16 @@ let Q = []; const inflight = new Map();
 const HOST_NEXT = {}; // host -> earliest start for the next paced page load there
 const taskHost = t => hostOfTask(t);
 const coolLeft = h => { const x = h && HOST_BLOCK[h]; return x && Date.now() < x.until ? x.until - Date.now() : 0; }; // ms
-// Per-retailer overrides (Settings → Retailers): S.opts.rset[id].conc and .gap; unset means the app-wide value above.
-const rsHost = h => { const x = h && MSR.retailerFor('https://' + h + '/'); return (x && x.id !== 'generic' && S.opts.rset?.[x.id]) || {}; };
-const paceOf = h => { const x = h && MSR.retailerFor('https://' + h + '/'); return (x && x.pace) || null; }; // integration pacing floor (Pokémon Center: conc ≤2, gap ≥1s)
-// Floors apply after global/per-retailer settings, including explicit 0 = "no limit/no gap" and legacy saved values.
-const siteConcOf = h => { const v = rsHost(h).conc, raw = v == null ? +S.opts.siteConc : +v, eff = isFinite(raw) && raw > 0 ? raw : 0, f = paceOf(h); return f?.maxConc ? Math.min(eff || f.maxConc, f.maxConc) : eff; };
-const siteGapOf = h => { const v = rsHost(h).gap, raw = v == null ? +S.opts.siteGap : +v, eff = isFinite(raw) && raw > 0 ? raw : 0, f = paceOf(h); return f?.minGap ? Math.max(eff, f.minGap) : eff; };
+// Per-site overrides (Settings → Retailers): a dedicated retailer's in S.opts.rset[id], any other site's in
+// S.opts.hset[host]. .conc / .gap unset = the app-wide value above; 0 = no limit / no gap (that site's tasks all
+// start their navigations at once). Unset falls back to the retailer's own default (retailers.js `pace`, Pokémon Center:
+// no limit / no gap), then the app-wide value. Nothing imposes a floor: your setting is what applies.
+const retOf = h => h ? MSR.retailerFor('https://' + h + '/') : null;
+const rsHost = h => { const x = retOf(h); return (x && x.id !== 'generic' ? S.opts.rset?.[x.id] : h && S.opts.hset?.[h]) || {}; };
+const paceNum = (v, dflt) => { const raw = v == null ? +dflt : +v; return isFinite(raw) && raw > 0 ? raw : 0; };
+const siteConcOf = h => paceNum(rsHost(h).conc ?? retOf(h)?.pace?.conc, S.opts.siteConc);
+const siteGapOf = h => paceNum(rsHost(h).gap ?? retOf(h)?.pace?.gap, S.opts.siteGap);
+const sitePaced = h => !!h && (siteConcOf(h) > 0 || siteGapOf(h) > 0); // false = pacing fully off for this site
 function paced(h) { const g = siteGapOf(h); if (h && g > 0 && isFinite(g)) HOST_NEXT[h] = Math.max(HOST_NEXT[h] || 0, Date.now() + g * 1000 * (1 + Math.random() * 0.3)); }
 // manual = a load you started: it goes before automatic ones and replaces a load in flight, but it STILL takes its turn
 // per site and still waits out a host cool-down and a Retry-After minimum, whether it is one task or a bulk action
@@ -1642,20 +1651,35 @@ function drawRetailers() {
   $('rsRows').innerHTML = MSR.RETAILERS.map(x => { const o = S.opts.rset[x.id] || {}, h = RH[x.id], me = Math.max(x.minEvery, +(o.minEvery ?? x.minEvery) || 0);
     return `<tr data-rs="${esc(x.id)}"><td><b>${esc(x.name)}</b><div class="sub">${esc(x.hosts.join(', ') || 'detected from the page')}</div></td><td class="sub">Dedicated · tested on simulated pages</td>
     <td><select data-rsk="minEvery" aria-label="Minimum interval for ${esc(x.name)}">${[[x.minEvery, every(x.minEvery) + ' (default)'], [15, '15s'], [30, '30s'], [60, '1m'], [120, '2m'], [300, '5m']].filter((v, i, a) => a.findIndex(y => y[0] === v[0]) === i && v[0] >= x.minEvery).map(([v, l]) => `<option value="${v}" ${me === v ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
-    <td><select data-rsk="conc" aria-label="Page navigations at once on ${esc(x.name)} (slot held until DOM-ready)">${[['', 'App setting (' + (x.pace?.maxConc ? Math.min(+S.opts.siteConc || x.pace.maxConc, x.pace.maxConc) : +S.opts.siteConc ? S.opts.siteConc : 'no limit') + ')'], [1, '1'], [2, '2'], [3, '3'], [4, '4'], [6, '6'], [8, '8'], [0, 'No limit']].filter(([v]) => !x.pace?.maxConc || v === '' || (v && v <= x.pace.maxConc)).map(([v, l]) => `<option value="${v}" ${String(o.conc ?? '') === String(v) ? 'selected' : ''}>${l}</option>`).join('')}</select>${x.pace ? '<div class="sub">Capped at ' + x.pace.maxConc + ' navigations at once for this site (slot held until DOM-ready)</div>' : ''}</td>
-    <td><select data-rsk="gap" aria-label="Gap between navigation starts on ${esc(x.name)}">${[['', 'App setting (' + (x.pace?.minGap ? Math.max(+S.opts.siteGap || 0, x.pace.minGap) + 's' : +S.opts.siteGap ? S.opts.siteGap + 's' : 'none') + ')'], [0.5, '0.5s'], [1, '1s'], [1.5, '1.5s'], [2, '2s'], [3, '3s'], [5, '5s'], [0, 'No gap']].filter(([v]) => !x.pace?.minGap || v === '' || v >= x.pace.minGap).map(([v, l]) => `<option value="${v}" ${String(o.gap ?? '') === String(v) ? 'selected' : ''}>${l}</option>`).join('')}</select>${x.pace ? '<div class="sub">At least ' + x.pace.minGap + 's for this site</div>' : ''}</td>
+    ${paceCells(x.name, o, x.pace)}
     <td class="sub">${x.sessions ? `Site limits sessions per shopper (about ${x.sessions}). The app warns above that, never blocks your own tasks; a duplicate that only shares a check stays closed on an alert once that many are open.` : '—'}</td>
     <td>${h ? `<span class="pill ${h.last === 'ok' ? 'ok' : h.last === 'fallback' ? 'warn' : 'bad'}">${h.last === 'ok' ? 'Working' : h.last === 'fallback' ? 'Layout changed' : 'No product found'}</span>` : '<span class="sub">not used yet</span>'}</td>
-    <td><label class="toggle"><input type="checkbox" data-rsk="on" ${o.off ? '' : 'checked'}> On</label></td></tr>`; }).join('');
+    <td><label class="toggle"><input type="checkbox" data-rsk="on" ${o.off ? '' : 'checked'}> On</label></td></tr>`; }).join('') + otherSiteRows();
+}
+// Navigations-at-once and gap selects for one site (a dedicated retailer or any other site). '' = the app-wide value.
+function paceCells(name, o, dflt) { // dflt: the retailer's own default pacing (retailers.js `pace`), shown as its "default" choice
+  const opt = (v, l, cur) => `<option value="${v}" ${String(cur ?? '') === String(v) ? 'selected' : ''}>${l}</option>`;
+  return `<td><select data-rsk="conc" aria-label="Page navigations at once on ${esc(name)} (slot held until DOM-ready)">${[['', dflt?.conc != null ? 'Site default (' + (dflt.conc || 'no limit') + ')' : 'App setting (' + (+S.opts.siteConc ? S.opts.siteConc : 'no limit') + ')'], [1, '1'], [2, '2'], [3, '3'], [4, '4'], [6, '6'], [8, '8'], [0, 'No limit']].map(([v, l]) => opt(v, l, o.conc)).join('')}</select></td>
+    <td><select data-rsk="gap" aria-label="Gap between navigation starts on ${esc(name)}">${[['', dflt?.gap != null ? 'Site default (' + (dflt.gap ? dflt.gap + 's' : 'none') + ')' : 'App setting (' + (+S.opts.siteGap ? S.opts.siteGap + 's' : 'none') + ')'], [0.5, '0.5s'], [1, '1s'], [1.5, '1.5s'], [2, '2s'], [3, '3s'], [5, '5s'], [0, 'No gap']].map(([v, l]) => opt(v, l, o.gap)).join('')}</select>${paceNum(o.conc ?? dflt?.conc, S.opts.siteConc) === 0 && paceNum(o.gap ?? dflt?.gap, S.opts.siteGap) === 0 ? '<div class="sub">Pacing off: this site\'s tasks load at once and refresh together</div>' : ''}</td>`;
+}
+// Sites your tasks use that have no dedicated integration (plus any with saved settings): their own pacing row.
+function otherSiteRows() {
+  const hs = [...new Set([...S.tasks.map(t => hostOfTask(t)).filter(h => h && MSR.retailerFor('https://' + h + '/').id === 'generic'), ...Object.keys(S.opts.hset || {})])].sort();
+  if (!hs.length) return '';
+  return `<tr class="grp"><td colspan="8" style="text-align:left">Other sites <span class="sub"> from your tasks: page pacing per site</span></td></tr>` + hs.map(h => { const o = S.opts.hset[h] || {}, n = S.tasks.filter(t => hostOfTask(t) === h).length;
+    return `<tr data-hs="${esc(h)}"><td><b>${esc(h)}</b><div class="sub">${n} task${n === 1 ? '' : 's'}</div></td><td class="sub">Generic page reading</td><td class="sub">—</td>${paceCells(h, o)}<td class="sub">—</td><td class="sub">—</td><td>${n ? '' : '<button data-hsdel title="Forget this site\'s pacing">Remove</button>'}</td></tr>`; }).join('');
 }
 document.addEventListener('change', e => {
   const c = e.target.closest('[data-rsk]'); if (!c) return;
-  const id = c.closest('[data-rs]').dataset.rs, o = S.opts.rset[id] = S.opts.rset[id] || {};
-  if (c.dataset.rsk === 'on') o.off = !c.checked || undefined;
-  else if (c.dataset.rsk === 'conc' || c.dataset.rsk === 'gap') { if (c.value === '') delete o[c.dataset.rsk]; else { const f = MSR.byId(id)?.pace; o[c.dataset.rsk] = c.dataset.rsk === 'conc' && f?.maxConc ? Math.min(+c.value || f.maxConc, f.maxConc) : c.dataset.rsk === 'gap' && f?.minGap ? Math.max(+c.value, f.minGap) : +c.value; } }
+  const k = c.dataset.rsk, hs = c.closest('[data-hs]')?.dataset.hs, id = !hs && c.closest('[data-rs]').dataset.rs;
+  const o = hs ? (S.opts.hset[hs] = S.opts.hset[hs] || {}) : (S.opts.rset[id] = S.opts.rset[id] || {});
+  if (k === 'on') o.off = !c.checked || undefined;
+  else if (k === 'conc' || k === 'gap') { if (c.value === '') delete o[k]; else o[k] = +c.value; if (hs && !Object.keys(o).length) delete S.opts.hset[hs]; }
   else o.minEvery = Math.max(MSR.byId(id)?.minEvery || 0, +c.value || 0);
-  save(); if (c.dataset.rsk !== 'conc' && c.dataset.rsk !== 'gap') S.tasks.forEach(arm); else pump(); log(null, `${MSR.byId(id).name} integration settings changed`);
+  save(); S.tasks.forEach(arm); pump(); // pacing on/off changes how same-site refreshes line up, so re-arm
+  log(null, hs ? `${hs}: page pacing changed` : `${MSR.byId(id).name} integration settings changed`);
 });
+document.addEventListener('click', e => { const b = e.target.closest('[data-hsdel]'); if (!b) return; delete S.opts.hset[b.closest('[data-hs]').dataset.hs]; save(); drawRetailers(); });
 $('nkinds').innerHTML = Object.entries(NK).map(([k, l]) => `<label class="toggle"><input type="checkbox" data-nk="${k}" ${nkOn(k) ? 'checked' : ''}> ${l}</label>`).join('');
 document.addEventListener('change', e => { const c = e.target.closest('[data-nk]'); if (c) { S.opts.nk[c.dataset.nk] = c.checked; save(); } });
 for (const [id, k] of [['rg-country', 'country'], ['rg-zip', 'zip'], ['rg-cur', 'cur']]) {
@@ -2795,7 +2819,7 @@ $('optSolveDock').checked = S.opts.solveDock !== false; $('optSolveDock').onchan
 $('optShare').checked = S.opts.share !== false; $('optShare').onchange = () => { S.opts.share = $('optShare').checked; save(true); log(null, 'Shared checks ' + (S.opts.share ? 'on' : 'off')); if (!S.opts.share) reconcileShared(); draw(); };
 $('optUnique').checked = S.opts.unique !== false; $('optUnique').onchange = () => { S.opts.unique = $('optUnique').checked; save(); log(null, 'Fingerprint variety ' + (S.opts.unique !== false ? 'on: each task presents as its own device (stable per task)' : 'off: every task presents the same')); if (S.opts.unique !== false) S.tasks.forEach(t => applyIdent(t)); draw(); };
 $('optFreePaused').checked = !!S.opts.freePaused; $('optFreePaused').onchange = () => { S.opts.freePaused = $('optFreePaused').checked; save(); if (S.opts.freePaused) S.tasks.filter(t => t.paused && rt[t.id]?.wv && !rt[t.id].hold).forEach(t => { closeBrowser(t); setSt(t, { state: '' }); }); admit(); draw(); };
-for (const [id, k] of [['optConc', 'concurrency'], ['optTimeout', 'timeout'], ['optSiteConc', 'siteConc'], ['optSiteGap', 'siteGap']]) { if (!$(id)) continue; $(id).value = String(S.opts[k]); $(id).onchange = () => { S.opts[k] = +$(id).value; save(); pump(); }; }
+for (const [id, k] of [['optConc', 'concurrency'], ['optTimeout', 'timeout'], ['optSiteConc', 'siteConc'], ['optSiteGap', 'siteGap']]) { if (!$(id)) continue; $(id).value = String(S.opts[k]); $(id).onchange = () => { S.opts[k] = +$(id).value; save(); if (k === 'siteConc' || k === 'siteGap') S.tasks.forEach(arm); pump(); }; }
 $('notesClear').onclick = () => { NOTES = []; localStorage.setItem('msmNotes', '[]'); draw(); };
 
 // ---------- retry settings ----------

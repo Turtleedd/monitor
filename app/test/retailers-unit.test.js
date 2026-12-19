@@ -179,23 +179,15 @@ test('embedded state: formatted prices still count as candidates', async () => {
   } finally { restore(); }
 });
 
-test('sessions-per-shopper room: Pokémon Center has 2, retailers without a limit are never capped', () => {
+test('sessions-per-shopper room: no retailer is capped (Pokémon Center cap removed at the user\'s request)', () => {
   const pc = R.byId('pokemoncenter');
-  assert.equal(pc.sessions, 2);
-  assert.equal(R.sessionRoom(pc, 0), 2);
-  assert.equal(R.sessionRoom(pc, 1), 1);
-  assert.equal(R.sessionRoom(pc, 2), 0, 'the leader plus one follower fill both sessions: a third stays closed');
-  assert.equal(R.sessionRoom(pc, 7), 0, 'never negative');
-  assert.equal(R.sessionRoom(pc, -3), 2, 'a bad count is treated as none open');
-  for (const id of ['target', 'walmart', 'bestbuy', 'gamestop', 'shopify', 'generic']) {
-    assert.equal(R.byId(id).sessions, undefined, id + ' has no session limit');
-    assert.equal(R.sessionRoom(R.byId(id), 50), Infinity, id + ' is never capped (current behaviour)');
-  }
-  assert.equal(R.sessionRoom(null, 3), Infinity);
-});
-
-test('Pokémon Center pace floors are navigation counts (slot held until DOM-ready), unchanged', () => {
-  const pc = R.byId('pokemoncenter');
-  assert.deepEqual(pc.pace, { maxConc: 2, minGap: 1 });
+  assert.equal(pc.sessions, undefined);
+  assert.deepEqual(pc.pace, { conc: 0, gap: 0 }, 'Pokémon Center defaults to no pacing: all its tasks load at once until you set otherwise');
   assert.equal(pc.minEvery, 60);
+  for (const id of ['pokemoncenter', 'target', 'walmart', 'bestbuy', 'gamestop', 'shopify', 'generic']) assert.equal(R.sessionRoom(R.byId(id), 50), Infinity, id + ' is never capped');
+  // the room calculation itself still works for an entry that names a limit
+  assert.equal(R.sessionRoom({ sessions: 2 }, 1), 1);
+  assert.equal(R.sessionRoom({ sessions: 2 }, 7), 0, 'never negative');
+  assert.equal(R.sessionRoom({ sessions: 2 }, -3), 2, 'a bad count is treated as none open');
+  assert.equal(R.sessionRoom(null, 3), Infinity);
 });
