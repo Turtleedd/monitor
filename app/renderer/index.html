@@ -382,9 +382,6 @@
  </form>
 </div>
 <div id="toast" role="status"><span id="toastText"></span><button id="toastBtn">Undo</button></div>
-<script src="lib.js?v=14"></script>
-<script src="retailers.js?v=14"></script>
-<script src="ui.js?v=14"></script>
 <aside id="solveDock" hidden aria-label="Solve panel">
  <div class="sdh"><b id="sdName">Solve</b><span id="sdCount" class="sub"></span><span class="grow"></span>
   <button id="sdPrev" title="Previous task" aria-label="Previous task">‹</button><button id="sdNext" title="Next task" aria-label="Next task">›</button>
@@ -395,5 +392,10 @@
  <div id="solveHost"><div id="sdEmpty" class="sub">Nothing needs you right now. Tasks that stop for a robot check, a sign-in, an age or terms step, or a button only you can press show up here.</div></div>
  <div class="sdresize" id="sdResize" title="Drag to resize"></div>
 </aside>
+<!-- The scripts come after ALL markup: ui.js wires up the Solve panel above by id at startup, and an element parsed
+     after the script tag was sometimes not there yet (startup stopped with "Cannot set properties of null"). -->
+<script src="lib.js?v=14"></script>
+<script src="retailers.js?v=14"></script>
+<script src="ui.js?v=14"></script>
 </body>
 </html>

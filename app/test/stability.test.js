@@ -240,8 +240,16 @@ test('right-click in a page: Copy link (a t.co link copies the real address), op
   const id = task('Links').id;
   await win.evaluate(id => document.querySelector(`#pane-${id} [data-a=expand]`).click(), id); // open the task full size
   const pos = await inPage('Links', `(() => { const b = document.getElementById('tco').getBoundingClientRect(); return { x: Math.round((b.left + 10) * devicePixelRatio / devicePixelRatio), y: Math.round(b.top + 10) }; })()`);
-  // a real right mouse click inside the task's page
-  await app.evaluate(({ webContents }, [x, y]) => { const w = webContents.getAllWebContents().find(w => w.getType() === 'webview' && /login-page/.test(w.getURL())); const z = w.getZoomFactor(); for (const type of ['mouseDown', 'mouseUp']) w.sendInputEvent({ type, x: Math.round(x * z), y: Math.round(y * z), button: 'right', clickCount: 1 }); }, [pos.x, pos.y]);
+  // A real right mouse click inside the task's page, sent the way a mouse sends it: move there, press, release. Sending
+  // press and release back to back with no move first lost the click about half the time: the page took focus (the app
+  // window saw blur) but never raised its context menu.
+  await app.evaluate(async ({ webContents }, [x, y]) => {
+    const w = webContents.getAllWebContents().find(w => w.getType() === 'webview' && /login-page/.test(w.getURL()));
+    const z = w.getZoomFactor(), at = { x: Math.round(x * z), y: Math.round(y * z) }, pause = ms => new Promise(r => setTimeout(r, ms));
+    w.sendInputEvent({ type: 'mouseMove', ...at }); await pause(50);
+    w.sendInputEvent({ type: 'mouseDown', ...at, button: 'right', clickCount: 1 }); await pause(50);
+    w.sendInputEvent({ type: 'mouseUp', ...at, button: 'right', clickCount: 1 });
+  }, [pos.x, pos.y]);
   await until(async () => !(await win.locator('.ctxmenu').isHidden()), 5000, 'menu shown');
   assert.match(await win.locator('.ctxmenu .ctxlink').innerText(), /^https:\/\/shop\.invalid\/drop\/42$/);
   await win.click('.ctxmenu button:has-text("Copy link")');
