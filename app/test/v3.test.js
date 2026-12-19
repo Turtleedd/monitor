@@ -174,7 +174,7 @@ test('version status: app + screen versions and history are shown, offline never
   await win.click('#nav [data-page=settings]');
   if (!(await win.locator('#verBox').evaluate(d => d.open))) await win.click('#verBox > summary'); // version history is collapsed by default
   assert.match(await win.locator('#verHistory').innerText(), /3\.2\.3/);
-  assert.match(await win.locator('#verNow').innerText(), /screen 3\.4\.2/);
+  assert.match(await win.locator('#verNow').innerText(), /screen 3\.5\.0/);
 });
 
 test('safe saving: a burst of save(true) is one synchronous flush, and a save the shell cannot store is not marked clean and is retried', async () => {

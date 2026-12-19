@@ -525,11 +525,18 @@ function load(t, force, materialize) {
     // that as a fresh navigation would zero the code and re-judge the page as a "code 0 = ok" load, clearing its
     // fails/gave-up/Retry-After minimum/hold. A code-0 "ok" is therefore only possible for a fresh main-frame navigation.
     const newNav = u => { r.nav = { id: (r.nav?.id || 0) + 1, url: u || '', code: 0, ra: '', at: 0, t0: Date.now() }; r.code = 0; r.retryAfter = ''; r.resp = null; const e = r.early; r.early = null; if (e && Date.now() - e.recv < 3000 && host(e.url) === host(u || '')) r.resp = e; return r.nav; }; // a response reported just before this start event belongs to it
-    w.addEventListener('did-start-navigation', e => { if (e.isMainFrame && !e.isInPlace) { paced(host(e.url)); newNav(e.url); r.loadActive = true; r.t0 = Date.now(); } }); // every page start counts toward its site's gap, yours and the finder's too
-    w.addEventListener('did-start-loading', () => {
-      if (!r.nav || r.nav.done || !r.loadActive) { tr(t, 'spinner restart (not a new navigation)', r.st.live || t.url); return; } // already judged: no new record, no re-judging, error/state untouched
-      r.t0 = r.nav.t0 = Date.now(); tr(t, 'load start', r.st.live || t.url); setSt(t, { state: 'loading', err: '' });
-    });
+    // The load-start bookkeeping (state "loading", error cleared, timeout clock, trace) belongs to the main-frame
+    // navigation start. The built-in webview fires did-start-loading BEFORE did-start-navigation on every navigation
+    // (first load, reload, new address), so gating it on did-start-loading left a task's state at "loaded" through every
+    // load: no "loading" state, no page-load timeout, no error cleared, no "load start" trace. CamouBrowser emits them in
+    // the other order; this works for both.
+    w.addEventListener('did-start-navigation', e => {
+      if (!e.isMainFrame || e.isInPlace) return;
+      paced(host(e.url)); newNav(e.url); r.loadActive = true; r.t0 = r.nav.t0;
+      tr(t, 'load start', e.url || r.st.live || t.url); setSt(t, { state: 'loading', err: '' });
+    }); // every page start counts toward its site's gap, yours and the finder's too
+    // did-start-loading alone is only the spinner (it also restarts for sub-frame activity after the page was judged):
+    // it never starts a record, clears an error or changes state.
     const gone = reason => crashed(t, w, reason);
     w.addEventListener('render-process-gone', e => gone(e.details?.reason || e.reason || 'crashed'));
     w.addEventListener('crashed', () => gone('crashed'));
@@ -1091,11 +1098,17 @@ function deferTask(t) {
 // once when it is fresh; if the leader's page is open but its reading is stale/absent, a
 // DOM re-read (no request) applies to every follower. Tentative deferral in build() runs
 // before setup() sets alerts, so seeding waits for monOn — setup() seeds then.
-function seedFromLeader(t) {
+// freshOnly: only hand over a fresh reading the follower doesn't have yet (never re-reads the leader's page). Used every
+// second by reconcileShared, for a follower that was deferred before its leader had a reading (or behind another leader):
+// a leader that holds its page (Assisted at "Ready to add to cart") may not read again for a long time, and the follower
+// would otherwise show nothing until then.
+function seedFromLeader(t, freshOnly) {
   const r = rt[t.id]; if (!r?.deferred || t.paused || !+t.every || !monOn(t)) return;
   const ld = leaderOf(t); if (!ld) return;
   const fresh = ld.last?.at && Date.now() - ld.last.at <= Math.max(120000, (+ld.every || 60) * 2000);
-  if (fresh && ld.last.url && !(t.last?.at >= ld.last.at)) {
+  if (freshOnly && !fresh) return;
+  if (fresh && ld.last.url && !(t.last?.at >= ld.last.at) && r.seededAt !== ld.last.at) {
+    r.seededAt = ld.last.at; // applyReading is async: never hand the same reading over twice (alerts would fire twice)
     const p = rt[ld.id]?.prod || { ...ld.last, sizes: ld.last.sizes || [] };
     applyReading(t, p, ld.last.url, retailerSpec(ld), ld).then(() => { saveSoon(); draw(); }).catch(() => {});
   } else if (!fresh && rt[ld.id]?.wv && rt[ld.id].st.stage === 'product' && !rt[ld.id].retryAt) {
@@ -1154,7 +1167,7 @@ function reconcileShared() {
     if (S.opts.share === false || !monitorOnly(t)) { materializeTask(t, S.opts.share === false ? 'shared checks switched off' : 'no longer monitor-only'); continue; }
     // A leader that is merely failing (500/404/timeout/DNS/offline with a retry booked, a Retry-After, a cool-down) is still the
     // leader (leaderOf keeps it): followers wait with it instead of each opening a browser into the same failing page.
-    if (leaderOf(t)) continue;
+    if (leaderOf(t)) { seedFromLeader(t, true); continue; }
     if (hostUntil(t.url) || r.minUntil > now) continue; // restriction: wait for it to lift, don't un-coalesce into it
     // Leader paused/deleted/held (or this task is now designated): promote only the
     // highest-ranked deferred task in the group; the rest stay deferred behind it.
