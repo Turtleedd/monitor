@@ -215,10 +215,7 @@ test('with "close a paused task\'s browser" off, a paused task\'s browser is ope
   await row('PausedOpen').locator('[data-r=pause]').click();
   await until(async () => task('PausedOpen').paused === true && saved().opts.freePaused === false, 5000, 'paused and the setting saved');
   await app.close(); await launch();
-  // Every saved task on this one test site reopens through per-site pacing (2 at once, a 3-3.9 s gap between starts), and
-  // this task is last in line: allow for the loads queued ahead of it instead of a flat 20 s (which ran out with ~8 ahead).
-  const ahead = await win.evaluate(() => window.msmDebug().queued.length);
-  await until(async () => win.evaluate(id => !!document.querySelector(`#pane-${id} webview`), id), 20000 + ahead * 4000, 'the paused task has its browser at startup');
+  await until(async () => win.evaluate(id => !!document.querySelector(`#pane-${id} webview`), id), 20000, 'the paused task has its browser at startup');
   await win.click('#nav [data-page=tasks]');
   assert.match(await status('PausedOpen'), /Paused/);
   // With the default setting back on, a paused task stays closed at startup.
