@@ -46,7 +46,7 @@ const M = window.MSM; // lib.js: product reading, alert rules, retry backoff, PI
 // version (app/package.json, reported by the shell); version.json carries the latest of both.
 const RENDERER_VERSION = '3.6.0';
 const VERSION_HISTORY = [
-  ['3.6.0', 'Every task opens at once again, as before 3.2.1: no page pacing per site and no shared checks by default (each task loads its own page). Saved settings still on the old defaults (2 at once, 3s gap, shared checks on) switch over once; you can turn either back on in Settings. CamouBrowser tasks start together instead of 4 at a time, and the Windows build includes the part CamouBrowser needs ("cannot find package playwright-core" fixed). App download needed for the CamouBrowser fixes.'],
+  ['3.6.0', 'Every task opens at once again, as before 3.2.1: no page pacing per site and no shared checks by default (each task loads its own page). Saved settings still on the old defaults (2 at once, 3s gap, shared checks on) switch over once; you can turn either back on in Settings. The built-in browser is the default engine again; CamouBrowser runs only if you pick it in Settings. App download needed.'],
   ['3.5.1', 'Updates reach you on restart: the screen\'s files are now requested by version, so a restart right after an update no longer keeps the previous screen from the browser cache for up to 10 minutes. Sites with pacing off also resume together after a cool-down instead of spread over 2 to 32 seconds. Screen update only.'],
   ['3.5.0', 'Same-site tasks load at once: page pacing (navigations at once, gap) is set per site in Settings → Retailers, for dedicated retailers and any other site your tasks use, including No limit / No gap. A site with pacing off gets all its tasks\' loads at once and their refreshes together. Pokémon Center has no app cap, pacing or session warning and defaults to no pacing. The host-wide 429/503 cool-down and minimum intervals are unchanged. Screen update only.'],
   ['3.4.2', 'Review fixes for shared checks and waits: one leader election for open and shared tasks; a leader that is retrying or backing off keeps its followers waiting (and they go back to the shared check when it recovers); Grid, Reload all, Open in all and Send link wait out cool-downs and Retry-After like any automatic load (only your single Refresh skips them); a finished page is never re-judged by a spinner restart; scheduled leaders do not hold followers; paused-task and Close-paused-browser behaviour restored; coalesced, failure-safe saving; Retry-After up to 7 days, fractional/duplicate values, kept across a restart; 404/410 pages are rechecked without giving up; Pokémon Center stock alerts keep extra followers closed past 2 sessions. App download needed for the shell parts.'],
@@ -474,7 +474,7 @@ function chooseEngine() {
   const pref = S.opts.engine || '';
   if (pref === 'camou') return API.camouOpen ? 'camou' : 'electron';
   if (pref === 'electron') return 'electron';
-  return (CAMOU_INFO && CAMOU_INFO.installed && API.camouOpen) ? 'camou' : 'electron';
+  return 'electron'; // 3.6.0: the built-in browser unless you pick CamouBrowser in Settings → Browser engine
 }
 async function initEngine() {
   if (API.camouOpen && API.camouInfo) {
@@ -2813,7 +2813,7 @@ function maxRunMem() {
   $('maxRunMem').textContent = v ? `About ${(v * per / 1024).toFixed(v * per >= 10240 ? 0 : 1)} GB of memory with ${v} open (${per} MB each, typical), plus about 300 MB for the app.${v * per > 8192 ? ' Make sure your computer has that much free.' : ''}` : 'No limit: each open browser uses about ' + per + ' MB.';
 }
 $('optMaxRun').value = String(S.opts.maxRun); maxRunMem(); $('optMaxRun').oninput = maxRunMem; $('optMaxRun').onchange = () => { maxRunMem(); S.opts.maxRun = +$('optMaxRun').value; save(); log(null, `Browsers open at once: ${S.opts.maxRun || 'no limit'}`); enforce(); draw(); };
-if ($('optEngine')) { $('optEngine').value = S.opts.engine || ''; $('optEngine').onchange = () => { S.opts.engine = $('optEngine').value; save(); applyEngine(); }; }
+if ($('optEngine')) { $('optEngine').value = S.opts.engine || ''; $('optEngine').onchange = async () => { S.opts.engine = $('optEngine').value; save(true); if (API.camouInfo) { try { CAMOU_INFO = await API.camouInfo(); } catch (e) {} } applyEngine(); }; }
 $('optSolveDock').checked = S.opts.solveDock !== false; $('optSolveDock').onchange = () => { S.opts.solveDock = $('optSolveDock').checked; save(); };
 $('optShare').checked = S.opts.share !== false; $('optShare').onchange = () => { S.opts.share = $('optShare').checked; save(true); log(null, 'Shared checks ' + (S.opts.share ? 'on' : 'off')); if (!S.opts.share) reconcileShared(); draw(); };
 $('optUnique').checked = S.opts.unique !== false; $('optUnique').onchange = () => { S.opts.unique = $('optUnique').checked; save(); log(null, 'Fingerprint variety ' + (S.opts.unique !== false ? 'on: each task presents as its own device (stable per task)' : 'off: every task presents the same')); if (S.opts.unique !== false) S.tasks.forEach(t => applyIdent(t)); draw(); };

@@ -332,7 +332,11 @@ ipcMain.handle('app-version', () => require('./package.json').version);
 // ---------- CamouBrowser engine (Camoucat): one persistent profile per task, driven in the main process ----------
 // The renderer opens a task's CamouBrowser page ("task-<id>"), gets live frames and events from it, and sends its
 // mouse and keyboard input back. Only the shell talks to the launcher; the UI treats it like its task webview.
-ipcMain.handle('camou-info', async () => ({ ...(await camou.info()), forced: process.env.MSM_ENGINE || '' }));
+// 3.6.0: the built-in browser is the default engine. CamouBrowser runs only when you pick it in Settings → Browser engine
+// (opts.engine === 'camou'). The shell enforces this so an older screen from the update site, which picked CamouBrowser
+// automatically whenever it was installed, can't fall back to it either.
+const savedEngine = () => { for (const f of [storeFile(), storeFile() + '.bak']) { try { return String(JSON.parse(fs.readFileSync(f, 'utf8'))?.opts?.engine || ''); } catch (e) {} } return ''; };
+ipcMain.handle('camou-info', async () => ({ ...(await camou.info()), forced: process.env.MSM_ENGINE || (savedEngine() === 'camou' ? '' : 'electron') }));
 ipcMain.handle('camou-open', async (e, p) => {
   const key = String((p && p.key) || '');
   if (!/^task-[\w-]+$/.test(key) || key.length > 90) return { ok: false, error: 'bad task key' };

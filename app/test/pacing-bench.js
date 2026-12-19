@@ -4,6 +4,8 @@
 //   paced      : the app-wide per-site values set to 2 at once, 3s gap (the 3.2.1–3.5.x default)
 //   site-off   : this site alone set to "No limit / No gap" (Settings → Retailers → Other sites; S.opts.hset)
 //   global-off : the app-wide per-site values set to 0 (affects every site)
+//   same-migrate: every task on the SAME page, with saved settings on the pre-3.6.0 defaults (2 at once, 3s gap,
+//                shared checks on): after the one-time switch-over all of them must load, at once
 //   pokemon    : the tasks are on www.pokemoncenter.com (a local stand-in via --host-resolver-rules and the test
 //                certificate; nothing reaches the real site), with no settings changed: its own default pacing applies
 // Reports, from the test site's side: the startup burst (first to last request, and until the last page was served)
@@ -41,21 +43,25 @@ if (process.getuid && process.getuid() === 0) flags.push('--no-sandbox');
   const opts = { open: false };
   if (MODE === 'site-off') opts.hset = { '127.0.0.1': { conc: 0, gap: 0 } };
   if (MODE === 'global-off') Object.assign(opts, { siteConc: 0, siteGap: 0 });
+  if (MODE === 'same-migrate') Object.assign(opts, { siteConc: 2, siteGap: 3, share: true });
   if (MODE === 'paced') Object.assign(opts, { siteConc: 2, siteGap: 3, loadAll360: true });
-  const tasks = Array.from({ length: N }, (_, i) => ({ id: 'b' + i, name: 'Bench ' + i, url: `${url}/p/${i}`, every: 15, zoom: 1, c: i % 8, group: 'Main', mon: { stock: true, drop: true } }));
+  const tasks = Array.from({ length: N }, (_, i) => ({ id: 'b' + i, name: 'Bench ' + i, url: MODE === 'same-migrate' ? `${url}/p/0#t${i}` : `${url}/p/${i}`, every: 15, zoom: 1, c: i % 8, group: 'Main', mon: { stock: true, drop: true } }));
   fs.writeFileSync(path.join(dataDir, 'tasks.json'), JSON.stringify({ tasks, opts }));
-  const app = await _electron.launch({ executablePath: require('electron'), args: [path.join(__dirname, '..', 'main.js'), ...flags, ...net], env: { ...(PC ? Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(https?|all|no)_proxy$/i.test(k))) : process.env), MSM_ENGINE: 'electron', MSM_LOCAL_UI: '1', MSM_USER_DATA: dataDir } });
+  // MSM_EXE: run a packaged build (dist/…/Multi-site Monitor) instead of the source tree.
+  const app = await _electron.launch({ executablePath: process.env.MSM_EXE || require('electron'), args: [...(process.env.MSM_EXE ? [] : [path.join(__dirname, '..', 'main.js')]), ...flags, ...net], env: { ...(PC ? Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(https?|all|no)_proxy$/i.test(k))) : process.env), MSM_ENGINE: 'electron', MSM_LOCAL_UI: '1', MSM_USER_DATA: dataDir } });
   try {
     const win = await app.firstWindow();
     await win.waitForFunction(() => window.msmDebug, null, { timeout: 30000 });
     const wait = async (fn, ms) => { const end = Date.now() + ms; while (!fn()) { if (Date.now() > end) return false; await new Promise(r => setTimeout(r, 100)); } return true; };
-    await wait(() => Object.keys(fin).length === N, 60000);
-    await wait(() => tasks.every((_, i) => (arr[i] || []).length >= 2), PC ? 130000 : 60000); // Pokémon Center's minimum interval is 60s
-    const first = tasks.map((_, i) => arr[i]?.[0]).filter(Boolean), done = tasks.map((_, i) => fin[i]?.[0]).filter(Boolean);
-    const second = tasks.map((_, i) => arr[i]?.[1]).filter(Boolean);
+    const SAME = MODE === 'same-migrate'; // one page for every task: requests are told apart by order, not path
+    const A = i => SAME ? [(arr[0] || [])[i], (arr[0] || [])[N + i]].filter(Boolean) : arr[i] || [], F = i => SAME ? [(fin[0] || [])[i]].filter(Boolean) : fin[i] || [];
+    await wait(() => tasks.every((_, i) => F(i).length), 60000);
+    await wait(() => tasks.every((_, i) => A(i).length >= 2), PC ? 130000 : 60000); // Pokémon Center's minimum interval is 60s
+    const first = tasks.map((_, i) => A(i)[0]).filter(Boolean), done = tasks.map((_, i) => F(i)[0]).filter(Boolean);
+    const second = tasks.map((_, i) => A(i)[1]).filter(Boolean);
     const t0 = Math.min(...first), r = v => (v / 1000).toFixed(2) + 's';
     const out = { N, mode: MODE, delayMs: DELAY,
-      burstFirstToLastRequest: r(Math.max(...first) - t0), burstUntilAllServed: r(Math.max(...done) - t0),
+      loadsInBurst: first.length, burstFirstToLastRequest: r(Math.max(...first) - t0), burstUntilAllServed: r(Math.max(...done) - t0),
       requestOffsets: first.sort((a, b) => a - b).map(v => +((v - t0) / 1000).toFixed(2)),
       refreshRoundSpread: second.length === N ? r(Math.max(...second) - Math.min(...second)) : `only ${second.length}/${N} refreshed in time` };
     console.log(JSON.stringify(out));
