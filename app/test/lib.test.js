@@ -172,7 +172,14 @@ test('Retry-After: delta-seconds and HTTP-date, clamped', () => {
   assert.equal(M.parseRetryAfter(['45'], now), 45, 'header arrays from Electron');
   assert.equal(M.parseRetryAfter('Wed, 01 Jan 2025 00:02:00 GMT', now), 120);
   assert.equal(M.parseRetryAfter('Wed, 01 Jan 2024 00:00:00 GMT', now), 0, 'a past date means no wait');
-  assert.equal(M.parseRetryAfter('99999999', now), 6 * 3600, 'clamped so a bogus header cannot park a task forever');
+  assert.equal(M.parseRetryAfter('99999999', now), 7 * 24 * 3600, 'capped at 7 days so a bogus header cannot park a task forever');
+  assert.equal(M.parseRetryAfter('86400', now), 86400, 'a site instruction longer than 6h is honoured, not clamped to it');
+  assert.equal(M.parseRetryAfter('1.5', now), 2, 'fractional seconds round UP');
+  assert.equal(M.parseRetryAfter('0.2', now), 1);
+  assert.equal(M.parseRetryAfter('120, 120', now), 120, 'a duplicated header joined by the network stack');
+  assert.equal(M.parseRetryAfter('30, 120', now), 120, 'conflicting duplicates take the more conservative (larger) wait');
+  assert.equal(M.parseRetryAfter(['45', '90'], now), 90, 'a header array takes the largest value');
+  assert.equal(M.parseRetryAfter('Wed, 01 Jan 2025 00:02:00 GMT, Wed, 01 Jan 2025 00:03:00 GMT', now), 180, 'joined HTTP-dates (each has its own comma) are read whole');
   assert.equal(M.parseRetryAfter('', now), null);
   assert.equal(M.parseRetryAfter(null, now), null);
   assert.equal(M.parseRetryAfter('soon', now), null);

@@ -17,10 +17,19 @@ const HOST_BLOCK = (() => { // restored below once localStorage is safe to read;
     if (x && typeof x === 'object') for (const h of Object.keys(x).slice(0, 200)) { const r = x[h];
       if (!r || !isFinite(r.until) || !isFinite(r.at)) continue;
       if (!(r.until > now) && now - r.until > 3600000) continue; // expired long ago: prune (recent ones kept for escalation)
-      out[h] = { n: Math.max(0, Math.min(20, +r.n || 0)), at: Math.min(r.at, now), until: Math.min(r.until, now + 6 * 3600000) }; }
+      out[h] = { n: Math.max(0, Math.min(20, +r.n || 0)), at: Math.min(r.at, now), until: Math.min(r.until, now + 7 * 86400000) }; } // the site's own Retry-After wins, capped at 7 days (lib.js parseRetryAfter)
     return out; } catch (e) { return {}; }
 })();
 const saveHostBlock = () => { try { localStorage.setItem('msmHostBlock', JSON.stringify(HOST_BLOCK)); } catch (e) {} };
+// Per-task Retry-After minimum (+ gave-up / reason), kept across a restart like the host cool-down above: a 5xx/404 that
+// said "come back in an hour" must not be retried the moment the app reopens. Only entries whose minimum is still in the future are restored.
+const RETRY_STATE = (() => {
+  try { const x = JSON.parse(localStorage.getItem('msmRetry') || '{}'); const now = Date.now(), out = {};
+    if (x && typeof x === 'object') for (const id of Object.keys(x).slice(0, 5000)) { const r = x[id];
+      if (!r || !(+r.minUntil > now)) continue;
+      out[id] = { minUntil: Math.min(+r.minUntil, now + 7 * 86400000), gaveUp: !!r.gaveUp, retryWhy: String(r.retryWhy || '').slice(0, 200) }; }
+    return out; } catch (e) { return {}; }
+})();
 const HOST_QUIET = 3600000; // an hour with no block on a host after its last cool-down: the next one starts again at 5 min
 // Task identity colours: muted, and shown only in a task's own pane header (never in status tables).
 const COLORS = ['#7f9fd1','#c98f7a','#7fb3a2','#c2a774','#9d9cc8','#8db37f','#c48ea3','#78a6c2','#c29a74','#9fb27a','#76adb0','#ad94c0','#bdb075','#c08888','#82b796','#8a93a3'];
@@ -35,8 +44,9 @@ const M = window.MSM; // lib.js: product reading, alert rules, retry backoff, PI
 // Screen (renderer) version. EVERY update bumps this, app/renderer/version.json and CHANGELOG.md together,
 // so the app can always say whether this copy is the latest or an old one. The app shell has its own
 // version (app/package.json, reported by the shell); version.json carries the latest of both.
-const RENDERER_VERSION = '3.4.1';
+const RENDERER_VERSION = '3.4.2';
 const VERSION_HISTORY = [
+  ['3.4.2', 'Review fixes for shared checks and waits: one leader election for open and shared tasks; a leader that is retrying or backing off keeps its followers waiting (and they go back to the shared check when it recovers); Grid, Reload all, Open in all and Send link wait out cool-downs and Retry-After like any automatic load (only your single Refresh skips them); a finished page is never re-judged by a spinner restart; scheduled leaders do not hold followers; paused-task and Close-paused-browser behaviour restored; coalesced, failure-safe saving; Retry-After up to 7 days, fractional/duplicate values, kept across a restart; 404/410 pages are rechecked without giving up; Pokémon Center stock alerts keep extra followers closed past 2 sessions. App download needed for the shell parts.'],
   ['3.4.1', 'Multi-task and Pokémon Center optimization: same-product duplicates share the leader check without opening a browser or making a request until an alert or you open them; load slots release at DOM-ready; 401/403/429/503/5xx/404 responses are told apart and Retry-After is honoured; host cool-downs survive restart; Pokémon Center pacing floors cannot be overridden below the site-safe minimum. App download needed for the shell parts.'],
   ['3.4.0', 'Lean cleanup and premium redesign: calmer graphite interface, grouped settings, and a focused Dashboard/Tasks flow. Agent & automation, Analytics and X Drop alerts removed. CamouBrowser and built-in browser engines, Grid, Solve panel and checkout assistance all stay. Manual Add to cart can no longer click Buy now. App download needed for the shell parts.'],
   ['3.3.0', 'Agent & automation: Playwright connect_over_cdp mode (MSM_AGENT_PORT), handoff webhook, config export/import, structured session log, robots.txt respect in the finder crawl, optional ad/tracker blocking, consistency self-test, and sensitive IPC restricted to the app UI. App download needed for the shell parts.'],
@@ -69,27 +79,49 @@ for (const k of ['feed', 'robots', 'adblock', 'webhook']) delete S.opts?.[k];
 try { ['feedSeen', 'msmSessionLog'].forEach(k => localStorage.removeItem(k)); } catch (e) {}
 S.opts = Object.assign({ retry: { base: 30, max: 600, limit: 8 }, lockAfter: 0, concurrency: 0, siteConc: 2, siteGap: 3, maxRun: 16, freePaused: true, share: true, solveDock: true, solveW: 0, timeout: 60, templates: [], view: { sort: 'prio', group: false }, rset: {}, nk: {}, shop: null, debug: false, sound: false, notify: false, open: true, every: 0, zoom: 1, gridCols: 0, gridScale: 'fit', peekScale: 'fit' }, S.opts);
 const rt = {}; // runtime state per task id (not saved)
+// Writes every task's still-running Retry-After minimum (and gave-up / reason) so it survives a restart (RETRY_STATE above).
+function persistRetry() {
+  try { const now = Date.now(), out = {};
+    for (const t of S.tasks) { const r = rt[t.id]; if (r && r.minUntil > now) out[t.id] = { minUntil: r.minUntil, gaveUp: !!r.gaveUp, retryWhy: r.retryWhy || '' }; }
+    localStorage.setItem('msmRetry', JSON.stringify(out)); } catch (e) {}
+}
 // Saving the whole state (JSON + IPC + localStorage) on every navigation/reading was a hot path with
 // many tasks. Only those hot paths coalesce (saveSoon, flushed within 300ms); save() — every user
 // action (add/edit/delete, templates, sort, settings) and critical moment — writes immediately, so
 // what the UI shows is what is on disk. Synchronous IPC is reserved for unload, where an async write
 // might not land before quit; using it for ordinary saves can stall the renderer against the shell.
-let saveDirty = false, saveT = 0, saveSeq = 0;
+// save(true) (alerts, holds, task add/delete, critical moments) is coalesced too: a burst of them in one tick (an alert
+// for every follower of a product, a bulk edit) becomes ONE synchronous flush right after the burst, not one blocking
+// IPC round-trip each. Nothing is delayed beyond that tick, and unload still flushes synchronously.
+// A write only counts when the shell really stored it: writeStore answers false (too big/untrusted/disk error) and a
+// sync IPC can throw. Either way the state stays dirty, falls back to the async write, and is retried with backoff.
+let saveDirty = false, saveT = 0, saveSeq = 0, saveSyncT = 0, wantSync = false, saveFailT = 0, saveFails = 0;
+const saveStats = { sync: 0 }; // synchronous flushes so far (msmSaveState, for tests)
 const saveNow = sync => {
-  clearTimeout(saveT); const seq = ++saveSeq;
+  clearTimeout(saveT); clearTimeout(saveSyncT); saveSyncT = 0; const seq = ++saveSeq;
+  const useSync = !!(sync || wantSync); wantSync = false; // a pending critical save is never downgraded to an async one
   const j = JSON.stringify({ tasks: S.tasks.map(({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio, start, stop, retailer, variant, autoName, okAt, hint, mute, ckMax, envRef }) => ({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio, start, stop, retailer, variant, autoName, okAt, hint, mute, ckMax, envRef })), opts: S.opts });
   let local = false; try { localStorage.setItem(KEY, j); local = true; } catch (e) {} // backup first, in its own try: a shell failure must not skip it
-  const doneSave = ok => { if (ok && seq === saveSeq) saveDirty = false; }; // dirty clears only once the write actually lands, and only for the newest save
-  try {
-    if (sync && API.saveSync) { API.saveSync(j); doneSave(true); }
-    else if (API.save) { const p = API.save(j); if (p && p.then) p.then(() => doneSave(true), () => doneSave(local)); else doneSave(true); }
-    else doneSave(local);
-  } catch (e) { // sync IPC threw: fall back to the async write instead of losing the save
-    try { const p = API.save && API.save(j); if (p && p.then) p.then(() => doneSave(true), () => doneSave(local)); else doneSave(local); } catch (e2) { doneSave(local); }
+  const doneSave = ok => { // dirty clears only once the write actually lands, and only for the newest save
+    if (seq !== saveSeq) return;
+    if (ok) { saveDirty = false; saveFails = 0; clearTimeout(saveFailT); return; }
+    saveDirty = true; saveFails++; clearTimeout(saveFailT);
+    saveFailT = setTimeout(() => saveNow(false), Math.min(30000, 1000 * Math.pow(2, Math.min(saveFails, 5)))); // not saved: try again, never mark clean
+  };
+  const viaAsync = () => { try { const p = API.save(j); if (p && p.then) p.then(res => doneSave(res !== false), () => doneSave(false)); else doneSave(p !== false); } catch (e) { doneSave(false); } };
+  if (!API.save && !API.saveSync) return doneSave(local); // no shell (plain browser): the browser copy is all there is
+  if ((useSync || !API.save) && API.saveSync) {
+    saveStats.sync++;
+    let ok = false; try { ok = API.saveSync(j) !== false; } catch (e) { ok = false; }
+    if (ok) return doneSave(true);
+    if (API.save) return viaAsync(); // sync write failed or threw: fall back to the async write
+    return doneSave(false);
   }
+  viaAsync();
 };
-const save = sync => saveNow(!!sync); // save(true): synchronous flush when the shell supports it (critical moments); older shells: async
+const save = sync => { if (!sync) return saveNow(false); saveDirty = true; wantSync = true; if (!saveSyncT) saveSyncT = setTimeout(() => { saveSyncT = 0; saveNow(true); }, 0); }; // save(true): one synchronous flush per burst when the shell supports it; older shells: async
 const saveSoon = () => { saveDirty = true; clearTimeout(saveT); saveT = setTimeout(() => saveNow(false), 300); };
+window.msmSave = save; window.msmSaveState = () => ({ dirty: saveDirty, fails: saveFails, sync: saveStats.sync }); // for tests
 addEventListener('beforeunload', () => saveNow(true)); addEventListener('pagehide', () => saveNow(true)); // always flush on unload: coalesced state may not have landed
 document.addEventListener('visibilitychange', () => { if (document.hidden && saveDirty) saveNow(false); });
 if (repairedIds) save(true);
@@ -174,7 +206,7 @@ function label(t) {
   if (r?.hold) return r.hold.cleared ? ['warn', 'Step cleared: press Resume'] : ['bad', 'Paused for you: ' + r.hold.why];
   if (s.captcha) return ['bad', 'Needs you: ' + s.captcha];
   if (t.paused) return ['', r && !r.wv ? 'Paused (browser closed)' : 'Paused'];
-  if (r?.deferred) { const ld = leaderCached(t); return ['ok', ld ? `Shared check · checked by ${ld.name} (browser opens on alert or Open)` : 'Shared check · waiting for its leader']; }
+  if (r?.deferred) { const ld = leaderCached(t), back = ld && leaderBacking(ld); return [back ? 'warn' : 'ok', ld ? `Shared check · checked by ${ld.name}${back ? ' (retrying, waiting with it)' : ''} (browser opens on alert or Open)` : 'Shared check · waiting for its leader']; }
   if (s.state === 'parked') return ['', `Saved: waiting for a free browser (app limit ${maxRun()})`];
   if (OFFLINE && (r?.retryWhy || s.err)) return ['warn', `${r?.retryWhy || s.err} — waiting for the connection to come back`]; // no retry is booked while offline; any Retry-After minimum is kept internally, not counted down
   if (r?.gaveUp) return ['bad', `${r.retryWhy || 'Error'} — stopped retrying; press Refresh to try again`];
@@ -183,7 +215,7 @@ function label(t) {
   const q = Q.find(x => x.t === t), cl = hostLeft(s.live || t.url);
   if (cl && (r?.wv || q)) return ['warn', `Waiting: ${host(s.live || t.url)} is cooling down after a block (${M.dur(cl)} left)`];
   if (s.state === 'waiting') return ['warn', 'Starts ' + whenTxt(startOf(t))];
-  if (q) return ['load', q.wait === 'site' ? `Waiting: pacing loads on ${taskHost(t)}` : 'Waiting for a free loading slot'];
+  if (q) return ['load', q.wait === 'site' ? `Waiting: pacing loads on ${taskHost(t)}` : q.wait === 'cool' ? `Waiting: ${taskHost(t)} asked for a pause (${M.dur(Math.max(0, (r?.minUntil > Date.now() ? r.minUntil - Date.now() : coolLeft(taskHost(t))) / 1000))} left)` : 'Waiting for a free loading slot'];
   if (s.err) return ['bad', 'Error: ' + s.err];
   if (s.stage === 'queue') return ['warn', 'In queue · holding your place' + (r?.queueSince ? ` (${M.dur((Date.now() - r.queueSince) / 1000)})` : '')];
   if (s.stage === 'product' && r?.wv) { const ld = leaderCached(t); if (ld) return ['ok', `On product page · checked by ${ld.name}`]; }
@@ -209,7 +241,7 @@ let actx;
 function alarm(t, kind) {
   kind = kind || 'need'; if (t.mute || !nkOn(kind)) return;
   stat0('delivered');
-  if (S.opts.open && page !== 'grid' && (kind === 'need' || kind === 'stock')) { if (S.opts.solveDock !== false) solveTo(t.id); else openTask(t.id); }
+  if (S.opts.open && page !== 'grid' && (kind === 'need' || kind === 'stock') && !(rt[t.id]?.deferred && sessionsFull(t))) { if (S.opts.solveDock !== false) solveTo(t.id); else openTask(t.id); } // a follower over its retailer's session limit stays closed (the alert is in Needs you; opening it is your call)
   if (S.opts.sound) { try { actx = actx || new AudioContext(); const o = actx.createOscillator(), g = actx.createGain(); o.frequency.value = 880; g.gain.value = .08; o.connect(g).connect(actx.destination); o.start(); o.stop(actx.currentTime + .25); } catch (e) {} }
   if (S.opts.notify) { try { new Notification(t.name + ' needs you', { body: rt[t.id].st.need || ((rt[t.id].st.captcha || 'A robot check') + ' is waiting to be solved.') }); } catch (e) {} }
 }
@@ -237,7 +269,7 @@ function build(t, mine) { // mine: a task you just added, so its first load does
   <div class="stage"></div>`;
   const url = el.querySelector('.url'), ev = el.querySelector('.every'), zm = el.querySelector('.zoom');
   url.value = t.url; ev.value = String(t.every || 0); zm.value = String(t.zoom || 1);
-  el.querySelector('form').onsubmit = e => { e.preventDefault(); const u = norm(url.value); if (u) { t.url = u; if (rt[t.id]) rt[t.id].st.live = ''; save(); if (rt[t.id]?.deferred) materializeTask(t, 'you typed an address', true); else load(t, true); } url.blur(); };
+  el.querySelector('form').onsubmit = e => { e.preventDefault(); const u = norm(url.value); if (u) { const old = t.url; t.url = u; if (rt[t.id]) { rt[t.id].st.live = ''; addressMoved(t, old); } save(); if (rt[t.id]?.deferred) materializeTask(t, 'you typed an address', true, true); else load(t, true); } url.blur(); }; // you typing one address in one task: a single explicit action, as before
   url.onfocus = () => url.select();
   ev.onchange = () => { t.every = +ev.value; save(); arm(t); draw(); };
   zm.onchange = () => { t.zoom = +zm.value; save(); applyZoom(t); };
@@ -258,11 +290,13 @@ function build(t, mine) { // mine: a task you just added, so its first load does
   el.querySelector('.wsel').onchange = e => { t.wallet = e.target.value || undefined; save(); draw(); };
   el.querySelector('.nm').onclick = () => { if (document.body.classList.contains('gridview')) openTask(t.id); };
   panes.appendChild(el);
-  rt[t.id] = { el, st: {}, wv: null };
+  rt[t.id] = { el, st: {}, wv: null, ...(RETRY_STATE[t.id] || {}) }; // a Retry-After minimum from before a restart still binds
   // Same-product coalescing: a monitor-only duplicate of a healthy/designated leader does not
   // open a browser or load the page at startup. It takes the leader's readings/alerts and
   // materializes its own browser on alert/Open/Refresh/assist/leader loss (see reconcileShared).
-  if (shouldDefer(t, true)) deferTask(t); else gate(t, () => load(t), mine);
+  // Tentative deferral (alerts not set yet) is only for a task you are adding right now, whose setup() follows;
+  // a saved task with no alerts is simply loaded.
+  if (shouldDefer(t, !!mine)) deferTask(t); else gate(t, () => load(t), mine);
   arm(t);
 }
 // ---------- per-task browser identity (fingerprint variety) ----------
@@ -467,7 +501,10 @@ function load(t, force, materialize) {
   r.el.querySelector('.url').value = t.url;
   if (!t.url) { st.innerHTML = '<div class="blank">Type an address above to start this task.</div>'; r.wv = null; setSt(t, { state: '' }); return false; }
   if (!r.wv && waitStart(t)) return false;
-  if (!r.wv && t.paused && !materialize) { st.innerHTML = `<div class="blank">Paused. Its browser stays closed to save memory; Resume opens it with the same sign-ins.</div>`; setSt(t, { state: '' }); return false; } // a forced/bulk load never opens a paused task; only you opening it (materialize) or Resume does
+  // With "Close a paused task's browser" ON, a forced/bulk/startup load never opens a paused task; only you opening it
+  // (materialize) or Resume does. With it OFF, a paused task keeps a browser like any other (opened at startup too);
+  // it still never refreshes, retries or alerts while paused.
+  if (!r.wv && t.paused && S.opts.freePaused && !materialize) { st.innerHTML = `<div class="blank">Paused. Its browser stays closed to save memory; Resume opens it with the same sign-ins.</div>`; setSt(t, { state: '' }); return false; }
   if (!r.wv && maxRun() && openCount() >= maxRun()) { park(t); return false; } // app limit reached: saved, starts when a browser is free
   if (!r.wv) {
     st.innerHTML = '';
@@ -482,16 +519,23 @@ function load(t, force, materialize) {
     // Per-navigation response record {id,url,code,ra,at,t0}: cleared at navigation start, replaced
     // whole by each main-frame hop (redirects included, empty Retry-After clears), so code and
     // Retry-After can never be mixed across hops or replayed from the previous page.
-    const newNav = u => { r.nav = { id: (r.nav?.id || 0) + 1, url: u || '', code: 0, ra: '', at: 0, t0: Date.now() }; r.code = 0; r.retryAfter = ''; r.resp = null; return r.nav; };
-    w.addEventListener('did-start-navigation', e => { if (e.isMainFrame && !e.isInPlace) { paced(host(e.url)); newNav(e.url); } }); // every page start counts toward its site's gap, yours and the finder's too
-    w.addEventListener('did-start-loading', () => { if (!r.nav || r.nav.done) newNav(r.st.live || t.url); r.loadActive = true; r.t0 = r.nav.t0 = Date.now(); tr(t, 'load start', r.st.live || t.url); setSt(t, { state: 'loading', err: '' }); });
+    // ONLY a main-frame did-start-navigation starts a record (and arms judge()). did-start-loading alone is just the
+    // spinner: it also restarts for sub-frame/in-page activity after the page was already judged, and treating
+    // that as a fresh navigation would zero the code and re-judge the page as a "code 0 = ok" load, clearing its
+    // fails/gave-up/Retry-After minimum/hold. A code-0 "ok" is therefore only possible for a fresh main-frame navigation.
+    const newNav = u => { r.nav = { id: (r.nav?.id || 0) + 1, url: u || '', code: 0, ra: '', at: 0, t0: Date.now() }; r.code = 0; r.retryAfter = ''; r.resp = null; const e = r.early; r.early = null; if (e && Date.now() - e.recv < 3000 && host(e.url) === host(u || '')) r.resp = e; return r.nav; }; // a response reported just before this start event belongs to it
+    w.addEventListener('did-start-navigation', e => { if (e.isMainFrame && !e.isInPlace) { paced(host(e.url)); newNav(e.url); r.loadActive = true; r.t0 = Date.now(); } }); // every page start counts toward its site's gap, yours and the finder's too
+    w.addEventListener('did-start-loading', () => {
+      if (!r.nav || r.nav.done || !r.loadActive) { tr(t, 'spinner restart (not a new navigation)', r.st.live || t.url); return; } // already judged: no new record, no re-judging, error/state untouched
+      r.t0 = r.nav.t0 = Date.now(); tr(t, 'load start', r.st.live || t.url); setSt(t, { state: 'loading', err: '' });
+    });
     const gone = reason => crashed(t, w, reason);
     w.addEventListener('render-process-gone', e => gone(e.details?.reason || e.reason || 'crashed'));
     w.addEventListener('crashed', () => gone('crashed'));
     // Judge a finished load exactly once: classify, then afterLoad (retry booking, readings).
     const judge = () => {
-      if (!r.loadActive) return; // stop without a start (pop-up closed, Camou): never judge the previous page again
-      r.loadActive = false; if (r.nav) r.nav.done = true;
+      if (!r.loadActive || !r.nav || r.nav.done) return; // stop without a fresh main-frame start (spinner restart, pop-up closed, Camou): never judge the previous page again
+      r.loadActive = false; r.nav.done = true; r.nav.doneAt = Date.now();
       const navId = r.nav?.id; classify(t, navId).then(() => { if (r.nav?.id === navId) afterLoad(t, navId); }); // a same-URL reload during classify supersedes this load
     };
     w.addEventListener('did-stop-loading', () => {
@@ -499,6 +543,7 @@ function load(t, force, materialize) {
       const first = r.st.state !== 'loaded'; setSt(t, { state: 'loaded', at: Date.now() }); if (first && !r.st.err) log(t, 'loaded ' + host(r.st.live || t.url));
     });
     w.addEventListener('did-fail-load', e => { if (e.isMainFrame && e.errorCode !== -3) {
+      if (!r.nav || r.nav.done) { newNav(e.validatedURL || e.url || r.st.live || t.url); r.loadActive = true; } // a failed main-frame load with no start event (CamouBrowser failing to open) is its own fresh outcome
       done(t); setSt(t, { state: 'loaded', err: (e.errorDescription || "page didn't load").replace(/^ERR_/, '').replace(/_/g, ' ').toLowerCase() });
       // Keep loadActive: did-stop-loading normally follows and judge() books the retry from
       // this error. Clearing it here made that stop return early, so a refused connection
@@ -655,6 +700,7 @@ function arm(t) {
     if (hostUntil(s.live || t.url)) return;
     if (OFFLINE) return; // nothing to gain while the computer is offline
     const lead = leaderOf(t); if (lead) { SHARED++; tr(t, 'shared check', lead.name); return; } // another task checks this product
+    if (canShare(t) && shareGroup(t).some(x => x !== t && rankOf(x, t) < 0 && leaderBacking(x))) { SHARED++; tr(t, 'shared check (leader backing off)'); return; } // the product's checker is retrying/waiting out a Retry-After: don't load the same failing page around it
     gate(t, () => { w.reload(); });
   };
   timers[t.id] = setTimeout(() => { tick(); timers[t.id] = setInterval(tick, ms); }, ms + phase); // clearInterval clears either
@@ -683,7 +729,7 @@ function unhold(t) {
   const iv = IVH.find(x => x.id === t.id && !x.done); if (iv) { iv.done = Date.now(); saveIvh(); }
   r.hold = null; r.st.need = ''; r.el.classList.remove('alert');
   log(t, 'resumed after you stepped in'); arm(t); setSt(t, {});
-  if (!r.wv && t.url && !t.paused) { r.crashes = []; gate(t, () => load(t, true), true); }
+  if (!r.wv && t.url && !t.paused) { r.crashes = []; gate(t, () => load(t, true), true, true); } // your Resume on this one task: a single explicit action
   if (t.mode === 'assist' && !t.paused && r.st.state === 'loaded') assistAfterLoad(t, '', r.st.stage || '');
 }
 
@@ -712,12 +758,15 @@ async function shot(t, why) {
 }
 const PRIO = { high: 0, normal: 1, low: 2 }, byPrio = (a, b) => (PRIO[a.prio] ?? 1) - (PRIO[b.prio] ?? 1);
 
-// ---------- load slots: how many tasks load at once (Settings → Performance) ----------
-// Automatic loads (startup, auto-refresh, retries) wait for a free slot, high priority first. Loads you start go straight away.
-// Per site, too: at most "Pages loading at once per site" from one site at a time, and "Gap between pages on the same
-// site" between page-load starts there, so many tasks on one site reach it one after another instead of all at once. A
+// ---------- load slots: how many page navigations are in progress at once (Settings → Performance) ----------
+// A slot is NAVIGATION admission: taken when a load starts, released at main-frame DOM-ready (not when every image and
+// script has finished). Automatic loads (startup, auto-refresh, retries) wait for a free slot, high priority first, and
+// a load you start goes ahead of them.
+// Per site, too: at most "Page navigations at once per site" from one site at a time, and "Gap between pages on the same
+// site" between navigation starts there, so many tasks on one site reach it one after another instead of all at once. A
 // task waiting for its site doesn't hold up tasks on other sites. Loads you start for several tasks at once (Resume on
-// a selection, Send link to tasks) are paced the same way but don't wait out a block cool-down.
+// a selection, Send link to tasks, Reload all, Open in all, the Grid) are paced the same way and ALSO wait out a block
+// cool-down and any Retry-After minimum; only your single explicit action on one task (its Refresh) skips those waits.
 let Q = []; const inflight = new Map();
 const HOST_NEXT = {}; // host -> earliest start for the next paced page load there
 const taskHost = t => hostOfTask(t);
@@ -729,12 +778,16 @@ const paceOf = h => { const x = h && MSR.retailerFor('https://' + h + '/'); retu
 const siteConcOf = h => { const v = rsHost(h).conc, raw = v == null ? +S.opts.siteConc : +v, eff = isFinite(raw) && raw > 0 ? raw : 0, f = paceOf(h); return f?.maxConc ? Math.min(eff || f.maxConc, f.maxConc) : eff; };
 const siteGapOf = h => { const v = rsHost(h).gap, raw = v == null ? +S.opts.siteGap : +v, eff = isFinite(raw) && raw > 0 ? raw : 0, f = paceOf(h); return f?.minGap ? Math.max(eff, f.minGap) : eff; };
 function paced(h) { const g = siteGapOf(h); if (h && g > 0 && isFinite(g)) HOST_NEXT[h] = Math.max(HOST_NEXT[h] || 0, Date.now() + g * 1000 * (1 + Math.random() * 0.3)); }
-function gate(t, fn, manual) {
-  if (manual && inflight.has(t.id)) { try { fn(); } catch (e) {} return; } // your load replaces the one in flight
+// manual = a load you started: it goes before automatic ones and replaces a load in flight, but it STILL takes its turn
+// per site and still waits out a host cool-down and a Retry-After minimum, whether it is one task or a bulk action
+// (Reload all, Open in all, Send link, Resume on a selection, Grid, adding tasks). bypass = a single explicit action
+// on ONE task (your Refresh / Resume / typed address) that may skip those waits, as it always could.
+function gate(t, fn, manual, bypass) {
+  if (manual && bypass && inflight.has(t.id)) { try { fn(); } catch (e) {} return; } // your single load replaces the one in flight
   // Automatic load while this task is already loading (slot may have released at DOM-ready):
   // queue the latest request instead of dropping it — pump holds it until the load finishes
   // (or goes stale), so a retry/refresh can never be wedged away by a hung load.
-  const q = Q.find(x => x.t === t); if (q) { q.fn = fn; q.manual = q.manual || !!manual; } else Q.push({ t, fn, at: Date.now(), manual: !!manual });
+  const q = Q.find(x => x.t === t); if (q) { q.fn = fn; q.manual = q.manual || !!manual; q.bypass = q.bypass || !!bypass; } else Q.push({ t, fn, at: Date.now(), manual: !!manual, bypass: !!bypass });
   pump();
 }
 let pumpT = 0;
@@ -746,10 +799,10 @@ function pump() {
     const q = Q[i], t = q.t; if (!rt[t.id]) { Q.splice(i, 1); continue; }
     const r = rt[t.id], idle = !t.url || (!r.wv && (waitStart(t) || (maxRun() && openCount() >= maxRun()))); // load() won't reach the site (it parks or waits): no turn needed
     const h = !idle && taskHost(t); let at = 0; q.wait = '';
-    if (t.paused && !q.manual) { Q.splice(i, 1); continue; } // pausing cancels queued automatic work (incl. a queued materialization)
+    if (t.paused && !q.manual && (S.opts.freePaused || r.wv)) { Q.splice(i, 1); continue; } // pausing cancels queued automatic work (incl. a queued materialization); with "close paused browsers" off, a paused task's startup open is allowed
     if (!q.manual && (inflight.has(t.id) || (r.wv && r.st.state === 'loading' && r.t0 && now - r.t0 < ((+S.opts.timeout || 60) + 15) * 1000))) { q.wait = 'loading'; at = now + 1000; } // held, not dropped; a stale hung load stops holding it
-    else if (!q.manual && r.minUntil > now) { q.wait = 'cool'; at = r.minUntil; } // Retry-After minimum: no automatic load before it, whatever queued it
-    else if (h && !q.manual && coolLeft(h)) { q.wait = 'cool'; at = now + coolLeft(h); } // its site is cooling down after a block
+    else if (!q.bypass && r.minUntil > now) { q.wait = 'cool'; at = r.minUntil; } // Retry-After minimum: no queued load (automatic OR bulk-manual) before it; only your single explicit action skips it
+    else if (h && !q.bypass && coolLeft(h)) { q.wait = 'cool'; at = now + coolLeft(h); } // its site is cooling down after a block
     else if (h && siteConcOf(h) && (busy[h] || 0) >= siteConcOf(h)) q.wait = 'site'; // picked up when one of them finishes (done → pump)
     else if (h && HOST_NEXT[h] > now) { q.wait = 'site'; at = HOST_NEXT[h]; }
     if (q.wait) { if (at) wake = Math.min(wake, at); i++; continue; }
@@ -792,12 +845,23 @@ function checkSchedules() {
   }
 }
 
+// A task moved to a different page: what was learned about the OLD page (gave up, a Retry-After minimum, why it failed)
+// does not apply to the new one. The host's own cool-down still does (it belongs to the host, not this task).
+function addressMoved(t, oldUrl) {
+  const r = rt[t.id]; if (!r || productKey(oldUrl || '') === productKey(t.url || '')) return; // same page (only the query/fragment changed): nothing new was learned
+  clearTimeout(r.retryT); r.retryAt = 0; r.fails = 0; r.gaveUp = false; r.minUntil = 0; r.retryWhy = ''; r.goneN = 0; r.leaderMat = 0; persistRetry();
+}
 // A refresh you asked for: clears any retry count and loads the page again.
-// With paced (Resume on a selection), it takes its turn on its site like an automatic load, minus any block cool-down.
+// ONE task's Refresh button is an explicit single action: it is the way out of a gave-up / Retry-After wait and loads at once.
+// A bulk one (paced: Reload all, Resume on a selection) takes its turn on its site like an automatic load and, like it,
+// waits out a host cool-down and any Retry-After minimum (those are only cleared by a single explicit Refresh).
+// A paused task is never loaded by a Refresh, deferred or not: Resume it (or open it) first.
 function refresh(t, paced) {
-  const r = rt[t.id]; if (!r) return;
-  clearTimeout(r.retryT); r.retryAt = 0; r.fails = 0; r.gaveUp = false; r.minUntil = 0; // your Refresh is the way out of gave-up / Retry-After waits
-  if (r.deferred) return materializeTask(t, 'you pressed Refresh', true); // through gate/pacing, not a bare load
+  const r = rt[t.id]; if (!r) return false;
+  if (t.paused && !r.wv) { log(t, 'paused: its browser stays closed. Press Resume to load it'); return false; }
+  clearTimeout(r.retryT); r.retryAt = 0; r.fails = 0; r.gaveUp = false;
+  if (!paced) { r.minUntil = 0; r.retryWhy = ''; r.goneN = 0; persistRetry(); }
+  if (r.deferred) return materializeTask(t, 'you pressed Refresh', true, !paced); // through gate/pacing, not a bare load
   const go = () => { if (!r.wv) return load(t, true); try { r.wv.reload(); } catch (e) { return load(t, true); } };
   paced ? gate(t, go, true) : go();
 }
@@ -839,17 +903,21 @@ function armRetry(t, at) {
   r.retryT = setTimeout(() => fireRetry(t), Math.max(0, at - Date.now()));
   setSt(t, {});
 }
-function scheduleRetry(t, why, minSec) {
+// longRecheck: a 404/410 "not there (yet)" page. It is re-checked on a long, growing schedule (15m, 30m, then hourly) and does
+// NOT count toward the retry limit, so a product page that simply is not live before its launch keeps being watched
+// instead of the task giving up after a handful of tries.
+function scheduleRetry(t, why, minSec, longRecheck) {
   const r = rt[t.id]; if (!r || t.paused || r.hold) return;
   clearTimeout(r.retryT);
   const min = Math.max(minSec || 0, minEveryOf(t)); // retailer minimum (Pokémon Center 60s) floors every retry, not just checks
-  if (minSec) r.minUntil = Math.max(r.minUntil || 0, Date.now() + minSec * 1000); // only a site instruction (Retry-After/cool-down/long recheck) binds across offline/reconnect; the retailer floor only spaces booked retries
-  if (OFFLINE) { r.retryWhy = why; r.retryAt = 0; log(t, why.toLowerCase() + '; waiting for the connection to come back'); setSt(t, {}); return; } // no retry booked/counted while offline; r.minUntil (Retry-After) is kept internally and binds on reconnect
-  r.fails = (r.fails || 0) + 1; r.retryWhy = why; stat(t, 'fails');
+  if (minSec) r.minUntil = Math.max(r.minUntil || 0, Date.now() + minSec * 1000); // only a site instruction (Retry-After/cool-down/long recheck) binds across offline/reconnect/restart; the retailer floor only spaces booked retries
+  r.retryWhy = why; persistRetry();
+  if (OFFLINE) { r.retryAt = 0; log(t, why.toLowerCase() + '; waiting for the connection to come back'); setSt(t, {}); return; } // no retry booked/counted while offline; r.minUntil (Retry-After) is kept internally and binds on reconnect
+  r.fails = longRecheck ? Math.max(1, r.fails || 0) : (r.fails || 0) + 1; stat(t, 'fails');
   if (r.fails === 1) { shot(t, why); if (failCat(why) === 'Network' && note(t, 'Network problem: ' + why + '. Retrying with backoff.', 'network')) alarm(t, 'network'); }
   tr(t, 'retry', { n: r.fails, why });
-  if (retryLimit() && r.fails > retryLimit()) {
-    r.gaveUp = true; r.retryAt = r.minUntil > Date.now() ? r.minUntil : 0; // arm tick stays off (gaveUp) and never reloads before the minimum
+  if (!longRecheck && retryLimit() && r.fails > retryLimit()) {
+    r.gaveUp = true; r.retryAt = r.minUntil > Date.now() ? r.minUntil : 0; persistRetry(); // arm tick stays off (gaveUp) and never reloads before the minimum
     log(t, `stopped retrying after ${retryLimit()} tries (${why.toLowerCase()}); press Refresh to try again`, true);
     if (note(t, `Stopped retrying after ${retryLimit()} tries: ${why}`, 'fail')) alarm(t, 'fail');
     setSt(t, { err: `${why.toLowerCase()} (gave up after ${retryLimit()} tries)` });
@@ -880,19 +948,19 @@ async function afterLoad(t, navId) {
   const titleRate = /too many requests|rate limit/i.test(s.title || '');
   const cls = M.classifyResponse(r.code || (titleRate ? 429 : 0), s.err || ''); // HTTP error code wins over load-error text (lib.js)
   r.cls = cls.kind; tr(t, 'response', { kind: cls.kind, code: r.code || 0, retryAfter: ra || undefined, stage: s.stage || '' });
-  const fail = (why, minSec) => { log(t, why.toLowerCase(), true); return scheduleRetry(t, why, minSec || 0); };
+  const fail = (why, minSec, long) => { log(t, why.toLowerCase(), true); return scheduleRetry(t, why, minSec || 0, long); };
   if (cls.kind === 'rate-limited') { hostBlocked(u, t, ra); return fail('Rate limited by the site', Math.max(BLOCK_COOLDOWN / 1000, ra, hostLeft(u))); }
   if (cls.kind === 'unavailable') { hostBlocked(u, t, ra); return fail('Site unavailable (503) — pausing this site', Math.max(BLOCK_COOLDOWN / 1000, ra, hostLeft(u))); }
   if (cls.kind === 'server-error') return fail(`Site error (${r.code})`, ra); // per-task backoff only; no host cool-down, no product read, reading preserved
   if (cls.kind === 'http-error') return fail(`Site answered ${r.code}`, cls.retryable ? ra : Math.max(3600, ra)); // non-retryable 4xx: hourly recheck at most, never a retry loop
-  if (cls.kind === 'gone') return fail(`Page not found (${r.code}) — will recheck later`, Math.max(900, ra)); // long recheck; stale reading kept but not re-alerted
+  if (cls.kind === 'gone') { const n = r.goneN = (r.goneN || 0) + 1; return fail(`Page not found (${r.code}) — will recheck later`, Math.max([900, 1800, 3600][Math.min(n, 3) - 1], ra), true); } // long recheck (15m, 30m, then hourly; the site's Retry-After wins) that never counts toward the retry limit; stale reading kept but not re-alerted
   if (cls.kind === 'auth') { hold(t, 'the site asked for sign-in (401)', 'auth'); need(t, 'Sign in needed (401): sign in yourself on the page, then press Resume'); return; }
   if (cls.kind === 'forbidden') { hostBlocked(u, t, ra); hold(t, 'the site blocked this page (403)', 'blocked'); need(t, 'Blocked by site (403) — pause and check manually'); return; }
   if (s.err && cls.kind !== 'ok') { if (!cls.retryable) { log(t, s.err + ' — not retrying automatically; check the connection and press Refresh', true); need(t, 'Secure connection problem — check the page yourself'); return; } return fail(s.err[0].toUpperCase() + s.err.slice(1), ra); } // network/timeout: backoff, last reading kept
   if (s.stage === 'blocked') { hold(t, 'the site blocked this page', 'blocked'); return; } // content block on a 200
   if (r.hold?.kind === 'blocked' && !r.hold.cleared) holdCleared(t);
   if (r.fails) log(t, 'loaded again after ' + r.fails + ' retr' + (r.fails === 1 ? 'y' : 'ies'));
-  r.fails = 0; r.retryAt = 0; r.gaveUp = false; r.minUntil = 0; clearTimeout(r.retryT); t.okAt = Date.now(); hostOk(u, t, t0, r.code, s.stage); // only a genuine normal load clears a cool-down
+  r.fails = 0; r.retryAt = 0; r.gaveUp = false; r.minUntil = 0; r.retryWhy = ''; r.goneN = 0; persistRetry(); clearTimeout(r.retryT); t.okAt = Date.now(); hostOk(u, t, t0, r.code, s.stage); // only a genuine normal load clears a cool-down (and the stale "why" that would reload a healthy task on reconnect)
   if (s.stage === 'queue') return;
   await siteNeeds(t);
   if (r.hold && !r.hold.cleared) return;
@@ -938,19 +1006,41 @@ const healthy = t => { const r = rt[t.id]; return shareable(t) && +t.every > 0 &
 const monitorOnly = t => { const m = t.mon || {}; return t.mode !== 'assist' && monOn(t) && !m.text && !m.page; };
 const keyOf = t => metaOf(t).productKey || productKey(t.url);
 const canShare = t => { const r = rt[t.id]; return S.opts.share !== false && !t.paused && monitorOnly(t) && +t.every > 0 && !!keyOf(t) && !(r && (r.hold || r.st.captcha || r.st.stage === 'blocked')); };
+// Can this task be the one that checks the product for the others? Deliberately NOT lost to a transient error: a leader
+// that is retrying, backing off for a Retry-After, or cooling down is still THE leader (see leaderBacking), so its
+// followers keep waiting with it instead of each opening a browser into the same failing page. Scheduled-for-later
+// ('waiting') and saved-not-running ('parked') leaders check nothing, so they are not usable.
 const leaderUsable = t => { const r = rt[t.id];
   if (startOf(t) && new Date(startOf(t)) > Date.now()) return false; // a leader that hasn't started yet checks nothing: followers check themselves
-  return canShare(t) && (!r || (!r.deferred && !r.retryAt && !r.st.err && !(r.blockUntil > Date.now()) && r.st.state !== 'parked' && r.st.state !== 'waiting'
+  return canShare(t) && (!r || (!r.deferred && r.st.state !== 'parked' && r.st.state !== 'waiting'
     && !['queue', 'cart', 'checkout', 'filling', 'confirmed', 'blocked'].includes(r.st.stage) && !r.st.signin && !r.st.loginForm)); }; // in queue/cart/checkout/sign-in: not checking the product
-const shareGroup = t => { const k = keyOf(t); return k ? S.tasks.filter(x => canShare(x) && keyOf(x) === k).sort((a, b) => byPrio(a, b) || (Math.max(+a.every, minEveryOf(a)) - Math.max(+b.every, minEveryOf(b))) || S.tasks.indexOf(a) - S.tasks.indexOf(b)) : []; };
+// A leader that is failing right now but will check again by itself: a retry is booked or its reason is still unresolved
+// (500/404/timeout/DNS/offline), a Retry-After minimum or block cool-down is running, its error is still showing, or it
+// has stopped retrying until you press Refresh. Never a reason to promote its followers (each would hit the same page).
+function leaderBacking(x) {
+  const r = rt[x.id]; if (!r || r.deferred || x.paused || r.hold) return false;
+  const now = Date.now();
+  return !!(r.retryAt > now || r.retryWhy || r.gaveUp || r.minUntil > now || r.st.err || r.blockUntil > now || hostUntil(r.st.live || x.url));
+}
+const rankOf = (a, b) => byPrio(a, b) || (Math.max(+a.every, minEveryOf(a)) - Math.max(+b.every, minEveryOf(b))) || S.tasks.indexOf(a) - S.tasks.indexOf(b);
+const shareGroup = t => { const k = keyOf(t); return k ? S.tasks.filter(x => canShare(x) && keyOf(x) === k).sort(rankOf) : []; };
+// The top-ranked open task that is healthy and checking this product right now (monitor-only or assisted).
+const liveLeader = k => k ? (S.tasks.filter(x => healthy(x) && productKey(rt[x.id].st.live || x.url) === k).sort(rankOf)[0] || null) : null;
+// ONE election for open and deferred tasks. An open task follows the top healthy open task. A deferred task follows its
+// group's designated (usable) leader — and if that leader itself follows a healthier open task (for example an assisted
+// task that outranks it), the deferred task follows THAT one, because only the task that really loads the page produces
+// readings and followers(x) hands them on. With no usable designated leader, it can still follow a healthy open task.
 function leaderOf(t) {
   const r = rt[t.id];
-  if (r?.deferred) { if (t.paused || !+t.every) return null; const g = shareGroup(t); return g.find(x => x !== t && leaderUsable(x)) || null; } // paused/checks-off followers take no readings
+  if (r?.deferred) {
+    if (t.paused || !+t.every) return null; // paused/checks-off followers take no readings
+    const cand = shareGroup(t).find(x => x !== t && leaderUsable(x));
+    if (cand) { const up = leaderOf(cand); return up && up !== t ? up : cand; }
+    const top = liveLeader(keyOf(t)); return top && top !== t ? top : null;
+  }
   if (!shareable(t)) return null;
   const k = productKey(r.st.live || t.url); if (!k) return null;
-  const same = S.tasks.filter(x => healthy(x) && productKey(rt[x.id].st.live || x.url) === k);
-  same.sort((a, b) => byPrio(a, b) || (Math.max(+a.every, minEveryOf(a)) - Math.max(+b.every, minEveryOf(b))) || S.tasks.indexOf(a) - S.tasks.indexOf(b));
-  return same[0] && same[0] !== t ? same[0] : null;
+  const top = liveLeader(k); return top && top !== t ? top : null;
 }
 const followers = t => S.tasks.filter(x => x !== t && leaderOf(x) === t);
 function shouldDefer(t, tentative) {
@@ -1003,26 +1093,67 @@ function seedFromLeader(t) {
     readProd(ld).catch(() => {}); // re-read the leader's open page: followers get it, no extra request
   }
 }
-function materializeTask(t, why, manual) {
+// manual: you opened it (goes ahead of automatic loads). It still goes through pacing and waits out a host cool-down and
+// a Retry-After minimum. bypass: ONLY your single explicit Refresh / typed address on this one task, which may skip those waits.
+function materializeTask(t, why, manual, bypass) {
   const r = rt[t.id]; if (!r?.deferred) return false;
   if (t.paused && !manual) return false; // automatic promotion never opens a paused task; you opening it does
   r.deferred = false;
+  setSt(t, { state: '', stage: '', err: '' }); // no stale "shared / On product page" while it waits for its turn to open
   log(t, 'opening its own browser' + (why ? ' (' + why + ')' : ''));
-  gate(t, () => load(t, true, true), !!manual); // through pacing/cool-down (manual only skips cool-down, as other user loads)
+  gate(t, () => load(t, true, true), !!manual, !!bypass);
   draw(); return true;
 }
+// Is it fine for an automatic load of this deferred task to start now? (No host cool-down, no Retry-After minimum, and
+// its leader is not itself backing off from an error on this very page.)
+function loadClear(t) {
+  const r = rt[t.id], now = Date.now(); if (!r) return false;
+  if (r.minUntil > now || r.blockUntil > now || hostUntil(t.url)) return false;
+  const ld = leaderOf(t); return !(ld && leaderBacking(ld));
+}
+const onGrid = () => !!document.getElementById('page-grid')?.classList.contains('on');
+// The Grid shows live pages, so deferred tasks open theirs — but only as AUTOMATIC loads (paced per site, waiting out
+// cool-downs), and only once nothing says "wait": until then a deferred task keeps its placeholder and makes no request.
+function gridOpen() {
+  if (!onGrid()) return;
+  for (const t of S.tasks) { const r = rt[t.id]; if (!r?.deferred || t.paused || !loadClear(t)) continue; materializeTask(t, 'the Grid is open'); }
+}
+// A follower that opened only because its leader stopped checking goes back to a shared check (browser closed) once a
+// healthy leader checks again — if it is still just a monitor-only duplicate on the same product with nothing of its own
+// going on (no hold, queue, cart, sign-in, pending alert) and you are not looking at it.
+function redeferRecovered() {
+  const now = Date.now();
+  for (const t of S.tasks) {
+    const r = rt[t.id]; if (!r || !r.leaderMat) continue;
+    if (r.deferred) { r.leaderMat = 0; continue; }
+    if (!r.wv) continue; // still waiting for its turn to open
+    if (S.openId === t.id || S.peekId === t.id || (SOLVE.on && SOLVE.id === t.id)) { r.leaderMat = 0; continue; } // you are looking at it: it stays yours
+    if (now - r.leaderMat < 30000 || OFFLINE) continue;
+    if (!canShare(t) || !monitorOnly(t) || r.hold || r.st.captcha || r.st.need || r.st.signin || r.st.loginForm || r.cartReady || r.st.state === 'loading'
+      || ['queue', 'cart', 'checkout', 'filling', 'confirmed', 'blocked'].includes(r.st.stage) || r.retryAt > now || r.retryWhy || r.gaveUp || r.minUntil > now
+      || Q.some(x => x.t === t) || inflight.has(t.id)) continue;
+    if (!leaderOf(t)) continue; // no healthy leader is checking yet
+    r.leaderMat = 0; closeBrowser(t);
+    log(t, 'its leader is checking again: closing this browser and going back to the shared check');
+    deferTask(t);
+  }
+}
 function reconcileShared() {
+  const now = Date.now();
   for (const t of [...S.tasks]) {
     const r = rt[t.id]; if (!r?.deferred || t.paused || !+t.every) continue; // checks-off/paused followers stay dormant, never promoted
     if (S.opts.share === false || !monitorOnly(t)) { materializeTask(t, S.opts.share === false ? 'shared checks switched off' : 'no longer monitor-only'); continue; }
+    // A leader that is merely failing (500/404/timeout/DNS/offline with a retry booked, a Retry-After, a cool-down) is still the
+    // leader (leaderOf keeps it): followers wait with it instead of each opening a browser into the same failing page.
     if (leaderOf(t)) continue;
-    if (hostUntil(t.url)) continue; // leader failed into a host cool-down: wait for its retry outcome, don't un-coalesce into the restriction
-    // Leader paused/deleted/held/failed (or this task is now designated): promote only the
+    if (hostUntil(t.url) || r.minUntil > now) continue; // restriction: wait for it to lift, don't un-coalesce into it
+    // Leader paused/deleted/held (or this task is now designated): promote only the
     // highest-ranked deferred task in the group; the rest stay deferred behind it.
     const g = shareGroup(t), firstDeferred = g.find(x => rt[x.id]?.deferred);
-    if (g[0] && g[0] !== t && ['parked', 'waiting'].includes(rt[g[0].id]?.st.state)) continue; // leader is saved/scheduled, not failed: wait with it
-    if (!g.length || firstDeferred === t) materializeTask(t, 'its leader is no longer checking');
+    if (g[0] && g[0] !== t && rt[g[0].id]?.st.state === 'parked') continue; // leader is saved (waiting for a free browser), not failed: wait with it. A SCHEDULED ('waiting') leader checks nothing yet, so its followers do not wait behind it
+    if (!g.length || firstDeferred === t) { if (materializeTask(t, 'its leader is no longer checking')) r.leaderMat = Date.now(); }
   }
+  redeferRecovered(); gridOpen();
 }
 let SHARED = 0; // page loads saved by shared checks (msmDebug, diagnostics)
 
@@ -1054,7 +1185,14 @@ async function applyReading(t, p, page, spec, from) {
     if (p.confidence === 'low' && p.issues?.length && !r.lowWarned) { r.lowWarned = true; log(t, 'low-confidence reading: ' + p.issues.join('; '), true); }
     if (p.confidence !== 'low') r.lowWarned = false;
     if (hits.length) { alertMon(t, hits.map(a => a.msg).join(' · ') + (p.confidence === 'low' && p.issues?.length ? ' (sources disagree — check the page)' : ''), hits.some(a => a.kind === 'stock' || a.kind === 'size') ? 'stock' : hits[0].kind); save(true);
-      if (from && hits.some(a => a.kind === 'stock' || a.kind === 'size')) materializeTask(t, 'stock/size alert'); }
+      if (from && r.deferred && hits.some(a => a.kind === 'stock' || a.kind === 'size')) {
+        // The alert is already delivered. Only open the follower's own browser while the retailer's sessions-per-shopper
+        // limit (retailers.js `sessions`, Pokémon Center 2) still has room; otherwise it stays closed (extra sessions would
+        // just be cancelled by the site) and opens when you open it. No `sessions` set: opens as before.
+        const full = sessionsFull(t);
+        if (full) log(t, `alert delivered; its browser stays closed: ${full.open} ${full.name} tasks already have one open (the site allows about ${full.lim} sessions per shopper). Open it yourself when you want it`, true);
+        else materializeTask(t, 'stock/size alert');
+      } }
   }
   const was = t.last || {};
   if (prev && prev.price != null && p.price != null && p.price !== prev.price) log(t, `price ${M.money(prev.price, prev.currency)} → ${M.money(p.price, p.currency)}`);
@@ -1062,6 +1200,15 @@ async function applyReading(t, p, page, spec, from) {
   if (t.autoName && p.name && p.name !== t.name) { t.name = p.name.slice(0, 60); r.el.querySelector('.nm').textContent = t.name; r.el.querySelector('.pstat span').textContent = 'Profile: ' + t.name; save(); } // name shown in UI at once: persist at once, not on the coalesced timer
   t.last = { url: page, name: p.name, price: p.price, currency: p.currency, avail: p.avail, sizes: p.sizes, sku: p.sku || undefined, via: spec.id, confidence: p.confidence || undefined, issues: p.issues?.length ? p.issues : undefined, at: Date.now(), textHit: p.textHit, sig: p.sig ?? was.sig };
   if (from) { t.okAt = Date.now(); stat(t, 'checks'); }
+}
+// Retailers that limit sessions per shopper (retailers.js `sessions`): is that many of its tasks already open (or about to be)?
+// Returns { open, lim, name } when full, else false. Retailers with no `sessions` are never "full".
+function sessionsFull(t) {
+  const r = rt[t.id], url = (r?.deferred ? t.url : r?.st.live) || t.url, x = MSR.retailerFor(url, t.hint), lim = x.sessions || 0; if (!lim) return false;
+  const open = S.tasks.filter(o => { const ro = rt[o.id]; if (!ro || o === t) return false;
+    if (MSR.retailerFor((ro.deferred ? o.url : ro.st.live) || o.url, o.hint) !== x) return false;
+    return !!ro.wv || (!ro.deferred && (inflight.has(o.id) || Q.some(q => q.t === o))); }).length; // a follower already queued to open counts, so a burst of alerts cannot all open at once
+  return MSR.sessionRoom(x, open) <= 0 ? { open, lim, name: x.name } : false;
 }
 // ---------- retailer integrations (retailers.js) ----------
 // Per-retailer settings the user can change: S.opts.rset[id] = { minEvery, off }. "off" means: use the generic reader.
@@ -1488,9 +1635,9 @@ function drawRetailers() {
   $('rsRows').innerHTML = MSR.RETAILERS.map(x => { const o = S.opts.rset[x.id] || {}, h = RH[x.id], me = Math.max(x.minEvery, +(o.minEvery ?? x.minEvery) || 0);
     return `<tr data-rs="${esc(x.id)}"><td><b>${esc(x.name)}</b><div class="sub">${esc(x.hosts.join(', ') || 'detected from the page')}</div></td><td class="sub">Dedicated · tested on simulated pages</td>
     <td><select data-rsk="minEvery" aria-label="Minimum interval for ${esc(x.name)}">${[[x.minEvery, every(x.minEvery) + ' (default)'], [15, '15s'], [30, '30s'], [60, '1m'], [120, '2m'], [300, '5m']].filter((v, i, a) => a.findIndex(y => y[0] === v[0]) === i && v[0] >= x.minEvery).map(([v, l]) => `<option value="${v}" ${me === v ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
-    <td><select data-rsk="conc" aria-label="Pages loading at once on ${esc(x.name)}">${[['', 'App setting (' + (x.pace?.maxConc ? Math.min(+S.opts.siteConc || x.pace.maxConc, x.pace.maxConc) : +S.opts.siteConc ? S.opts.siteConc : 'no limit') + ')'], [1, '1'], [2, '2'], [3, '3'], [4, '4'], [6, '6'], [8, '8'], [0, 'No limit']].filter(([v]) => !x.pace?.maxConc || v === '' || (v && v <= x.pace.maxConc)).map(([v, l]) => `<option value="${v}" ${String(o.conc ?? '') === String(v) ? 'selected' : ''}>${l}</option>`).join('')}</select>${x.pace ? '<div class="sub">Capped at ' + x.pace.maxConc + ' for this site</div>' : ''}</td>
-    <td><select data-rsk="gap" aria-label="Gap between pages on ${esc(x.name)}">${[['', 'App setting (' + (x.pace?.minGap ? Math.max(+S.opts.siteGap || 0, x.pace.minGap) + 's' : +S.opts.siteGap ? S.opts.siteGap + 's' : 'none') + ')'], [0.5, '0.5s'], [1, '1s'], [1.5, '1.5s'], [2, '2s'], [3, '3s'], [5, '5s'], [0, 'No gap']].filter(([v]) => !x.pace?.minGap || v === '' || v >= x.pace.minGap).map(([v, l]) => `<option value="${v}" ${String(o.gap ?? '') === String(v) ? 'selected' : ''}>${l}</option>`).join('')}</select>${x.pace ? '<div class="sub">At least ' + x.pace.minGap + 's for this site</div>' : ''}</td>
-    <td class="sub">${x.sessions ? `Site limits sessions per shopper (about ${x.sessions}). The app warns above that, never blocks.` : '—'}</td>
+    <td><select data-rsk="conc" aria-label="Page navigations at once on ${esc(x.name)} (slot held until DOM-ready)">${[['', 'App setting (' + (x.pace?.maxConc ? Math.min(+S.opts.siteConc || x.pace.maxConc, x.pace.maxConc) : +S.opts.siteConc ? S.opts.siteConc : 'no limit') + ')'], [1, '1'], [2, '2'], [3, '3'], [4, '4'], [6, '6'], [8, '8'], [0, 'No limit']].filter(([v]) => !x.pace?.maxConc || v === '' || (v && v <= x.pace.maxConc)).map(([v, l]) => `<option value="${v}" ${String(o.conc ?? '') === String(v) ? 'selected' : ''}>${l}</option>`).join('')}</select>${x.pace ? '<div class="sub">Capped at ' + x.pace.maxConc + ' navigations at once for this site (slot held until DOM-ready)</div>' : ''}</td>
+    <td><select data-rsk="gap" aria-label="Gap between navigation starts on ${esc(x.name)}">${[['', 'App setting (' + (x.pace?.minGap ? Math.max(+S.opts.siteGap || 0, x.pace.minGap) + 's' : +S.opts.siteGap ? S.opts.siteGap + 's' : 'none') + ')'], [0.5, '0.5s'], [1, '1s'], [1.5, '1.5s'], [2, '2s'], [3, '3s'], [5, '5s'], [0, 'No gap']].filter(([v]) => !x.pace?.minGap || v === '' || v >= x.pace.minGap).map(([v, l]) => `<option value="${v}" ${String(o.gap ?? '') === String(v) ? 'selected' : ''}>${l}</option>`).join('')}</select>${x.pace ? '<div class="sub">At least ' + x.pace.minGap + 's for this site</div>' : ''}</td>
+    <td class="sub">${x.sessions ? `Site limits sessions per shopper (about ${x.sessions}). The app warns above that, never blocks your own tasks; a duplicate that only shares a check stays closed on an alert once that many are open.` : '—'}</td>
     <td>${h ? `<span class="pill ${h.last === 'ok' ? 'ok' : h.last === 'fallback' ? 'warn' : 'bad'}">${h.last === 'ok' ? 'Working' : h.last === 'fallback' ? 'Layout changed' : 'No product found'}</span>` : '<span class="sub">not used yet</span>'}</td>
     <td><label class="toggle"><input type="checkbox" data-rsk="on" ${o.off ? '' : 'checked'}> On</label></td></tr>`; }).join('');
 }
@@ -2370,7 +2517,14 @@ $('sendForm').onsubmit = e => {
   if (e.submitter?.value === 'cancel' || !sendCtx) return;
   const p = sendPlan(), names = [];
   const queueFind = $('sendAssist')?.checked !== false;
-  for (const id of p.ids) { const t = S.tasks.find(x => x.id === id); if (!t) continue; if (queueFind) armLinkTask(t, sendCtx.url); else { t.url = sendCtx.url; if (rt[t.id]) rt[t.id].st.live = ''; } if (rt[t.id]?.deferred) materializeTask(t, 'link received', true); else gate(t, () => load(t, true), true); names.push(t.name); } // paced per site, so a link doesn't reach the site from every task at once
+  const skipped = [];
+  for (const id of p.ids) { const t = S.tasks.find(x => x.id === id); if (!t) continue;
+    if (!queueFind && t.paused) { skipped.push(t.name); continue; } // a paused task is not loaded by a bulk action (deferred or not), so the link is not "sent" to it: Resume it first. (With the queue/find option the link wakes the task up, see armLinkTask.)
+    const old = t.url;
+    if (queueFind) armLinkTask(t, sendCtx.url); else { t.url = sendCtx.url; if (rt[t.id]) rt[t.id].st.live = ''; }
+    if (rt[t.id]) addressMoved(t, old);
+    if (rt[t.id]?.deferred) materializeTask(t, 'link received', true); else gate(t, () => load(t, true), true); names.push(t.name); } // paced per site and waiting out cool-downs, so a link doesn't reach the site from every task at once
+  if (skipped.length) log(null, `Link not sent to ${skipped.length} paused task${skipped.length === 1 ? '' : 's'} (${skipped.slice(0, 5).join(', ')}${skipped.length > 5 ? '…' : ''}): resume ${skipped.length === 1 ? 'it' : 'them'} first`, true);
   for (let i = 0; i < p.fresh; i++) { const t = add((p.site || 'Link') + ' link', sendCtx.url, 0, 'Links', queueFind ? 'assist' : undefined); if (t) { if (queueFind) armLinkTask(t, sendCtx.url); names.push(t.name); } }
   save();
   if (names.length) log(null, `Sent a link to ${names.length} task${names.length === 1 ? '' : 's'}`);
@@ -2515,11 +2669,11 @@ $('editForm').onsubmit = e => {
   r.el.querySelector('.every').value = String(t.every);
   if (st1 !== st0) { const rr = rt[t.id]; clearTimeout(startTimers[t.id]); if (rr.wv && waitStart(t)) rr.wv = null; else if (!rr.wv && !waitStart(t)) gate(t, () => load(t)); }
   const moved = url && url !== t.url;
-  if (moved) { t.url = url; t.last = null; r.st.live = ''; } // deferred grouping keys off t.url; never a stale live page
+  if (moved) { const old = t.url; t.url = url; t.last = null; r.st.live = ''; addressMoved(t, old); } // deferred grouping keys off t.url; never a stale live page; what was learned about the old page (gave up, Retry-After) is dropped
   save(true); arm(t);
   if (r.deferred && !shouldStayDeferred(t)) materializeTask(t, mode === 'assist' ? 'mode changed to assisted' : 'settings changed', true);
   else if (r.deferred && moved) deferTask(t); // still shared, now behind the new product's leader: refresh the placeholder/label
-  else if (moved) { clearTimeout(r.retryT); r.retryAt = 0; r.fails = 0; if (r.wv) load(t, true); else if (!r.deferred) gate(t, () => load(t, true), true); }
+  else if (moved && !r.deferred) gate(t, () => load(t, true), true); // takes its turn on the new address's site and waits out that host's cool-down
   else if (monOn(t) && r.st.state === 'loaded') readProd(t);
   reconcileShared();
   log(t, 'task settings saved' + (monOn(t) ? ' (alerts on)' : '')); draw();
@@ -2753,7 +2907,7 @@ function go(p) {
   $('subnav').innerHTML = tabs.map(([k, l]) => `<button data-page="${k}" class="${k === p ? 'on' : ''}"${k === p ? ' aria-current="page"' : ''}>${l}${k === 'activity' ? '<span id="unreadBadge" class="badge"></span>' : k === 'captcha' ? '<span id="needBadge" class="badge"></span>' : ''}</button>`).join('');
   if (p === 'activity') setTimeout(() => { const n = NOTES.filter(x => !x.read).length; if (n) draw(); }, 0);
   document.body.classList.toggle('gridview', p === 'grid'); place();
-  if (p === 'grid') for (const t of S.tasks) if (rt[t.id]?.deferred && !t.paused) materializeTask(t, 'you opened the Grid', true); // Grid shows live pages: deferred tasks open theirs (paced)
+  if (p === 'grid') gridOpen(); // Grid shows live pages: deferred tasks open theirs as paced AUTOMATIC loads, only once no cool-down / Retry-After / backing-off leader says wait (otherwise they keep their placeholder; reconcileShared retries every second)
   paint(); // synchronous on page switch: sections painted only for their page are correct as soon as it shows
   if (p === 'profiles') setTimeout(profInfo, 50);
 }
@@ -2789,7 +2943,7 @@ document.addEventListener('click', e => {
   if (a === 'open') openTask(t.id);
   if (a === 're') refresh(t);
   if (a === 'del') remove(t);
-  if (a === 'wipe' && confirm(`Clear ${t.name}'s profile? It will be signed out of every site and its cookies deleted.`)) { rt[t.id].wiped = true; API.clearProfile(t.id).then(() => { log(t, 'profile cleared'); if (rt[t.id]?.deferred) materializeTask(t, 'profile cleared', true); else load(t, true); draw(); }); }
+  if (a === 'wipe' && confirm(`Clear ${t.name}'s profile? It will be signed out of every site and its cookies deleted.`)) { rt[t.id].wiped = true; API.clearProfile(t.id).then(() => { log(t, 'profile cleared'); const rr = rt[t.id]; if (rr && t.paused && !rr.wv) log(t, 'paused: it stays closed; Resume loads it with the empty profile'); else if (rr?.deferred) materializeTask(t, 'profile cleared', true); else if (rr) load(t, true); draw(); }); } // a paused task is not opened by this, deferred or not
 });
 document.addEventListener('keydown', e => {
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('tr[data-id], li[data-note]')) { e.preventDefault(); e.target.click(); }
@@ -2932,8 +3086,9 @@ function dupTask(t) {
 }
 // Bulk loads take turns per site (pacing + gap), so Reload all / sending every task to one address
 // doesn't hit a site from every task in the same instant.
-$('allForm').onsubmit = e => { e.preventDefault(); const u = norm($('allUrl').value); if (!u) return; S.tasks.forEach(t => { if (t.paused) return; t.url = u; if (rt[t.id]) rt[t.id].st.live = ''; if (rt[t.id]?.deferred) materializeTask(t, 'sent to a new address', true); else gate(t, () => load(t, true), true); }); save(); $('allUrl').value = ''; };
-$('reloadAll').onclick = () => S.tasks.forEach(t => refresh(t, S.tasks.length > 1));
+// A bulk action is never a way around a host cool-down or a Retry-After minimum: those waits are only skipped by your single explicit Refresh on one task.
+$('allForm').onsubmit = e => { e.preventDefault(); const u = norm($('allUrl').value); if (!u) return; S.tasks.forEach(t => { if (t.paused) return; const old = t.url; t.url = u; if (rt[t.id]) { rt[t.id].st.live = ''; addressMoved(t, old); } if (rt[t.id]?.deferred) materializeTask(t, 'sent to a new address', true); else gate(t, () => load(t, true), true); }); save(); $('allUrl').value = ''; };
+$('reloadAll').onclick = () => S.tasks.forEach(t => refresh(t, true));
 for (const [id, k] of [['optSound', 'sound'], ['optNotify', 'notify'], ['optOpen', 'open']]) {
   $(id).checked = !!S.opts[k];
   $(id).onchange = async () => { S.opts[k] = $(id).checked; save(); if (k === 'notify' && S.opts.notify && Notification.permission === 'default') await Notification.requestPermission(); if (k === 'sound' && S.opts.sound) { try { actx = actx || new AudioContext(); await actx.resume(); } catch (e) {} } };
@@ -3077,7 +3232,21 @@ setInterval(() => {
   if (tick % 10 === 0 && page === 'profiles') profInfo();
 }, 1000);
 
-try { if (API.onNetMain) API.onNetMain(m => { const r = m && rt[m.id]; if (!r || !r.wv) return; try { if (!m.webContentsId || !r.wv.getWebContentsId || r.wv.getWebContentsId() !== m.webContentsId) return; } catch (e) { return; } if (r.nav && m.at < r.nav.t0 - 1000) return; r.resp = m; }); } catch (e) {} // pop-ups/other pages ignored; afterLoad binds the whole record to its navigation // ignore pop-up main frames in the same session; older shells: no listener, did-navigate code/title fallback
+// The shell reports each main-frame response (code + Retry-After) for a task's profile. Bind it to the task's own page:
+//  - the webview's webContents id, when it can be read, must match (a pop-up in the same profile is ignored);
+//  - BEFORE the webview is ready it reports the first response while getWebContentsId() still throws. No pop-up can exist
+//    yet and the report is already scoped to this task's partition (m.id), so it is accepted by partition + timing instead of
+//    being dropped (dropping it lost a 429/503's Retry-After for the first load for good);
+//  - a report that lands just before this navigation's own start event is parked (r.early) and replayed by newNav.
+function bindNetMain(m) {
+  const r = m && rt[m.id]; if (!r || !r.wv) return false;
+  let id = null; try { id = r.wv.getWebContentsId ? r.wv.getWebContentsId() : null; } catch (e) { id = null; } // throws until the webview is attached/ready
+  if (id != null && m.webContentsId != null && id !== m.webContentsId) return false; // another page in this profile (pop-up)
+  if (!r.nav || (r.nav.done && m.at > (r.nav.doneAt || 0))) { r.early = { ...m, recv: Date.now() }; return true; } // answered after the last page was judged: the next navigation's start event has not been processed yet
+  if (m.at < r.nav.t0 - 1000) return false; // belongs to an earlier navigation
+  r.resp = m; return true; // (a report landing just after did-stop-loading still belongs to the page being judged: afterLoad waits briefly for it)
+}
+try { if (API.onNetMain) API.onNetMain(m => { try { bindNetMain(m); } catch (e) {} }); } catch (e) {} // older shells: no listener, did-navigate code/title fallback
 await initEngine(); // pick the browser engine (CamouBrowser when installed, or the built-in browser)
 S.tasks.forEach(t => build(t));
 setTimeout(() => finishWipes().catch(() => {}), 3000); // finish deletes the app closed before

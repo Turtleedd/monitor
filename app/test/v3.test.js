@@ -169,12 +169,30 @@ test('queue-to-cart: a received link waits in the queue, finds the product, Add 
 
 test('version status: app + screen versions and history are shown, offline never claims latest', async () => {
   const v = await win.evaluate(() => window.msmVersion());
-  assert.equal(v.renderer, '3.4.1');
-  assert.match(await win.locator('#ver').innerText(), /Screen 3\.4\.1/);
+  assert.equal(v.renderer, '3.4.2');
+  assert.match(await win.locator('#ver').innerText(), /Screen 3\.4\.2/);
   await win.click('#nav [data-page=settings]');
   if (!(await win.locator('#verBox').evaluate(d => d.open))) await win.click('#verBox > summary'); // version history is collapsed by default
   assert.match(await win.locator('#verHistory').innerText(), /3\.2\.3/);
-  assert.match(await win.locator('#verNow').innerText(), /screen 3\.4\.1/);
+  assert.match(await win.locator('#verNow').innerText(), /screen 3\.4\.2/);
+});
+
+test('safe saving: a burst of save(true) is one synchronous flush, and a save the shell cannot store is not marked clean and is retried', async () => {
+  // Coalescing: twenty critical saves in one tick (an alert for every follower) become one synchronous write.
+  const s0 = await win.evaluate(() => window.msmSaveState().sync);
+  await win.evaluate(() => { for (let i = 0; i < 20; i++) window.msmSave(true); });
+  await until(async () => (await win.evaluate(() => window.msmSaveState())).dirty === false, 5000, 'burst flushed');
+  const flushes = (await win.evaluate(() => window.msmSaveState().sync)) - s0;
+  assert.ok(flushes >= 1 && flushes <= 2, `one synchronous flush for the whole burst of 20 (saw ${flushes}; an unrelated save may add one)`);
+  // Failure: the shell cannot write (the temp file path is a directory), so writeStore answers false.
+  const tmp = path.join(dataDir, 'tasks.json.tmp');
+  fs.mkdirSync(tmp);
+  await win.evaluate(() => window.msmSave(true));
+  await until(async () => (await win.evaluate(() => window.msmSaveState())).fails >= 1, 5000, 'the failed save is noticed');
+  assert.equal((await win.evaluate(() => window.msmSaveState())).dirty, true, 'a save that did not land is never marked clean');
+  fs.rmdirSync(tmp); // the disk problem goes away
+  await until(async () => { const s = await win.evaluate(() => window.msmSaveState()); return !s.dirty && s.fails === 0; }, 20000, 'retried and saved');
+  assert.ok(!fs.existsSync(tmp), 'no half-written file left behind');
 });
 
 test('safe saving: a damaged task file is recovered from the last good copy on restart', async () => {
@@ -187,4 +205,25 @@ test('safe saving: a damaged task file is recovered from the last good copy on r
   await until(async () => (await win.evaluate(() => document.getElementById('sTotal').textContent)) >= String(n - 1), 10000, 'tasks back');
   assert.ok(+(await win.locator('#sTotal').innerText()) >= n - 1, 'tasks recovered');
   console.log(`# startup with ${n} tasks: ${startMs} ms to first window`);
+});
+
+test('with "close a paused task\'s browser" off, a paused task\'s browser is opened again at startup (and it still does not refresh)', async () => {
+  await win.click('#nav [data-page=tasks]');
+  await add('PausedOpen', S.url + '/product/cap');
+  const id = task('PausedOpen').id;
+  await win.evaluate(() => { const c = document.getElementById('optFreePaused'); c.checked = false; c.dispatchEvent(new Event('change')); });
+  await row('PausedOpen').locator('[data-r=pause]').click();
+  await until(async () => task('PausedOpen').paused === true && saved().opts.freePaused === false, 5000, 'paused and the setting saved');
+  await app.close(); await launch();
+  await until(async () => win.evaluate(id => !!document.querySelector(`#pane-${id} webview`), id), 20000, 'the paused task has its browser at startup');
+  await win.click('#nav [data-page=tasks]');
+  assert.match(await status('PausedOpen'), /Paused/);
+  // With the default setting back on, a paused task stays closed at startup.
+  await win.evaluate(() => { const c = document.getElementById('optFreePaused'); c.checked = true; c.dispatchEvent(new Event('change')); });
+  await until(async () => saved().opts.freePaused === true, 5000, 'default restored');
+  await app.close(); await launch();
+  await win.click('#nav [data-page=tasks]');
+  await new Promise(r => setTimeout(r, 3000));
+  assert.equal(await win.evaluate(id => !!document.querySelector(`#pane-${id} webview`), id), false, 'closed again at startup with the setting on');
+  assert.match(await status('PausedOpen'), /Paused \(browser closed\)/);
 });

@@ -83,7 +83,7 @@ function guard(s) {
       try {
         if (d.resourceType === 'mainFrame') {
           const h = d.responseHeaders || {}, k = Object.keys(h).find(x => x.toLowerCase() === 'retry-after');
-          const ra = k ? String(Array.isArray(h[k]) ? h[k][0] : h[k]).slice(0, 100) : '';
+          const ra = k ? [].concat(h[k]).map(String).join(', ').slice(0, 200) : ''; // duplicates are kept (joined): the renderer takes the most conservative one
           const m = { id, url: d.url, code: d.statusCode, retryAfter: ra, at: Date.now(), webContentsId: d.webContentsId };
           netOf(id).main = { ...(netOf(id).main || {}), ...m };
           if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('net-main', m);
@@ -226,19 +226,26 @@ ipcMain.handle('store-load', () => {
   for (const f of [storeFile(), storeFile() + '.bak']) { try { const t = fs.readFileSync(f, 'utf8'); JSON.parse(t); return t; } catch (e) {} }
   return null;
 });
+// Never throws: false means "not saved" (the renderer keeps the state dirty and tries again).
 function writeStore(e, text) {
-  if (!trusted(e)) return false;
-  if (typeof text !== 'string' || text.length >= 2e6) return false;
-  try { JSON.parse(text); } catch (err) { return false; } // never write something that can't be read back
   const f = storeFile(), tmp = f + '.tmp';
-  fs.writeFileSync(tmp, text);
-  if (fs.existsSync(f) && parses(f)) fs.copyFileSync(f, f + '.bak');
-  fs.renameSync(tmp, f);
-  return true;
+  try {
+    if (!trusted(e)) return false;
+    if (typeof text !== 'string' || text.length >= 2e6) return false;
+    try { JSON.parse(text); } catch (err) { return false; } // never write something that can't be read back
+    fs.writeFileSync(tmp, text);
+    if (fs.existsSync(f) && parses(f)) fs.copyFileSync(f, f + '.bak');
+    fs.renameSync(tmp, f);
+    return true;
+  } catch (err) {
+    try { fs.rmSync(tmp, { force: true }); } catch (e2) {}
+    return false;
+  }
 }
 ipcMain.handle('store-save', writeStore);
 // Synchronous variant for critical saves / page hide / unload, where an async invoke might not land before quit.
-ipcMain.on('store-save-sync', (e, text) => { e.returnValue = writeStore(e, text); });
+// Always answers: a handler that throws without setting returnValue would leave the renderer's sendSync hanging.
+ipcMain.on('store-save-sync', (e, text) => { let ok = false; try { ok = writeStore(e, text); } catch (err) { ok = false; } e.returnValue = ok; });
 // ---------- solve window: one task's live page in its own window (for a second monitor) ----------
 // It shows a live picture of the task's own page and passes your mouse and keyboard to that page, so you solve the check
 // (or press the button) yourself, in the task's own browser and session. Nothing is answered or clicked for you.

@@ -39,6 +39,10 @@ test.after(async () => { await app?.close().catch(() => {}); S?.close(); fs.rmSy
 async function add(name, url, every = '0', prio) {
   await win.click('#newTask');
   await win.fill('#n-url', url); await win.fill('#n-name', name);
+  // The form keeps its last state: reset what earlier tests changed (Pace unchecks the alerts,
+  // the template test sets a quantity, addAssist leaves the type on Assisted).
+  await win.check('#n-stock'); await win.check('#n-drop');
+  await win.evaluate(() => { document.getElementById('n-mode').value = 'manual'; document.getElementById('n-qty').value = '1'; });
   await win.selectOption('#n-every', every);
   if (prio) await win.selectOption('#n-prio', prio);
   await win.click('#newForm button[value=ok]');
@@ -79,6 +83,7 @@ test('tasks on the same product share one check: one task loads the page, the ot
   await win.evaluate(() => { const c = document.getElementById('optShare'); c.checked = false; c.dispatchEvent(new Event('change')); });
   await until(async () => (await lead('F2')) === '', 5000, 'independent again');
   await win.evaluate(() => { const c = document.getElementById('optShare'); c.checked = true; c.dispatchEvent(new Event('change')); });
+  await fetch(S.url + '/set?plainPrice=$59.00'); // leave the shop as found: later tests expect the $59.00 hoodie
   for (const n of ['Lead', 'F1', 'F2']) await win.check(`[data-sel="${task(n).id}"]`);
   await win.click('[data-bulk=delete]');
   await until(async () => !task('F1'), 5000, 'cleaned up');
@@ -250,6 +255,98 @@ test('right-click in a page: Copy link (a t.co link copies the real address), op
   assert.equal(await win.locator('.ctxmenu').isHidden(), true);
 });
 
+// ---- 3.4.2 review fixes: shared-check election, failing leaders, Grid, spinner restarts ----
+const dbg = () => win.evaluate(() => window.msmDebug());
+// Only this test's own tasks: earlier tests in the file legitimately leave deferred followers behind (Batch 2-5).
+const sharedNames = async own => (await dbg()).shared.map(x => x.name).filter(n => own.test(n)).sort();
+async function removeTasks(names) { // safe in a finally: skips tasks that were never created or are already gone
+  const live = names.filter(n => task(n)); if (!live.length) return;
+  await win.click('#nav [data-page=tasks]');
+  for (const n of live) await win.check(`[data-sel="${task(n).id}"]`);
+  await win.click('[data-bulk=delete]');
+  await until(async () => live.every(n => !task(n)), 5000, 'cleaned up');
+}
+async function clearCooldown() { // earlier tests deliberately leave a host cool-down running (429 + Retry-After)
+  await win.click('#nav [data-page=dashboard]');
+  await win.evaluate(() => document.querySelector('#health [data-hclear="127.0.0.1"]')?.click()).catch(() => {});
+  await until(async () => !((await dbg()).hosts['127.0.0.1']?.left), 5000, 'cool-down cleared');
+  await win.click('#nav [data-page=tasks]');
+}
+async function addAssist(name, url, every = '15', prio = 'high') {
+  await win.click('#newTask');
+  await win.fill('#n-url', url); await win.fill('#n-name', name);
+  await win.check('#n-stock'); await win.check('#n-drop');
+  await win.evaluate(() => { document.getElementById('n-qty').value = '1'; });
+  await win.selectOption('#n-every', every); await win.selectOption('#n-prio', prio);
+  await win.click('#n-more summary'); await win.selectOption('#n-mode', 'assist');
+  await win.click('#newForm button[value=ok]');
+  await win.waitForSelector('#asDlg[open]'); await win.click('#asForm .primary');
+  await until(async () => task(name), 5000, name + ' saved');
+}
+
+test('one election: a shared follower behind a monitor-only task that itself follows an Assisted leader still gets readings', async () => {
+  await fetch(S.url + '/set?plainPrice=$59.00'); // readings below are $59.00 whatever an earlier test left behind
+  await clearCooldown(); // the 429 + Retry-After test above leaves 127.0.0.1 cooling down for 10m+: automatic loads would wait it out
+  try {
+    await addAssist('AsLead', S.url + '/product/hoodie');          // Assisted, high priority: it outranks the others
+    await add('AsMid', S.url + '/product/hoodie', '15');          // monitor-only: opens its own browser, then follows AsLead live
+    await add('AsF', S.url + '/product/hoodie', '15');            // deferred behind AsMid at startup
+    await until(async () => ['AsLead', 'AsMid', 'AsF'].every(n => task(n).last?.price === 59), 30000, 'first readings');
+    assert.deepEqual(await sharedNames(/^As/), ['AsF'], 'AsF is a deferred follower (no browser)');
+    // The deferred follower follows the task that really loads the page (the assisted leader), not the open follower in between.
+    await until(async () => (await dbg()).shared.find(x => x.name === 'AsF')?.lead === 'AsLead', 20000, 'AsF follows the assisted leader');
+    await fetch(S.url + '/set?plainPrice=$41.00');
+    await until(async () => task('AsF').last?.price === 41, 60000, 'the deferred follower still receives readings');
+  } finally {
+    await fetch(S.url + '/set?plainPrice=$59.00');
+    await removeTasks(['AsLead', 'AsMid', 'AsF']);
+  }
+});
+
+test('a leader that hits a 500 with a Retry-After keeps its followers deferred: none opens a browser or loads the page', async () => {
+  const mine = /^CapF/;
+  await removeTasks(['Batch 1', 'Batch 2', 'Batch 3', 'Batch 4', 'Batch 5']); // leftover cap tasks would lead CapF1 instead of CapLead
+  await clearCooldown();
+  try {
+    await add('CapLead', S.url + '/product/cap', '15', 'high'); await add('CapF1', S.url + '/product/cap', '15'); await add('CapF2', S.url + '/product/cap', '15');
+    await until(async () => ['CapLead', 'CapF1', 'CapF2'].every(n => task(n).last?.price === 25.5), 30000, 'first readings');
+    assert.deepEqual(await sharedNames(mine), ['CapF1', 'CapF2']);
+    await fetch(S.url + '/set?capCode=500&capRA=600');
+    const h0 = (await hits())['/product/cap'] || 0;
+    await row('CapLead').locator('[data-r=re]').click();
+    await until(async () => /Site error \(500\): retry 1\/\d+ in (1\d|2\d)m/i.test(await status('CapLead')), 20000, 'leader waits out the 10 minute Retry-After');
+    await new Promise(r => setTimeout(r, 6000));
+    assert.deepEqual(await sharedNames(mine), ['CapF1', 'CapF2'], 'followers stay deferred while the leader is retrying');
+    assert.ok(!(await dbg()).open.some(o => /^CapF/.test(o.name)), 'no follower opened a browser');
+    assert.ok(((await hits())['/product/cap'] || 0) - h0 <= 1, 'only the leader\'s own refresh reached the page');
+    assert.match(await status('CapF1'), /retrying, waiting with it/, 'the follower says why it waits');
+    await fetch(S.url + '/set?capCode=0&capRA=');
+    await row('CapLead').locator('[data-r=re]').click(); // your single explicit Refresh may go before the Retry-After
+    await until(async () => !/retry \d/i.test(await status('CapLead')), 20000, 'leader recovered');
+    assert.deepEqual(await sharedNames(mine), ['CapF1', 'CapF2'], 'still shared after the recovery');
+  } finally {
+    await fetch(S.url + '/set?capCode=0&capRA=');
+    await removeTasks(['CapLead', 'CapF1', 'CapF2']);
+  }
+});
+
+test('a loading spinner restarting after the page was judged does not clear its failure or Retry-After', async () => {
+  try {
+    await add('Spin', S.url + '/product/cap', '15');
+    await until(async () => task('Spin').last?.price === 25.5, 20000, 'first reading');
+    await fetch(S.url + '/set?capCode=500&capRA=600');
+    await row('Spin').locator('[data-r=re]').click();
+    await until(async () => /Site error \(500\): retry 1\/\d+ in (1\d|2\d)m/i.test(await status('Spin')), 20000, 'retry booked');
+    // A sub-frame load restarts the spinner (did-start-loading) without a new main-frame navigation.
+    await inPage('Spin', "(() => { const f = document.createElement('iframe'); f.src = '/set?spinner=1'; document.body.appendChild(f); return 1; })()");
+    await new Promise(r => setTimeout(r, 4000));
+    assert.match(await status('Spin'), /Site error \(500\): retry 1\/\d+ in (1\d|2\d)m/i, 'failure, retry and Retry-After minimum intact (not re-judged as a successful load)');
+  } finally {
+    await fetch(S.url + '/set?capCode=0&capRA=');
+    await removeTasks(['Spin']);
+  }
+});
+
 test('server error and gone pages preserve the last reading; 429 honours Retry-After beyond the cool-down', async () => {
   await add('Keep', S.url + '/product/cap', '15');
   await until(async () => task('Keep').last?.price != null, 20000, 'first reading');
@@ -274,4 +371,38 @@ test('server error and gone pages preserve the last reading; 429 honours Retry-A
   await until(async () => /Rate limited by the site: retry 1\/\d+ in (1\d|2\d)m/i.test(await status('Throttled')), 20000, 'Retry-After honoured in retry label');
   const h = (await win.evaluate(() => window.msmDebug().hosts))['127.0.0.1'];
   assert.ok(h && h.left > 500, 'host cool-down honours Retry-After: ' + JSON.stringify(h));
+});
+
+// Runs last on purpose: the test above leaves 127.0.0.1 in a 10+ minute cool-down (Retry-After 600).
+test('opening the Grid during a host cool-down makes no request, and shared tasks keep their placeholders', async () => {
+  const hostNow = async () => (await win.evaluate(() => window.msmDebug().hosts))['127.0.0.1'];
+  assert.ok((await hostNow())?.left > 60, 'precondition: the host is cooling down: ' + JSON.stringify(await hostNow()));
+  // Adding tasks during a cool-down is not a way around it either: nothing is requested until it lifts.
+  const h0 = (await hits())['/product/runner'] || 0; // a product no other test in this file uses, so nothing else shares its check
+  const mine = /^GF/;
+  try {
+    await add('GLead', S.url + '/product/runner', '15', 'high'); await add('GF1', S.url + '/product/runner', '15'); await add('GF2', S.url + '/product/runner', '15');
+    assert.deepEqual(await sharedNames(mine), ['GF1', 'GF2'], 'followers deferred behind the queued leader');
+    await win.click('#nav [data-page=tasks]'); await win.click('#subnav [data-page=grid]');
+    await new Promise(r => setTimeout(r, 8000));
+    assert.equal((await hits())['/product/runner'] || 0, h0, 'neither the new tasks nor the Grid made a request into the cool-down');
+    assert.deepEqual(await sharedNames(mine), ['GF1', 'GF2'], 'still shared placeholders');
+    assert.ok(!(await dbg()).open.some(o => /^GF/.test(o.name)), 'no follower opened a browser');
+    await win.click('#subnav [data-page=tasks]');
+    // Reload all is bulk too: it waits out the cool-down instead of going straight to the site.
+    await win.evaluate(() => document.getElementById('reloadAll').click());
+    await new Promise(r => setTimeout(r, 4000));
+    assert.equal((await hits())['/product/runner'] || 0, h0, 'Reload all made no request into the cool-down');
+    await win.click('#nav [data-page=dashboard]');
+    await win.click('#health [data-hclear="127.0.0.1"]');
+    await until(async () => (await hostNow()).left === 0, 5000, 'cool-down cleared');
+  } finally {
+    // Leave nothing behind, pass or fail: lift the cool-down (the Grid may still be showing), drop this test's tasks and the
+    // Keep / Throttled tasks the previous test leaves behind.
+    await win.evaluate(() => { if (document.getElementById('subnav')) { const g = document.querySelector('#subnav [data-page=tasks]'); if (g) g.click(); } }).catch(() => {});
+    await win.click('#nav [data-page=dashboard]').catch(() => {});
+    await win.evaluate(() => document.querySelector('#health [data-hclear="127.0.0.1"]')?.click()).catch(() => {});
+    await fetch(S.url + '/set?capCode=0&capRA=');
+    await removeTasks(['GLead', 'GF1', 'GF2', 'Keep', 'Throttled']);
+  }
 });

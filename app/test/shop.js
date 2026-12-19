@@ -23,8 +23,9 @@ function start(port = 0) {
     if (p === '/login-page') return page(s, `<title>Login page</title><h1>Account</h1><p><a id="tco" href="https://t.co/abc123" style="display:inline-block;padding:20px">shop.invalid/drop/42</a></p><script>addEventListener('message', e => { if (e.data === 'signed-in') document.title = 'got ' + e.data; });</script>`);
     if (p === '/popup-signin') return page(s, `<title>Sign in</title><script>document.cookie = 'pop=1; max-age=3600; path=/'; opener && opener.postMessage('signed-in', '*'); setTimeout(() => close(), 300);</script>`);
     if (p === '/product/cap') { // /set?capCode=500|410 makes the same product page answer with that error (reading-preservation tests)
-      if (+state.capCode === 500) return page(s, '<title>Server Error</title>Oops', 500);
-      if (+state.capCode === 410) return page(s, '<title>Gone</title>No longer available', 410);
+      const ra = state.capRA ? { 'retry-after': String(state.capRA) } : {}; // /set?capRA=600 adds a Retry-After to those error answers
+      if (+state.capCode === 500) return page(s, '<title>Server Error</title>Oops', 500, ra);
+      if (+state.capCode === 410) return page(s, '<title>Gone</title>No longer available', 410, ra);
       return page(s, `<title>Cap | Test Shop</title><h1>Logo Cap</h1><div class="product-price">$25.50</div><p>Sold out</p>`);
     }
     if (p === '/product/busy') {

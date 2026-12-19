@@ -17,7 +17,7 @@
   const RETAILERS = [
     {
       id: 'pokemoncenter', name: 'Pokémon Center', hosts: ['pokemoncenter.com'],
-      strict: true, sessions: 2, minEvery: 60, pace: { maxConc: 2, minGap: 1 }, // the site limits sessions per shopper (about 2); the app warns above that, it never blocks
+      strict: true, sessions: 2, minEvery: 60, pace: { maxConc: 2, minGap: 1 }, // maxConc = page navigations in progress at once (a slot is held until DOM-ready), minGap = seconds between navigation starts. The site limits sessions per shopper (about 2); the app warns above that and never blocks your own tasks, but a shared-check follower stays closed on an alert once `sessions` are open
       state: { script: '#__NEXT_DATA__', paths: { product: '*:name,price' } },
       sel: { name: 'h1', price: '[class*=price i]', buy: 'button[class*=add-to-cart i],button[data-testid*=add-to-cart i]', soldOut: '[class*=sold-out i],[class*=out-of-stock i]' }
     },
@@ -230,6 +230,13 @@
     return '';
   }
 
-  const R = { RETAILERS, GENERIC, retailerFor, byId, readRetailer, health, hostOf, availability };
+  // How many more of a retailer's tasks may open a browser before its sessions-per-shopper limit (`sessions`) is reached.
+  // Infinity when the retailer has no limit set (generic sites, most retailers): nothing is capped there.
+  function sessionRoom(spec, open) {
+    const lim = (spec && +spec.sessions) || 0;
+    return lim > 0 ? Math.max(0, lim - Math.max(0, +open || 0)) : Infinity;
+  }
+
+  const R = { RETAILERS, GENERIC, retailerFor, byId, readRetailer, health, hostOf, availability, sessionRoom };
   if (typeof module === 'object' && module.exports) module.exports = R; else root.MSR = R;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

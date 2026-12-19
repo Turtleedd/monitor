@@ -293,18 +293,30 @@
     if (c > 0) return { kind: 'http-error', code: c, retryable: c >= 500, host: false, label: 'Site answered ' + c }; // other 4xx (400/405/451…): not retryable on a loop, long recheck only
     return { kind: 'ok', code: 0, retryable: false, host: false, label: '' }; // no code captured (older shell): judge by page content
   }
-  // Retry-After: delta-seconds or an HTTP-date. Returns seconds to wait, clamped to
-  // [0, 6h] so a bogus header can neither make us retry instantly against a restriction
-  // nor park a task forever. null when absent/unparseable.
+  // Retry-After: delta-seconds or an HTTP-date. Returns seconds to wait, rounded UP to a whole second
+  // ('1.5' -> 2), never negative, and capped at 7 days so a bogus header cannot park a task forever. The
+  // site's own instruction wins over every app default (no short clamp that would retry early against a
+  // long restriction). A header that arrives duplicated or joined ('120, 120', or an array) takes the
+  // LARGEST value: the more conservative wait. null when absent/unparseable.
+  const RA_MAX = 7 * 24 * 3600;
+  const DATE_RE = /[A-Za-z]{3,9},\s*\d{1,2}[ -][A-Za-z]{3}[ -]\d{2,4} \d{2}:\d{2}:\d{2} (?:GMT|UTC)/g;
   function parseRetryAfter(value, now) {
     if (value == null || value === '') return null;
-    const v = Array.isArray(value) ? value[0] : value;
-    const s = String(v).trim();
-    if (/^-\d/.test(s)) return null; // negative delta is bogus, not a date
-    if (/^\d+$/.test(s)) return Math.min(6 * 3600, parseInt(s, 10));
-    const t = Date.parse(s);
-    if (isFinite(t)) return Math.min(6 * 3600, Math.max(0, Math.round((t - (now || Date.now())) / 1000)));
-    return null;
+    const list = Array.isArray(value) ? value : [value], vals = [];
+    for (const item of list) {
+      const s = String(item).trim(); if (!s) continue;
+      let one = null;
+      if (/^-\d/.test(s)) one = null; // negative delta is bogus, not a date
+      else if (/^\d+(?:\.\d+)?$/.test(s)) one = Math.ceil(parseFloat(s));
+      else if (/^\d+(?:\.\d+)?(?:\s*,\s*\d+(?:\.\d+)?)+$/.test(s)) one = Math.max(...s.split(',').map(x => Math.ceil(parseFloat(x)))); // joined duplicates
+      else {
+        const dates = s.match(DATE_RE) || [s]; // HTTP-dates contain a comma themselves, so find them whole
+        const ts = dates.map(d => Date.parse(d)).filter(isFinite);
+        if (ts.length) one = Math.max(0, Math.ceil((Math.max(...ts) - (now || Date.now())) / 1000));
+      }
+      if (one != null) vals.push(one);
+    }
+    return vals.length ? Math.min(RA_MAX, Math.max(...vals)) : null;
   }
   // A retry due time that never lands before a server-given minimum (Retry-After / cool-down)
   // and still carries jitter when that minimum dominates, so many tasks on one site do not

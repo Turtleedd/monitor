@@ -178,3 +178,24 @@ test('embedded state: formatted prices still count as candidates', async () => {
     assert.equal(p.name, 'Mug'); assert.equal(p.price, 9.99); assert.equal(p.sku, 'MUG-1');
   } finally { restore(); }
 });
+
+test('sessions-per-shopper room: Pokémon Center has 2, retailers without a limit are never capped', () => {
+  const pc = R.byId('pokemoncenter');
+  assert.equal(pc.sessions, 2);
+  assert.equal(R.sessionRoom(pc, 0), 2);
+  assert.equal(R.sessionRoom(pc, 1), 1);
+  assert.equal(R.sessionRoom(pc, 2), 0, 'the leader plus one follower fill both sessions: a third stays closed');
+  assert.equal(R.sessionRoom(pc, 7), 0, 'never negative');
+  assert.equal(R.sessionRoom(pc, -3), 2, 'a bad count is treated as none open');
+  for (const id of ['target', 'walmart', 'bestbuy', 'gamestop', 'shopify', 'generic']) {
+    assert.equal(R.byId(id).sessions, undefined, id + ' has no session limit');
+    assert.equal(R.sessionRoom(R.byId(id), 50), Infinity, id + ' is never capped (current behaviour)');
+  }
+  assert.equal(R.sessionRoom(null, 3), Infinity);
+});
+
+test('Pokémon Center pace floors are navigation counts (slot held until DOM-ready), unchanged', () => {
+  const pc = R.byId('pokemoncenter');
+  assert.deepEqual(pc.pace, { maxConc: 2, minGap: 1 });
+  assert.equal(pc.minEvery, 60);
+});
