@@ -2,6 +2,10 @@
 
 ## Desktop app
 
+### 3.5.1 updates load on restart (screen update)
+- **Root cause:** the screen's files were requested as `?v=14` since 3.4.0, and GitHub Pages lets them be cached for 10 minutes, so a restart soon after an update kept the old screen (seen as "Screen 3.4.2 · Old version" after 3.5.0 went live). They're now requested by the screen version (`?v=3.5.1`), and a test keeps that in step with `RENDERER_VERSION`.
+- **Cool-down end on unpaced sites:** tasks on a site with pacing off resume together when its cool-down or `Retry-After` ends, instead of being spread over 2–32s. Paced sites keep the spread. The cool-down itself is unchanged.
+
 ### 3.5.0 same-site tasks load at once (screen update)
 - **Per-site page pacing.** "Navigations at once" and "Gap between pages" can be set per site in Settings → Retailers: dedicated retailers as before, and now every other site your tasks use (an "Other sites" list). Unset means the app-wide value (still 2 at once, 3s gap by default). No limit + No gap turns pacing off for that site.
 - **Pacing off means truly together.** Same-site refreshes used to be staggered across the interval (each task given its own phase plus ±7.5% jitter) even with pacing off. On a site with pacing off, refreshes now line up on a shared clock tick every round. Paced sites keep the stagger.

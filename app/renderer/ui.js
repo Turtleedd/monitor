@@ -44,8 +44,9 @@ const M = window.MSM; // lib.js: product reading, alert rules, retry backoff, PI
 // Screen (renderer) version. EVERY update bumps this, app/renderer/version.json and CHANGELOG.md together,
 // so the app can always say whether this copy is the latest or an old one. The app shell has its own
 // version (app/package.json, reported by the shell); version.json carries the latest of both.
-const RENDERER_VERSION = '3.5.0';
+const RENDERER_VERSION = '3.5.1';
 const VERSION_HISTORY = [
+  ['3.5.1', 'Updates reach you on restart: the screen\'s files are now requested by version, so a restart right after an update no longer keeps the previous screen from the browser cache for up to 10 minutes. Sites with pacing off also resume together after a cool-down instead of spread over 2 to 32 seconds. Screen update only.'],
   ['3.5.0', 'Same-site tasks load at once: page pacing (navigations at once, gap) is set per site in Settings → Retailers, for dedicated retailers and any other site your tasks use, including No limit / No gap. A site with pacing off gets all its tasks\' loads at once and their refreshes together. Pokémon Center has no app cap, pacing or session warning and defaults to no pacing. The host-wide 429/503 cool-down and minimum intervals are unchanged. Screen update only.'],
   ['3.4.2', 'Review fixes for shared checks and waits: one leader election for open and shared tasks; a leader that is retrying or backing off keeps its followers waiting (and they go back to the shared check when it recovers); Grid, Reload all, Open in all and Send link wait out cool-downs and Retry-After like any automatic load (only your single Refresh skips them); a finished page is never re-judged by a spinner restart; scheduled leaders do not hold followers; paused-task and Close-paused-browser behaviour restored; coalesced, failure-safe saving; Retry-After up to 7 days, fractional/duplicate values, kept across a restart; 404/410 pages are rechecked without giving up; Pokémon Center stock alerts keep extra followers closed past 2 sessions. App download needed for the shell parts.'],
   ['3.4.1', 'Multi-task and Pokémon Center optimization: same-product duplicates share the leader check without opening a browser or making a request until an alert or you open them; load slots release at DOM-ready; 401/403/429/503/5xx/404 responses are told apart and Retry-After is honoured; host cool-downs survive restart; Pokémon Center pacing floors cannot be overridden below the site-safe minimum. App download needed for the shell parts.'],
@@ -670,7 +671,8 @@ function hostOk(u, t, t0, code, stage) {
   log(t, `${h} loads normally again; its other tasks carry on`);
 }
 // Seconds of spread for tasks resuming together after a host's cool-down, so they don't all reload in the same moment.
-const spread = () => 2 + Math.random() * 30;
+// A site with pacing off (Settings → Retailers: No limit / No gap) gets none: its tasks resume together, as they load.
+const spread = t => sitePaced(host(rt[t.id]?.st.live || t.url)) ? 2 + Math.random() * 30 : 0;
 const timers = {};
 function arm(t) {
   clearInterval(timers[t.id]); if (rt[t.id]) rt[t.id].nextAt = 0;
@@ -886,7 +888,7 @@ window.addEventListener('online', () => {
   // Retry-After minimum booked while offline still binds: those wait for their time, then take a turn.
   for (const t of back) { const r = rt[t.id];
     if (hostUntil(r.st.live || t.url)) continue;
-    if (r.minUntil > Date.now()) { armRetry(t, r.minUntil + spread() * 1000); continue; }
+    if (r.minUntil > Date.now()) { armRetry(t, r.minUntil + spread(t) * 1000); continue; }
     clearTimeout(r.retryT); r.retryAt = 0; gate(t, () => { try { r.wv.reload(); } catch (e) { return load(t, true); } }); }
   draw();
 });
@@ -900,10 +902,10 @@ function fireRetry(t) {
   r.retryAt = 0;
   if (t.paused || r.hold || r.gaveUp) return;
   if (inQueue(t) && !r.st.err) return; // holding a real queue place; an error page misread as queue has err set and must recover
-  if (r.minUntil > Date.now()) return armRetry(t, r.minUntil + spread() * 1000);
+  if (r.minUntil > Date.now()) return armRetry(t, r.minUntil + spread(t) * 1000);
   if (r.deferred) return materializeTask(t, 'retry due');
   const left = hostLeft(r.st.live || t.url); // the host's cool-down outlasted this retry: wait it out too, then take a turn
-  if (left) return armRetry(t, Date.now() + (left + spread()) * 1000);
+  if (left) return armRetry(t, Date.now() + (left + spread(t)) * 1000);
   gate(t, () => { if (!r.wv) return load(t, true); try { r.wv.reload(); } catch (e) { return load(t, true); } });
 }
 function armRetry(t, at) {
