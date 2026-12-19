@@ -32,6 +32,8 @@ test.before(async () => {
   win.on('dialog', d => d.accept());
   await win.waitForSelector('#sTotal'); await win.waitForFunction(() => window.msmDebug && window.msmDiag);
   await win.evaluate(() => { const c = document.getElementById('optOpen'); c.checked = false; c.dispatchEvent(new Event('change')); });
+  // This file tests shared checks and per-site pacing, which are off by default since 3.6.0: switch them on.
+  await win.evaluate(() => { const set = (id, v) => { const c = document.getElementById(id); if (c.type === 'checkbox') c.checked = v; else c.value = String(v); c.dispatchEvent(new Event('change')); }; set('optShare', true); set('optSiteConc', 2); set('optSiteGap', 3); });
   await win.click('#nav [data-page=tasks]');
 });
 test.after(async () => { await app?.close().catch(() => {}); S?.close(); fs.rmSync(dataDir, { recursive: true, force: true }); });
