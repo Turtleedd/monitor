@@ -19,6 +19,19 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 const API = window.monitorApp || { panePreload: '', clearProfile: async () => true, profileInfo: async () => null };
 const M = window.MSM; // lib.js: product reading, alert rules, retry backoff, PIN hashing
+// Screen (renderer) version. EVERY update bumps this, app/renderer/version.json and CHANGELOG.md together,
+// so the app can always say whether this copy is the latest or an old one. The app shell has its own
+// version (app/package.json, reported by the shell); version.json carries the latest of both.
+const RENDERER_VERSION = '3.3.0';
+const VERSION_HISTORY = [
+  ['3.3.0', 'Agent & automation: Playwright connect_over_cdp mode (MSM_AGENT_PORT), handoff webhook, config export/import, structured session log, robots.txt respect in the finder crawl, optional ad/tracker blocking, consistency self-test, and sensitive IPC restricted to the app UI. App download needed for the shell parts.'],
+  ['3.2.4', 'Claude Code review fixes: no false browser-configuration alerts from pane zoom, embedded product matching cannot pick a substring recommendation or a variant, single-source readings are not flagged as disagreements, and a chosen variant dropping out of a reading no longer fires false alerts.'],
+  ['3.2.3', 'Queue-to-cart flow: a task that receives a link waits in the queue, then finds the product by keywords and gets Add to cart ready for your click. Version display now shows app + screen versions, latest/old status, and this history.'],
+  ['3.2.2', 'Reading reliability (negative stock states, variant alerts, embedded product matching, confidence) and unique, stable task identity with consistent browser presentation; bulk loads are paced.'],
+  ['3.2.1', 'Per-site load pacing and a shared block cool-down across tasks on the same site.'],
+  ['3.2.0', 'Solve panel with pop-out window (app download).'],
+  ['3.1.0', 'Isolation check, per-task connection counters, device permissions refused (app download).']
+];
 const I = {
   back: '<path d="M15 18l-6-6 6-6"/>', fwd: '<path d="M9 18l6-6-6-6"/>',
   re: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>',
@@ -33,9 +46,13 @@ try { S = JSON.parse((API.load && await API.load()) || 'null'); } catch (e) { S 
 if (!S || !Array.isArray(S.tasks)) { try { const b = JSON.parse(localStorage.getItem(KEY)); if (b && Array.isArray(b.tasks)) { S = b; console.warn('tasks.json unreadable; restored from backup'); } } catch (e) {} }
 if (!S || !Array.isArray(S.tasks)) S = { tasks: [], opts: {} };
 S.tasks.forEach(t => { t.group = t.group || 'Main'; });
-S.opts = Object.assign({ feed: { on: false, accounts: ['PokemonFindr', 'PokeTCGAlerts'], every: 60, words: 'queue, waiting room, live, drop, restock, in stock', sites: '', perSite: 1, auto: true }, retry: { base: 30, max: 600, limit: 8 }, lockAfter: 0, concurrency: 0, siteConc: 2, siteGap: 3, maxRun: 16, freePaused: true, share: true, solveDock: true, solveW: 0, timeout: 60, templates: [], view: { sort: 'prio', group: false }, rset: {}, nk: {}, shop: null, debug: false, sound: false, notify: false, open: true, every: 0, zoom: 1, gridCols: 0, gridScale: 'fit', peekScale: 'fit' }, S.opts);
+// Task ids name browser profiles, so duplicates or unsafe ids would merge two tasks into one session.
+const repairedIds = M.repairTaskIds(S.tasks);
+if (repairedIds) console.warn(`repaired ${repairedIds} duplicate or invalid task id(s); those tasks start with a fresh profile`);
+S.opts = Object.assign({ feed: { on: false, accounts: ['PokemonFindr', 'PokeTCGAlerts'], every: 60, words: 'queue, waiting room, live, drop, restock, in stock', sites: '', perSite: 1, auto: true }, retry: { base: 30, max: 600, limit: 8 }, lockAfter: 0, concurrency: 0, siteConc: 2, siteGap: 3, maxRun: 16, freePaused: true, share: true, solveDock: true, solveW: 0, timeout: 60, templates: [], view: { sort: 'prio', group: false }, rset: {}, nk: {}, shop: null, debug: false, robots: true, adblock: false, webhook: '', sound: false, notify: false, open: true, every: 0, zoom: 1, gridCols: 0, gridScale: 'fit', peekScale: 'fit' }, S.opts);
 const rt = {}; // runtime state per task id (not saved)
 const save = () => { const j = JSON.stringify({ tasks: S.tasks.map(({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio, start, stop, retailer, variant, autoName, okAt, hint, mute, ckMax, envRef }) => ({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio, start, stop, retailer, variant, autoName, okAt, hint, mute, ckMax, envRef })), opts: S.opts }); try { if (API.save) API.save(j); localStorage.setItem(KEY, j); } catch (e) {} };
+if (repairedIds) save();
 const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return ''; } };
 if (!S.opts.shop) S.opts.shop = { country: typeof S.opts.region === 'string' ? S.opts.region : '', zip: '', cur: '' }; // 3.0: one place for country, postcode, currency
 const NK = { stock: 'Restock and availability', price: 'Price changes', need: 'Needs you (robot checks, sign-in, holds)', fail: 'Task failures', network: 'Network problems', crash: 'Browser crashes', integration: 'Retailer integration problems' };
@@ -110,6 +127,7 @@ function label(t) {
   if (s.state === 'waiting') return ['warn', 'Starts ' + whenTxt(startOf(t))];
   if (q) return ['load', q.wait === 'site' ? `Waiting: pacing loads on ${taskHost(t)}` : 'Waiting for a free loading slot'];
   if (s.err) return ['bad', 'Error: ' + s.err];
+  if (s.stage === 'queue') return ['warn', 'In queue · holding your place' + (r?.queueSince ? ` (${M.dur((Date.now() - r.queueSince) / 1000)})` : '')];
   if (s.stage === 'product' && r?.wv) { const ld = leaderOf(t); if (ld) return ['ok', `On product page · checked by ${ld.name}`]; }
   if (s.stage && STAGES[s.stage]) return STAGES[s.stage];
   if (s.signin) return ['warn', 'Sign-in page'];
@@ -604,13 +622,15 @@ async function applyReading(t, p, page, spec, from) {
       if (m.page && prev && prev.sig != null && prev.sig !== h) hits.push({ kind: 'page', msg: 'Page changed' });
       p.sig = h;
     }
-    if (hits.length) alertMon(t, hits.map(a => a.msg).join(' · '), hits.some(a => a.kind === 'stock' || a.kind === 'size') ? 'stock' : hits[0].kind);
+    if (p.confidence === 'low' && p.issues?.length && !r.lowWarned) { r.lowWarned = true; log(t, 'low-confidence reading: ' + p.issues.join('; '), true); }
+    if (p.confidence !== 'low') r.lowWarned = false;
+    if (hits.length) alertMon(t, hits.map(a => a.msg).join(' · ') + (p.confidence === 'low' && p.issues?.length ? ' (sources disagree — check the page)' : ''), hits.some(a => a.kind === 'stock' || a.kind === 'size') ? 'stock' : hits[0].kind);
   }
   const was = t.last || {};
   if (prev && prev.price != null && p.price != null && p.price !== prev.price) log(t, `price ${M.money(prev.price, prev.currency)} → ${M.money(p.price, p.currency)}`);
   if (prev && prev.avail && p.avail && p.avail !== prev.avail) log(t, p.avail === 'in' ? 'now in stock' : 'now sold out', p.avail !== 'in');
   if (t.autoName && p.name && p.name !== t.name) { t.name = p.name.slice(0, 60); r.el.querySelector('.nm').textContent = t.name; r.el.querySelector('.pstat span').textContent = 'Profile: ' + t.name; }
-  t.last = { url: page, name: p.name, price: p.price, currency: p.currency, avail: p.avail, sizes: p.sizes, sku: p.sku || undefined, via: spec.id, at: Date.now(), textHit: p.textHit, sig: p.sig ?? was.sig };
+  t.last = { url: page, name: p.name, price: p.price, currency: p.currency, avail: p.avail, sizes: p.sizes, sku: p.sku || undefined, via: spec.id, confidence: p.confidence || undefined, issues: p.issues?.length ? p.issues : undefined, at: Date.now(), textHit: p.textHit, sig: p.sig ?? was.sig };
   if (from) { t.okAt = Date.now(); stat(t, 'checks'); }
 }
 // ---------- retailer integrations (retailers.js) ----------
@@ -665,7 +685,7 @@ function stepSolve(d) { const L = solveList(); if (!L.length) return; const i = 
 function closeSolve() { if (SOLVE.pop && API.solvePop) API.solvePop(false); SOLVE.on = false; SOLVE.pop = false; draw(); }
 function solveMeta() {
   const L = solveList(), t = S.tasks.find(x => x.id === SOLVE.id), r = t && rt[t.id], b = r?.wv?.getBoundingClientRect();
-  return { id: t?.id || '', name: t?.name || 'Solve', why: t ? label(t)[1] : '', idx: t ? L.indexOf(t) + 1 : 0, total: L.length, hold: !!r?.hold, all: SOLVE.all, w: b ? Math.round(b.width) : 0, h: b ? Math.round(b.height) : 0,
+  return { id: t?.id || '', name: t?.name || 'Solve', why: t ? label(t)[1] : '', idx: t ? L.indexOf(t) + 1 : 0, total: L.length, hold: !!r?.hold, cart: !!r?.cartReady, all: SOLVE.all, w: b ? Math.round(b.width) : 0, h: b ? Math.round(b.height) : 0,
     list: L.slice(0, 60).map(x => ({ id: x.id, name: x.name, why: label(x)[1] })) };
 }
 function drawSolve() {
@@ -678,7 +698,7 @@ function drawSolve() {
   const m = solveMeta();
   if (showDock) {
     $('sdName').textContent = m.id ? m.name : 'Solve'; $('sdCount').textContent = m.total ? `${m.idx} of ${m.total}` : ''; $('sdWhy').textContent = m.why;
-    $('sdResume').hidden = !m.hold; $('sdShow').value = SOLVE.all ? 'all' : 'need'; $('sdEmpty').hidden = !!m.id; $('sdFocus').disabled = !m.id; $('sdPop').hidden = !API.solvePop;
+    $('sdResume').hidden = !m.hold; if ($('sdCart')) $('sdCart').hidden = !m.cart; $('sdShow').value = SOLVE.all ? 'all' : 'need'; $('sdEmpty').hidden = !!m.id; $('sdFocus').disabled = !m.id; $('sdPop').hidden = !API.solvePop;
     const chips = m.list.map(x => `<button type="button" data-solve="${esc(x.id)}" class="${x.id === m.id ? 'on' : ''}">${esc(x.name)}<span class="sub"> ${esc(x.why)}</span></button>`).join('');
     if ($('sdChips').dataset.k !== chips) { $('sdChips').innerHTML = chips; $('sdChips').dataset.k = chips; }
   }
@@ -700,6 +720,7 @@ $('sdPrev').onclick = () => stepSolve(-1); $('sdNext').onclick = () => stepSolve
 $('sdClose').onclick = closeSolve;
 $('sdShow').onchange = () => { SOLVE.all = $('sdShow').value === 'all'; draw(); };
 $('sdResume').onclick = () => { const t = S.tasks.find(x => x.id === SOLVE.id); if (t) unhold(t); };
+if ($('sdCart')) $('sdCart').onclick = () => { const t = S.tasks.find(x => x.id === SOLVE.id); if (t) addToCart(t); };
 $('sdFocus').onclick = () => { if (SOLVE.id) openTask(SOLVE.id); };
 $('sdPop').onclick = async () => { if (!API.solvePop) return; SOLVE.pop = true; SOLVE.lastMeta = ''; await API.solvePop(true); draw(); };
 $('sdChips').addEventListener('click', e => { const b = e.target.closest('[data-solve]'); if (b) { SOLVE.id = b.dataset.solve; draw(); } });
@@ -744,7 +765,7 @@ function openTask(id) {
 function add(name, url, ev, group, mode) {
   const u = norm(url || '');
   const used = S.tasks.map(t => t.c);
-  const t = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: name || 'Task ' + (S.tasks.length + 1), url: u, every: +(ev ?? S.opts.every) || 0, zoom: +S.opts.zoom || 1, c: (k => k < 0 ? S.tasks.length % COLORS.length : k)(COLORS.findIndex((_, k) => !used.includes(k))), group: (group || '').trim() || 'Main' };
+  const t = { id: M.uniqueId([...S.tasks.map(x => x.id), 'xfeed', ...WIPES]), name: name || 'Task ' + (S.tasks.length + 1), url: u, every: +(ev ?? S.opts.every) || 0, zoom: +S.opts.zoom || 1, c: (k => k < 0 ? S.tasks.length % COLORS.length : k)(COLORS.findIndex((_, k) => !used.includes(k))), group: (group || '').trim() || 'Main' };
   if (mode === 'assist') { t.mode = 'assist'; t.as = { cookies: true, fillPay: true, fillLogin: true, watch: '', text: '', region: S.opts.region || '', start: '' }; }
   S.tasks.push(t); save(); build(t, true); log(t, 'task added');
   return t;
@@ -874,7 +895,7 @@ function paint() {
   const need = T.filter(t => st(t).captcha || st(t).need || rt[t.id]?.hold).sort(byPrio), errs = T.filter(t => st(t).err), run = T.filter(t => st(t).state === 'loaded' && !st(t).err);
   $('sStock').textContent = T.filter(t => t.last?.avail === 'in').length;
   const pr = t => t.prio === 'high' ? ' <span class="tag hi">High</span>' : t.prio === 'low' ? ' <span class="tag">Low</span>' : '';
-  const ctl = t => rt[t.id]?.hold ? `<button class="primary" data-r="unhold" title="Carry on after you've handled it">Resume</button>` : `<button data-r="${t.paused ? 'resume' : 'pause'}">${t.paused ? 'Resume' : 'Pause'}</button>`;
+  const ctl = t => (rt[t.id]?.cartReady ? `<button class="primary" data-r="cart" title="Click the highlighted Add to cart button in this task, once">Add to cart</button>` : '') + (rt[t.id]?.hold ? `<button class="primary" data-r="unhold" title="Carry on after you've handled it">Resume</button>` : `<button data-r="${t.paused ? 'resume' : 'pause'}">${t.paused ? 'Resume' : 'Pause'}</button>`);
   $('dashMon').innerHTML = mainRows(T, st, pr, ctl);
   drawSolve(); requestAnimationFrame(placeSolve);
   $('bulkBar').hidden = !SEL.size; $('bulkN').textContent = `${SEL.size} selected`;
@@ -1063,9 +1084,9 @@ async function diagReport() {
   const strip = o => typeof o === 'string' ? redact(o) : Array.isArray(o) ? o.map(strip) : o && typeof o === 'object' ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, /pass|secret|cookie|cvv|card|number/i.test(k) && typeof v === 'string' ? '[removed]' : strip(v)])) : o;
   const opts = { ...S.opts }; delete opts.pin; opts.shop = opts.shop ? { country: opts.shop.country, cur: opts.shop.cur, zip: opts.shop.zip ? '[set]' : '' } : null;
   return strip({
-    report: 'Multi-site Monitor diagnostic report', at: new Date().toISOString(), ui: '3.0.0', shell, platform: navigator.userAgent.replace(/\s(Electron|multi-site-monitor)\/\S+/g, ''),
+    report: 'Multi-site Monitor diagnostic report', at: new Date().toISOString(), ui: RENDERER_VERSION, shell, platform: navigator.userAgent.replace(/\s(Electron|multi-site-monitor)\/\S+/g, ''),
     settings: opts, proxy: PX ? { on: PX.config.on, type: PX.config.type, fallback: PX.config.fallback, status: PX.status.state, msg: PX.status.msg } : null,
-    tasks: S.tasks.map(t => { const r = rt[t.id] || {}; return { id: t.id, name: t.name, url: t.url, retailer: MSR.retailerFor(t.url, t.hint).id, every: t.every, prio: t.prio, paused: !!t.paused, mode: t.mode, alerts: t.mon, status: label(t)[1], stage: r.st?.stage, http: r.code, fails: r.fails || 0, hold: r.hold ? { kind: r.hold.kind, why: r.hold.why } : null, needs: r.reqs, stats: r.stats, memMB: r.mem, cpu: r.cpu, last: t.last ? { avail: t.last.avail, price: t.last.price, currency: t.last.currency, via: t.last.via, at: t.last.at } : null, trace: (r.trace || []).slice(0, 100) }; }),
+    tasks: S.tasks.map(t => { const r = rt[t.id] || {}; return { id: t.id, name: t.name, url: t.url, retailer: MSR.retailerFor(t.url, t.hint).id, every: t.every, prio: t.prio, paused: !!t.paused, mode: t.mode, alerts: t.mon, status: label(t)[1], stage: r.st?.stage, http: r.code, fails: r.fails || 0, hold: r.hold ? { kind: r.hold.kind, why: r.hold.why } : null, needs: r.reqs, stats: r.stats, memMB: r.mem, cpu: r.cpu, last: t.last ? { avail: t.last.avail, price: t.last.price, currency: t.last.currency, via: t.last.via, confidence: t.last.confidence, issues: t.last.issues, at: t.last.at } : null, trace: (r.trace || []).slice(0, 100) }; }),
     metrics: { session: ST0, duplicateLoadsSkipped: DUPS, app: MX, uiHeapMB: UIMEM.slice(-60) }, retailers: RH, hostCooldowns: hostReport(),
     errors: ERRS.slice(0, 300), interventions: IVH.slice(0, 200), notifications: NOTES.slice(0, 100).map(n => ({ at: n.at, kind: n.kind, task: n.task, text: n.text, read: n.read })), log: LOG.slice(0, 200)
   });
@@ -1077,6 +1098,49 @@ $('diagExport').onclick = async () => {
 };
 window.msmDiag = diagReport; // for tests
 
+// ---------- agent & automation settings ----------
+const download = (name, text, type) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); };
+if ($('optWebhook')) {
+  $('optWebhook').value = S.opts.webhook || '';
+  $('optWebhook').onchange = () => { const v = $('optWebhook').value.trim(); if (v && !/^https:\/\//.test(v)) { $('agentMsg').textContent = 'Webhook must be an https URL.'; return; } S.opts.webhook = v; save(); $('agentMsg').textContent = v ? 'Handoff webhook saved. CAPTCHA/2FA/login holds will POST there.' : 'Handoff webhook cleared.'; };
+  $('optRobots').checked = S.opts.robots !== false;
+  $('optRobots').onchange = () => { S.opts.robots = $('optRobots').checked; save(); };
+  $('optAdblock').checked = !!S.opts.adblock;
+  if (API.adblockGet) API.adblockGet().then(on => { S.opts.adblock = !!on; $('optAdblock').checked = !!on; }).catch(() => {});
+  $('optAdblock').onchange = async () => { S.opts.adblock = $('optAdblock').checked; save(); if (API.adblockSet) await API.adblockSet(S.opts.adblock).catch(() => {}); else $('agentMsg').textContent = 'Ad/tracker blocking needs app 3.3. Download it from your project.'; };
+  $('cfgExport').onclick = () => download('monitor.config.json', JSON.stringify(M.exportConfig(S.opts), null, 2), 'application/json');
+  $('cfgImport').onchange = async () => {
+    const f = $('cfgImport').files[0]; if (!f) return;
+    try {
+      const v = M.validateConfig(JSON.parse(await f.text()));
+      if (!v.ok) { $('agentMsg').textContent = 'Config not imported: ' + v.errors.join('; '); return; }
+      Object.assign(S.opts, v.value); save();
+      if (API.adblockSet && 'adblock' in v.value) API.adblockSet(!!v.value.adblock).catch(() => {});
+      $('agentMsg').textContent = 'Config imported. Restart the app for pacing/concurrency changes to apply everywhere.';
+    } catch (e) { $('agentMsg').textContent = 'Config not imported: not valid JSON.'; }
+  };
+  $('slogExport').onclick = () => download('monitor-session-log.jsonl', SLOG.map(x => JSON.stringify(x)).join('\n'), 'application/x-ndjson');
+  $('selfTest').onclick = async () => {
+    const rows = [];
+    const envs = [];
+    for (const t of S.tasks) { if (!rt[t.id]?.wv) continue; const e = await envOf(t).catch(() => null); if (e) envs.push({ t, e }); }
+    rows.push(envs.length ? `${envs.length} running task(s) checked` : 'No running tasks to check — open a task first');
+    for (const { t, e } of envs) { const iss = envIssues(e); rows.push(`${t.name}: ${iss.length ? iss.join(' ') : 'browser presentation consistent'} · tz ${e.tz} · languages ${e.langs}`); }
+    for (const d of envDiffs(envs)) rows.push(d);
+    rows.push('This reports your real browser; nothing is spoofed to pass. Fix mismatches in your OS/browser settings or proxy route.');
+    $('selfTestOut').innerHTML = rows.map(x => `<li>${esc(x)}</li>`).join('');
+    logSession(null, 'self-test', rows[0]);
+  };
+}
+// In-app agent API (also used by tests): list tasks, open a link as an Assisted task, read status.
+// External Playwright code attaches over CDP instead (MSM_AGENT_PORT, docs/AGENT.md).
+window.msmAgent = {
+  version: RENDERER_VERSION,
+  tasks: () => S.tasks.map(t => ({ id: t.id, name: t.name, url: t.url, mode: t.mode, stage: rt[t.id]?.st.stage || '', need: rt[t.id]?.st.need || '', label: label(t)[1] })),
+  openLink: (url, text) => { const t = add((host(url) || 'Agent') + ' task', url, 0, 'Agent', 'assist'); if (t) { armLinkTask(t, url, text || ''); load(t, true); } return t?.id || null; },
+  sessionLog: () => [...SLOG]
+};
+
 // ---------- page stages (read from the address, title, status code and page text) ----------
 const STAGES = {
   blocked: ['bad', 'Blocked by site'], queue: ['warn', 'In queue'], confirmed: ['ok', 'Order confirmed'],
@@ -1084,11 +1148,13 @@ const STAGES = {
 };
 async function classify(t) {
   const r = rt[t.id]; if (!r?.wv) return;
+  const startUrl = r.st.live || t.url;
   let info = {};
   try { info = await r.wv.executeJavaScript(`(() => { const v = el => { const b = el.getBoundingClientRect(); return b.width > 0 && b.height > 0; };
     const f = [...document.querySelectorAll('input,select')].filter(v).map(i => ((i.autocomplete||'') + ' ' + (i.name||'') + ' ' + (i.id||'')).toLowerCase()).join(' ');
     const lf = [...document.querySelectorAll('input')].filter(v).some(i => /username|email/.test(i.autocomplete || '') || /user|login|email/.test((i.name||'') + ' ' + (i.id||'')));
     return { login: lf && /log-?in|sign-?in|signin|account|auth/.test(location.href.toLowerCase()), title: document.title, text: (document.body ? document.body.innerText : '').slice(0, 4000).toLowerCase(), addr: /address|postal|zip|shipping/.test(f), card: /cc-|card|cvv|cvc/.test(f) }; })()`); } catch (e) {}
+  if ((r.st.live || t.url) !== startUrl) return classify(t); // page moved on (e.g. through a queue) while reading: classify the new page, not the old text
   const u = (r.st.live || t.url || '').toLowerCase(), ti = (info.title || '').toLowerCase(), tx = info.text || '';
   const head = (ti + ' ' + tx.slice(0, 900)).toLowerCase();
   let st = '';
@@ -1097,7 +1163,7 @@ async function classify(t) {
       /access denied|you have been blocked|request blocked|forbidden|not allowed to access|unusual activity|suspicious activity|verify you are human|are you a human|attention required|just a moment|checking your browser|enable javascript and cookies|rate limit|too many requests|temporarily unavailable|access to this page has been denied|bot detection|security check/.test(head)) {
     st = 'blocked';
   }
-  else if (/queue-it|waiting ?room|\/queue/.test(u) || /you are (now )?in (the )?(line|queue)|waiting room|please wait|your estimated wait/.test(head)) st = 'queue';
+  else if (/queue-it|waiting-?room|\/queue(\/|$|\?)/.test(u) || /you are (now )?in (the )?(line|queue)|waiting room|please wait|your estimated wait/.test(head)) st = 'queue';
   else if (/thank-?you|order-?confirm|confirmation|order-?complete|receipt/.test(u) || /thank you for your (order|purchase)|order (is )?confirmed|order number/.test(ti + ' ' + tx.slice(0, 1500))) st = 'confirmed';
   else if (/checkout|\/shipping|\/payment|\/billing/.test(u)) st = info.addr || info.card ? 'filling' : 'checkout';
   else if (/\/cart|\/basket|\/bag(\/|$|\?)/.test(u)) st = 'cart';
@@ -1147,7 +1213,7 @@ $('wCancel').onclick = () => { $('wForm').hidden = true; };
 $('w-same').onchange = () => { $('wBill').hidden = $('w-same').checked; };
 $('wForm').onsubmit = async e => {
   e.preventDefault();
-  const w = editing ? W.find(x => x.id === editing) : { id: Date.now().toString(36) };
+  const w = editing ? W.find(x => x.id === editing) : { id: M.uniqueId(W.map(x => x.id)) };
   for (const f of FIELDS) w[f] = $('w-' + f).value.trim();
   w.same = $('w-same').checked;
   if (!editing) W.push(w);
@@ -1250,7 +1316,7 @@ document.addEventListener('click', async e => {
   if (b.dataset.s === 'save-login') {
     let got = null; try { got = await r.wv.executeJavaScript(`(${readLogin.toString()})(${loginFields.toString()})`); } catch (err) {}
     if (!got || !got.pass) { alert('Type your email or username and password on the page first, then press Save.'); return; }
-    L.push({ id: Date.now().toString(36), site: siteOf(r.st.live || t.url), user: got.user || '', pass: got.pass });
+    L.push({ id: M.uniqueId(L.map(x => x.id)), site: siteOf(r.st.live || t.url), user: got.user || '', pass: got.pass });
     if (await saveW()) { log(t, 'saved login for ' + siteOf(r.st.live || t.url)); suggest(t); draw(); } else { L.pop(); alert("Couldn't save securely on this computer, so nothing was stored."); }
   }
 });
@@ -1287,7 +1353,7 @@ $('lForm').onsubmit = async e => {
   const v = { site: siteOf($('l-site').value.trim()), user: $('l-user').value.trim(), pass: $('l-pass').value };
   if (!v.site || !v.pass) { $('lMsg').textContent = 'Add the site and the password.'; return; }
   const old = lEditing && L.find(x => x.id === lEditing), prev = old && { ...old };
-  if (old) Object.assign(old, v); else L.push({ id: Date.now().toString(36), ...v });
+  if (old) Object.assign(old, v); else L.push({ id: M.uniqueId(L.map(x => x.id)), ...v });
   if (!(await saveW())) { if (old) Object.assign(old, prev); else L.pop(); $('lMsg').textContent = "Couldn't save securely on this computer, so nothing was stored."; return; }
   $('lForm').hidden = true; $('lShow').checked = false; $('l-pass').type = 'password'; draw(); S.tasks.forEach(suggest);
 };
@@ -1322,9 +1388,23 @@ function waitStart(t) {
   // The start itself is checked every second in the main tick (accurate after sleep, and for dates weeks away).
   return true;
 }
+// Structured session log (JSONL export): stage/handoff/cart events with the real browser
+// presentation summary, so a session can be reproduced. No cookies, passwords or card data.
+let SLOG = []; try { SLOG = JSON.parse(localStorage.getItem('msmSessionLog') || '[]'); } catch (e) {}
+function logSession(t, event, detail) {
+  SLOG.push({ at: new Date().toISOString(), task: t?.name || '', id: t?.id || '', event, detail: String(detail || '').slice(0, 200), host: t ? host(rt[t.id]?.st.live || t.url) : '', stage: t ? (rt[t.id]?.st.stage || '') : '', ui: RENDERER_VERSION });
+  SLOG = SLOG.slice(-1000);
+  try { localStorage.setItem('msmSessionLog', JSON.stringify(SLOG)); } catch (e) {}
+}
+function handoffWebhook(t, why, kind) {
+  const url = S.opts.webhook; if (!url || !/^https:\/\//.test(url)) return;
+  if (!/(sign in|captcha|verif|age confirmation|blocked|two-factor|2fa|security check|country)/i.test(why)) return; // human handoffs only
+  fetch(url, { method: 'POST', headers: { 'content-type': 'text/plain' },
+    body: JSON.stringify({ event: 'handoff', task: t.name, id: t.id, why, kind: kind || 'need', host: host(rt[t.id]?.st.live || t.url), stage: rt[t.id]?.st.stage || '', at: new Date().toISOString() }) }).catch(() => {});
+}
 function need(t, why, kind) {
   const r = rt[t.id]; if (!r || r.st.need === why) return;
-  log(t, why.toLowerCase(), true); const fresh = note(t, why, kind || 'need'); setSt(t, { need: why }); r.el.classList.add('alert'); if (fresh) alarm(t, kind || 'need');
+  log(t, why.toLowerCase(), true); logSession(t, 'handoff', why); handoffWebhook(t, why, kind); const fresh = note(t, why, kind || 'need'); setSt(t, { need: why }); r.el.classList.add('alert'); if (fresh) alarm(t, kind || 'need');
 }
 // Runs inside the page: closes cookie-consent banners and picks the saved country on region pop-ups.
 function pageHelpers(o) {
@@ -1406,9 +1486,23 @@ async function helpers(t) {
 async function assistAfterLoad(t, prev, stage) {
   if (t.paused || rt[t.id]?.hold) return;
   const a = t.as || {}, r = rt[t.id], page = r.st.live || t.url;
-  if (prev === 'queue' && stage !== 'queue') need(t, 'Through the queue');
-  if (findWords(a) && stage !== 'queue' && r.kw !== 'found') return kwStep(t);
-  if (stage === 'queue' && prev !== 'queue') log(t, 'waiting in the queue; auto-refresh is paused so it keeps its place');
+  if (stage === 'queue') {
+    // Standing in line: never refresh, navigate or search from here — that could lose the place.
+    // The site moves the page on by itself; classify() calls back here when the stage changes.
+    if (!r.queueSince) { r.queueSince = Date.now(); log(t, 'in the queue; holding this place (no refreshing or searching until through)'); }
+    r.cartReady = false;
+    return;
+  }
+  if (prev === 'queue') {
+    const waited = r.queueSince ? ` after ${M.dur((Date.now() - r.queueSince) / 1000)} in the queue` : '';
+    r.queueSince = null;
+    // A fresh search after the queue: whatever was found before joining no longer counts.
+    if (r.kw === 'found' && !(targetHint(a.target) && samePage(page, targetHint(a.target)))) r.kw = null;
+    need(t, 'Through the queue' + waited);
+  }
+  if (stage === 'cart') { r.cartReady = false; if (r.cartClicked) need(t, 'In cart — checkout is yours to finish'); }
+  if (findWords(a) && r.kw !== 'found') return kwStep(t);
+  if (stage === 'product' && !r.cartReady && r.cartClicked !== page) highlightCart(t);
   if (stage === 'filling' && a.fillPay && t.wallet && r.filled !== 'pay|' + page) { r.filled = 'pay|' + page; await autofill(t); need(t, 'Checkout ready for you'); }
   if ((r.st.signin || r.st.loginForm) && a.fillLogin && r.filled !== 'login|' + page) { const m = loginsFor(t); if (m.length === 1) { r.filled = 'login|' + page; fillLogin(t, m[0]); } }
   if (a.watch && stage !== 'queue') {
@@ -1604,9 +1698,34 @@ function pointAtCart() {
   return true;
 }
 async function highlightCart(t) {
-  const w = rt[t.id].wv, sz = (String(t.as?.keywords || '').match(/\b(?:size|sz)\s*:?\s*([\w.\/]+)/i) || [])[1];
-  if (sz) { let got = ''; try { got = await w.executeJavaScript(`(${pointAtSize.toString()})(${JSON.stringify(sz)})`); } catch (e) {} log(t, got ? `${got} is outlined in orange` : `size ${sz} not found on this page`, !got); }
-  let ok = false; try { ok = await w.executeJavaScript(`(${pointAtCart.toString()})()`); } catch (e) {} if (ok) log(t, 'Add to cart is highlighted for you');
+  const r = rt[t.id], w = r?.wv; if (!w) return;
+  const sz = (String(t.as?.keywords || '').match(/\b(?:size|sz)\s*:?\s*([\w.\/]+)/i) || [])[1];
+  if (sz) { let got = ''; try { got = await w.executeJavaScript(`(${pointAtSize.toString()})(${JSON.stringify(sz)})`); } catch (e) {} log(t, got ? `${got} is outlined in orange — pick it on the page first` : `size ${sz} not found on this page`, !got); }
+  let ok = false; try { ok = await w.executeJavaScript(`(${pointAtCart.toString()})()`); } catch (e) {}
+  r.cartReady = !!ok && r.cartClicked !== (r.st.live || t.url);
+  if (ok) { log(t, 'Add to cart is ready — press Add to cart in the app, or click it on the page'); need(t, 'Ready to add to cart'); }
+  draw();
+}
+// Runs inside the page, only when you press Add to cart in the app: clicks that one
+// enabled button once. It never runs by itself, and checkout stays yours.
+function clickCart() {
+  const vis = el => { const b = el.getBoundingClientRect(); return b.width > 0 && b.height > 0 && !el.disabled && el.getAttribute('aria-disabled') !== 'true'; };
+  const b = [...document.querySelectorAll('button,input[type=submit],a,[role=button]')].find(el => vis(el) && /add to (cart|bag|basket)|add to order/i.test(el.innerText || el.value || el.getAttribute('aria-label') || ''));
+  if (!b) return '';
+  b.scrollIntoView({ block: 'center' }); b.click();
+  return (b.innerText || b.value || 'Add to cart').trim().slice(0, 60);
+}
+async function addToCart(t) {
+  const r = rt[t.id]; if (!r?.wv || t.paused || r.hold || inQueue(t)) return;
+  const page = r.st.live || t.url;
+  if (r.cartClicked === page) { log(t, 'Add to cart was already pressed on this page; check the cart before pressing again', true); return; }
+  let label = ''; try { label = await r.wv.executeJavaScript(`(${clickCart.toString()})()`); } catch (e) {}
+  if (!label) { r.cartReady = false; log(t, 'no enabled Add to cart button on this page (pick a size/variant, or it may be sold out)', true); need(t, 'Add to cart not available — check the page'); draw(); return; }
+  r.cartClicked = page; r.cartReady = false;
+  log(t, `you pressed Add to cart (“${label}”)`);
+  setSt(t, { need: 'Adding to cart…' });
+  setTimeout(() => classify(t), 2500); // cart drawer/page usually follows; classify reports the stage
+  draw();
 }
 const inQueue = t => rt[t.id]?.st.stage === 'queue';
 const isBlocked = t => rt[t.id]?.st.stage === 'blocked';
@@ -1623,6 +1742,13 @@ async function kwStep(t) {
   const here = r.st.live || t.url;
   if (hint) hint.reject = r.reject || [];
   if (hint && samePage(here, hint)) { r.kw = 'found'; clearTimeout(r.kwT); need(t, 'Found the exact product: ' + (r.st.title || 'match')); return highlightCart(t); }
+  // Already on a product page whose heading matches the keywords (for example the queue
+  // let this task straight through to the product): don't wander off into site search.
+  if (r.st.stage === 'product') {
+    const words = q.replace(/"[^"]*"/g, ' ').replace(/\b(size|sz)\s*:?\s*\S+/gi, ' ').split(/[\s,]+/).filter(w => w && !w.startsWith('-')).map(w => w.toLowerCase());
+    const heading = await js(() => ((document.querySelector('h1')?.innerText || '') + ' ' + document.title).toLowerCase());
+    if (words.length && heading && words.every(w => heading.includes(w))) { r.kw = 'found'; clearTimeout(r.kwT); need(t, 'Found product: ' + (r.st.title || 'match')); return highlightCart(t); }
+  }
   if (r.kw === 'opening') { // the product page we opened
     if (hint) {
       const v = await js(verifyProduct, hint);
@@ -1659,6 +1785,10 @@ async function kwStep(t) {
   if (r.kw === 'crawling') {
     const c = r.crawl; c.seen.add(here);
     if (c.n > 0) for (const u of (await js(crawlLinks)) || []) if (!c.seen.has(u) && !c.todo.includes(u)) c.todo.push(u);
+    if (S.opts.robots !== false) {
+      if (c.robots == null) { try { c.robots = await rt[t.id].wv.executeJavaScript("fetch('/robots.txt').then(r => r.ok ? r.text() : '').catch(() => '')"); } catch (e) { c.robots = ''; } }
+      c.todo = c.todo.filter(u => { try { const x = new URL(u); return M.robotsAllowed(c.robots, x.pathname + x.search); } catch (e) { return true; } });
+    }
     const next = c.todo.find(u => !c.seen.has(u));
     if (!next || c.n >= CRAWL_MAX) {
       r.kw = 'waiting'; log(t, `No exact match yet for "${q}" after scanning ${c.n} pages; trying again in ${Math.round(Math.max(RETRY_AFTER, (+t.every || 0) * 1000) / 1000)}s`);
@@ -1670,19 +1800,38 @@ async function kwStep(t) {
   }
 }
 // Start / stop assisted tasks. Each task runs on its own timers, so all of them work at the same time, minimized or not.
-function startAssist(t) {
+function startAssist(t, paced) {
   const r = rt[t.id]; if (!r) return;
   t.paused = false; clearTimeout(r.kwT); r.kw = null; r.crawl = null; r.kwMiss = null; r.reject = null; r.kwBefore = null; r.base = null; r.filled = null; r.st.need = '';
   arm(t);
   if (waitStart(t)) return;
-  if (!r.wv) return load(t);
-  if (r.st.state === 'loaded') { helpers(t); assistAfterLoad(t, '', r.st.stage || ''); } else load(t, true);
+  // Starting a whole group at once takes turns per site, like every other bulk load; one task starts now.
+  if (!r.wv) return paced ? gate(t, () => load(t, true), true) : load(t);
+  if (r.st.state === 'loaded') { helpers(t); assistAfterLoad(t, '', r.st.stage || ''); }
+  else if (paced) gate(t, () => load(t, true), true);
+  else load(t, true);
 }
 function stopAssist(t) {
   const r = rt[t.id]; if (!r) return;
   t.paused = true; clearTimeout(r.kwT); clearTimeout(startTimers[t.id]); r.kw = null; r.crawl = null;
   setSt(t, {});
 }
+// A task that receives a link (drop alert, Send link to tasks): open the link itself so it can
+// stand in the queue, remember it as the target product, and derive finder keywords from the
+// post text when the link has no product slug. After the queue, assistAfterLoad resumes the
+// keyword finder and gets Add to cart ready. Existing Assisted settings are kept.
+function armLinkTask(t, url, text) {
+  const r = rt[t.id];
+  t.mode = 'assist'; t.paused = false;
+  t.as = { cookies: true, fillPay: true, fillLogin: true, watch: 'stock', text: '', region: S.opts.region || '', start: '', ...(t.as || {}), target: url };
+  if (!t.as.keywords) t.as.keywords = M.keywordsFromText(text || '');
+  t.url = url;
+  if (r) { clearTimeout(r.kwT); r.kw = null; r.crawl = null; r.reject = null; r.kwBefore = null; r.base = null; r.filled = null; r.stockWas = null; r.queueSince = null; r.cartReady = false; r.cartClicked = null; r.st.need = ''; }
+  save(); arm(t);
+  log(t, 'link received: opening it to wait in the queue if there is one, then find ' + (findWords(t.as) || 'the product'));
+  return t;
+}
+window.msmArmLink = (id, url, text) => { const t = S.tasks.find(x => x.id === id); if (!t) return null; armLinkTask(t, url, text); load(t, true); return t; }; // for tests: arm + open the link, as taskForLink does
 
 // ---------- drop alerts from X accounts ----------
 // Opens each account's X page in its own signed-in profile, one at a time, and reads the newest posts.
@@ -1767,13 +1916,14 @@ function taskForLink(item) {
   if (same.length >= cap) {
     t = same.find(x => rt[x.id]?.st.stage !== 'queue') || null;
     if (!t) { log(null, `${site}: already at limit (${cap}) and all are in queue — not opening another`, true); return ''; }
-    t.url = item.link; save(); load(t, true); log(t, 're-used existing task for alert link');
+    armLinkTask(t, clean({ href: item.link, label: item.label }), item.text); load(t, true); log(t, 're-used existing task for alert link');
   } else {
-    t = add((site || 'Drop') + ' alert', item.link, 0, 'Alerts');
+    t = add((site || 'Drop') + ' alert', clean({ href: item.link, label: item.label }), 0, 'Alerts', 'assist');
     if (!t) return '';
+    armLinkTask(t, clean({ href: item.link, label: item.label }), item.text);
     log(t, 'set up from a drop alert');
   }
-  if (t) { setSt(t, { need: 'Drop alert: ready for the queue' }); rt[t.id].el.classList.add('alert'); if (S.opts.open) openTask(t.id); return t.name; }
+  if (t) { setSt(t, { need: 'Drop alert: opening link — queue, then find product' }); rt[t.id].el.classList.add('alert'); if (S.opts.open) openTask(t.id); return t.name; }
   return '';
 }
 // ---------- right-click menu in task pages and the X window ----------
@@ -1894,8 +2044,9 @@ $('sendNew').oninput = sendWarn;
 $('sendForm').onsubmit = e => {
   if (e.submitter?.value === 'cancel' || !sendCtx) return;
   const p = sendPlan(); let left = p.allowed; const names = [];
-  for (const id of p.ids) { if (!left) break; const t = S.tasks.find(x => x.id === id); if (!t) continue; t.url = sendCtx.url; gate(t, () => load(t, true), true); names.push(t.name); left--; } // paced per site, so a drop link doesn't reach the site from every task at once
-  for (let i = 0; i < p.fresh && left; i++, left--) { const t = add((p.site || 'Drop') + ' alert', sendCtx.url, 0, 'Alerts'); if (t) names.push(t.name); }
+  const queueFind = $('sendAssist')?.checked !== false, postText = sendCtx.item?.text || '';
+  for (const id of p.ids) { if (!left) break; const t = S.tasks.find(x => x.id === id); if (!t) continue; if (queueFind) armLinkTask(t, sendCtx.url, postText); else t.url = sendCtx.url; gate(t, () => load(t, true), true); names.push(t.name); left--; } // paced per site, so a drop link doesn't reach the site from every task at once
+  for (let i = 0; i < p.fresh && left; i++, left--) { const t = add((p.site || 'Drop') + ' alert', sendCtx.url, 0, 'Alerts', queueFind ? 'assist' : undefined); if (t) { if (queueFind) armLinkTask(t, sendCtx.url, postText); names.push(t.name); } }
   save();
   if (names.length) { sendCtx.item.task = names.length > 2 ? `${names.length} tasks` : names.join(', '); log(null, `Sent a drop link to ${names.length} task${names.length === 1 ? '' : 's'}`); }
   if (p.total > p.allowed) log(null, `${p.site}: sent to ${p.allowed} of ${p.total} because of the per-site limit`, true);
@@ -1916,9 +2067,13 @@ function place() {
   const tileW = cols ? (r.width - 10 * (cols - 1) - 14) / cols : size;
   ps.setProperty('--tile-h', Math.round(Math.min(cols === 1 ? H : 1e4, tileW * 0.62 + 80)) + 'px');
   panes.classList.toggle('tight', cols >= 3 || (!cols && size <= 300));
-  requestAnimationFrame(zoomAll);
+  zoomSoon();
 }
-addEventListener('resize', () => { place(); placePeek(); zoomAll(); placeFeed(); placeSolve(); });
+// Zoom is debounced: dragging the window edge or scrolling shouldn't churn every task's
+// viewport/zoom through dozens of intermediate values. Layout still follows immediately.
+let zoomT = 0;
+const zoomSoon = () => { clearTimeout(zoomT); zoomT = setTimeout(zoomAll, 150); };
+addEventListener('resize', () => { place(); placePeek(); placeFeed(); placeSolve(); zoomSoon(); });
 $('content').addEventListener('scroll', () => { place(); placePeek(); });
 $('gridSize').onchange = place;
 $('gridCols').value = String(S.opts.gridCols || 0); $('gridScale').value = String(S.opts.gridScale);
@@ -1963,7 +2118,7 @@ $('cookieForm').onsubmit = async e => {
   const ts = S.tasks.filter(t => t.group === cookieGroup);
   $('cookieMsg').textContent = 'Importing…';
   let ok = 0, failed = 0;
-  for (const t of ts) { const r = await API.importCookies(t.id, list); ok += r.ok; failed += r.failed; log(t, `imported ${r.ok} cookie${r.ok === 1 ? '' : 's'}`); if (rt[t.id].wv) rt[t.id].wv.reload(); }
+  for (const t of ts) { const r = await API.importCookies(t.id, list); ok += r.ok; failed += r.failed; log(t, `imported ${r.ok} cookie${r.ok === 1 ? '' : 's'}`); if (rt[t.id].wv) refresh(t, ts.length > 1); }
   $('cookieDlg').close();
   log(null, `Imported ${list.length} cookies into ${ts.length} task${ts.length === 1 ? '' : 's'} in ${cookieGroup}${failed ? `, ${failed} skipped` : ''}`, !!failed);
 };
@@ -1993,7 +2148,7 @@ function pauseTask(t) {
 }
 function resumeTask(t, paced) {
   const r = rt[t.id]; if (!r) return;
-  if (t.mode === 'assist') startAssist(t); else { t.paused = false; arm(t); refresh(t, paced); }
+  if (t.mode === 'assist') startAssist(t, paced); else { t.paused = false; arm(t); refresh(t, paced); }
   save(); log(t, 'resumed'); setSt(t, {});
 }
 
@@ -2104,7 +2259,7 @@ function drawHist() {
 $('histDlg').addEventListener('close', () => { histId = null; });
 function envHtml(e) {
   const iss = envIssues(e);
-  return `${esc(e.ua)}<br>${esc(e.platform)} · hints ${esc(e.uaPlatform || '—')}${e.brands ? ' (' + esc(e.brands) + ')' : ''} · ${esc(e.langs)} · ${esc(e.tz)} · screen ${esc(e.screen)} @${esc(e.dpr)}x · ${esc(e.cores)} cores${e.mem ? ' · ' + esc(e.mem) + ' GB' : ''}${e.gpu ? ' · ' + esc(e.gpu) : ''} · automation flag ${e.webdriver ? 'ON' : 'off'} · storage on ${esc(e.origin)}: ${e.ls} local, ${e.ss} session keys` +
+  return `${esc(e.ua)}<br>${esc(e.platform)} · hints ${esc(e.uaPlatform || '—')}${e.brands ? ' (' + esc(e.brands) + ')' : ''} · ${esc(e.langs)} · ${esc(e.tz)} · screen ${esc(e.screen)} @${esc(e.dpr)}x${e.viewport ? ' · viewport ' + esc(e.viewport) : ''} · ${esc(e.cores)} cores${e.mem ? ' · ' + esc(e.mem) + ' GB' : ''}${e.gpu ? ' · ' + esc(e.gpu) : ''} · automation flag ${e.webdriver ? 'ON' : 'off'} · storage on ${esc(e.origin)}: ${e.ls} local, ${e.ss} session keys` +
     (iss.length ? `<br>${iss.map(x => `<span class="pill warn">Check</span> ${esc(x)}`).join('<br>')}` : '<br><span class="pill ok">Consistent</span> Read only: the app doesn\'t change these.');
 }
 document.addEventListener('click', async e => { if (e.target.id !== 'h-env') return; const t = S.tasks.find(x => x.id === histId); if (!t) return; e.target.disabled = true; await envOf(t); drawHist(); });
@@ -2277,7 +2432,7 @@ document.addEventListener('click', e => {
   const gb = e.target.closest('[data-g]');
   if (gb && /^(start|stop)$/.test(gb.dataset.g)) {
     const ts = S.tasks.filter(t => t.mode === 'assist' && (gb.dataset.group === '*' || t.group === gb.dataset.group));
-    ts.forEach(t => gb.dataset.g === 'start' ? startAssist(t) : pauseTask(t));
+    ts.forEach(t => gb.dataset.g === 'start' ? startAssist(t, ts.length > 1) : pauseTask(t));
     log(null, `${gb.dataset.g === 'start' ? 'Started' : 'Stopped'} ${ts.length} assisted task${ts.length === 1 ? '' : 's'}${gb.dataset.group === '*' ? '' : ' in ' + gb.dataset.group}`);
     save(); draw(); return;
   }
@@ -2290,6 +2445,7 @@ document.addEventListener('click', e => {
   const t = S.tasks.find(x => x.id === tr.dataset.id); if (!t) return;
   const a = e.target.closest('[data-r]')?.dataset.r || (tr.closest('#profRows') ? 'open' : tr.closest('#dashMon') ? 'hist' : 'peek');
   if (a === 'wallet') return;
+  if (a === 'cart') return addToCart(t);
   if (a === 'peek') return peek(t.id);
   if (a === 'assist') return editAssist(t);
   if (a === 'edit') return editTask(t);
@@ -2359,7 +2515,7 @@ function taskCfg(t) { return { every: +t.every || 0, prio: t.prio || 'normal', m
 // Applies a configuration to a task that add() just made.
 function setup(t, c) {
   t.prio = c.prio === 'normal' ? undefined : c.prio; t.retailer = c.retailer || undefined; t.variant = c.variant || undefined;
-  const mon = { ...(c.mon || {}) }; if (mon.stock && c.variant && !mon.size) mon.size = c.variant;
+  const mon = { ...(c.mon || {}) }; if (c.variant && !mon.size) mon.size = c.variant;
   t.mon = Object.keys(mon).length ? mon : undefined;
   if (c.mode === 'assist') { t.mode = 'assist'; t.as = c.as ? { ...c.as } : t.as; }
   t.every = c.every; arm(t);
@@ -2403,7 +2559,7 @@ document.addEventListener('click', e => { if (e.target.closest('[data-new]') || 
 function saveTpl(name, cfg) {
   name = String(name || '').trim(); if (!name) return false;
   const old = S.opts.templates.find(x => x.name.toLowerCase() === name.toLowerCase());
-  if (old) old.cfg = cfg; else S.opts.templates.push({ id: Date.now().toString(36), name, cfg });
+  if (old) old.cfg = cfg; else S.opts.templates.push({ id: M.uniqueId(S.opts.templates.map(x => x.id)), name, cfg });
   save(); log(null, `Template "${name}" saved`); draw(); return true;
 }
 $('n-savetpl').onclick = () => { if (!saveTpl($('n-tplname').value, formCfg())) { $('newMsg').textContent = 'Type a name for the template first.'; $('n-tplname').focus(); return; } $('newMsg').textContent = `Saved template "${$('n-tplname').value.trim()}".`; $('n-tpl').innerHTML = '<option value="">None</option>' + S.opts.templates.map(x => `<option value="${esc(x.id)}">${esc(x.name)}${x.cfg?.qty > 1 ? ` (${x.cfg.qty} tasks)` : ''}</option>`).join(''); };
@@ -2434,8 +2590,10 @@ function dupTask(t) {
   save(); log(n, 'duplicated from ' + t.name + ' (own profile, status and history)'); draw();
   return n;
 }
-$('allForm').onsubmit = e => { e.preventDefault(); const u = norm($('allUrl').value); if (!u) return; S.tasks.forEach(t => { t.url = u; load(t, true); }); save(); $('allUrl').value = ''; };
-$('reloadAll').onclick = () => S.tasks.forEach(refresh);
+// Bulk loads take turns per site (pacing + gap), so Reload all / sending every task to one address
+// doesn't hit a site from every task in the same instant.
+$('allForm').onsubmit = e => { e.preventDefault(); const u = norm($('allUrl').value); if (!u) return; S.tasks.forEach(t => { t.url = u; gate(t, () => load(t, true), true); }); save(); $('allUrl').value = ''; };
+$('reloadAll').onclick = () => S.tasks.forEach(t => refresh(t, S.tasks.length > 1));
 for (const [id, k] of [['optSound', 'sound'], ['optNotify', 'notify'], ['optOpen', 'open']]) {
   $(id).checked = !!S.opts[k];
   $(id).onchange = async () => { S.opts[k] = $(id).checked; save(); if (k === 'notify' && S.opts.notify && Notification.permission === 'default') await Notification.requestPermission(); if (k === 'sound' && S.opts.sound) { try { actx = actx || new AudioContext(); await actx.resume(); } catch (e) {} } };
@@ -2467,22 +2625,29 @@ async function sessionHealth() {
     if (i.cookies > (t.ckMax || 0)) { t.ckMax = i.cookies; save(); }
   }
 }
-// The browser configuration a task presented last time (user agent, platform, languages, time zone, screen) is kept with
-// the task. When it changes, usually after an app or Chrome update or a display change, you're told, because sites
-// may then ask you to sign in or verify again. The app only records it; it never sets these.
-const envKey = e => [e.ua, e.platform, e.langs, e.tz, e.screen].join(' | ');
+// The browser configuration a task presented last time is kept with the task. When it changes, usually after an
+// app or Chrome update or a display change, you're told, because sites may then ask you to sign in or verify again.
+// The app only records it; it never sets these. Viewport size and devicePixelRatio are deliberately not
+// recorded: both follow the pane layout/zoom (grid, preview, full view), so they legitimately differ
+// between tasks and over time and would send false "configuration changed" alerts.
+const ENV_REF = [['ua', 'user agent'], ['platform', 'platform'], ['uaPlatform', 'client-hint platform'], ['brands', 'client-hint brands'], ['mobile', 'mobile flag'], ['langs', 'languages'], ['tz', 'time zone'], ['screen', 'screen'], ['cores', 'CPU cores'], ['mem', 'device memory'], ['gpu', 'graphics']];
+const envKey = e => ENV_REF.map(([k]) => String(e[k] ?? '')).join(' | ');
 async function checkEnv(t) {
   const e = await envOf(t); if (!e) return;
   const k = envKey(e), r = rt[t.id];
   if (t.envRef && t.envRef.k !== k) {
-    const old = t.envRef.k.split(' | '), now = k.split(' | '), names = ['user agent', 'platform', 'languages', 'time zone', 'screen'];
-    const what = names.filter((n, i) => old[i] !== now[i]).map(n => `${n}: ${old[names.indexOf(n)]} → ${now[names.indexOf(n)]}`).join('; ');
-    r.envChanged = { at: Date.now(), what };
-    log(t, 'browser configuration changed since it was last recorded (' + what + ')');
-    note(t, `Browser configuration changed (${what}). Usually an app update or a display change; the site may ask you to sign in or verify again.`, 'fail');
+    const old = t.envRef.k.split(' | '), now = k.split(' | ');
+    // A shorter recorded key is the older format (fewer fields), not a changed browser: upgrade it silently.
+    if (old.length === now.length) {
+      const what = ENV_REF.map(([f, n], i) => old[i] !== now[i] ? `${n}: ${old[i] || 'nothing'} → ${now[i] || 'nothing'}` : '').filter(Boolean).join('; ');
+      r.envChanged = { at: Date.now(), what };
+      log(t, 'browser configuration changed since it was last recorded (' + what + ')');
+      note(t, `Browser configuration changed (${what}). Usually an app update or a display change; the site may ask you to sign in or verify again.`, 'fail');
+    }
   }
   if (!t.envRef || t.envRef.k !== k) { t.envRef = { k, at: Date.now() }; save(); }
-  if (envIssues(e).length) log(t, 'browser report inconsistent: ' + envIssues(e).join(' '), true);
+  const issues = envIssues(e);
+  if (issues.length) log(t, 'browser report inconsistent: ' + issues.join(' '), true);
 }
 
 // ---------- isolation, browser environment and connection diagnostics (read-only) ----------
@@ -2496,34 +2661,12 @@ function envProbe() { // runs inside a task page and only reads
   return { ua: navigator.userAgent, platform: navigator.platform, uaPlatform: d ? d.platform : '', brands: d ? d.brands.map(b => b.brand + ' ' + b.version).join(', ') : '', mobile: !!(d && d.mobile),
     langs: (navigator.languages || [navigator.language]).join(', '), tz: Intl.DateTimeFormat().resolvedOptions().timeZone, screen: screen.width + '×' + screen.height, dpr: devicePixelRatio,
     cores: navigator.hardwareConcurrency, mem: navigator.deviceMemory || null, webdriver: !!navigator.webdriver, cookies: navigator.cookieEnabled, gpu,
+    viewport: innerWidth + '×' + innerHeight,
     origin: location.origin, ls: tryN(() => localStorage.length), ss: tryN(() => sessionStorage.length) };
 }
 async function envOf(t) { const r = rt[t.id]; if (!r?.wv) return null; try { r.env = await r.wv.executeJavaScript(`(${envProbe.toString()})()`); r.env.at = Date.now(); } catch (e) { return null; } return r.env; }
-const osOfUA = ua => /Windows/.test(ua) ? 'Windows' : /Mac OS X|Macintosh/.test(ua) ? 'macOS' : /Android/.test(ua) ? 'Android' : /CrOS/.test(ua) ? 'Chrome OS' : /Linux|X11/.test(ua) ? 'Linux' : '';
-const osOfPlatform = p => /^Win/.test(p) ? 'Windows' : /^Mac/.test(p) ? 'macOS' : /Linux|X11/.test(p) ? 'Linux' : '';
-// Problems inside one browser's own report (each would come from a bug or a changed setting, not from the site)
-function envIssues(e) {
-  const out = [], os = osOfUA(e.ua);
-  if (/Electron|multi-site-monitor/i.test(e.ua)) out.push('The user agent names the app (Electron), unlike a normal Chrome. Reload the task; if it stays, report it.');
-  if (os && osOfPlatform(e.platform) && os !== osOfPlatform(e.platform)) out.push(`The user agent says ${os} but navigator.platform says ${e.platform}.`);
-  if (os && e.uaPlatform && e.uaPlatform !== os) out.push(`The user agent says ${os} but the client hints say ${e.uaPlatform}.`);
-  const major = (e.ua.match(/Chrome\/(\d+)/) || [])[1];
-  if (major && e.brands && !new RegExp('(Chrome|Chromium) ' + major + '\\b').test(e.brands)) out.push(`The user agent says Chrome ${major} but the client hints list ${e.brands}.`);
-  if (e.webdriver) out.push('navigator.webdriver is on, which marks the browser as automated. The app never sets it; report this.');
-  if (!e.cookies) out.push('Cookies are switched off in this task.');
-  if (e.ls < 0 || e.ss < 0) out.push('This page can\'t use local or session storage.');
-  return out;
-}
-const ENV_KEYS = { ua: 'user agent', platform: 'platform', uaPlatform: 'client-hint platform', brands: 'client-hint brands', langs: 'languages', tz: 'time zone', screen: 'screen size', cores: 'CPU cores', gpu: 'graphics' };
-// Differences between tasks. All tasks run the same browser on this computer, so any difference is flagged.
-function envDiffs(list) {
-  const out = [];
-  for (const [k, name] of Object.entries(ENV_KEYS)) {
-    const by = new Map(); for (const { t, e } of list) { const v = String(e[k] ?? ''); if (!by.has(v)) by.set(v, []); by.get(v).push(t.name); }
-    if (by.size > 1) { const [[common]] = [...by.entries()].sort((a, b) => b[1].length - a[1].length); out.push(`Not the same ${name} in every task: ` + [...by.entries()].filter(([v]) => v !== common).map(([v, n]) => `${n.join(', ')} show "${v || 'nothing'}"`).join('; ') + ` (the others "${common || 'nothing'}"). Reload those tasks; if it stays, report it.`); }
-  }
-  return out;
-}
+// Pure consistency checks live in lib.js (M.envIssues / M.envDiffs) so they are unit-tested.
+const osOfUA = M.osOfUA, envIssues = M.envIssues, envDiffs = M.envDiffs;
 function netTxt(id) {
   const n = NETS[id]; if (!n) return API.netStats ? 'no requests yet' : 'measured by app 3.1';
   const errs = Object.entries(n.errors || {}).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, v]) => k.replace(/^net::/, '') + ' ' + v).join(', ');
@@ -2537,6 +2680,14 @@ async function isolationCheck() {
   const open = S.tasks.filter(t => rt[t.id]?.wv);
   const wrong = open.filter(t => rt[t.id].wv.getAttribute('partition') !== 'persist:task-' + t.id);
   wrong.length ? bad('Task browsers in the wrong profile', wrong.map(t => t.name).join(', ')) : ok('Every open task browser uses its own profile', `${open.length} open, each in persist:task-<its id>`);
+  const ids = S.tasks.map(t => t.id), dupIds = ids.filter((id, i) => ids.indexOf(id) !== i);
+  if (dupIds.length) bad('Two tasks share one identity', 'Duplicate task ids mean a shared profile and session. Restart the app: duplicate ids are repaired on start, and the repaired task starts with a fresh profile.');
+  // Separate profiles do not make separate shoppers to a site that limits sessions per shopper (same
+  // computer, same connection). Surface that here, where identity is being checked, not just on load.
+  for (const x of MSR.RETAILERS.filter(r => r.sessions)) {
+    const n = open.filter(t => MSR.retailerFor(rt[t.id].st.live || t.url) === x).length;
+    if (n > x.sessions) warn(`${x.name} session limit exceeded`, `${n} tasks are running there; the site allows about ${x.sessions} sessions per shopper and may block, queue or cancel the extras. Separate profiles don't change that: pause the extras if you want to stay within the site's limit.`);
+  }
   const wcs = open.map(t => { try { return rt[t.id].wv.getWebContentsId(); } catch (e) { return null; } }).filter(x => x != null);
   new Set(wcs).size === wcs.length ? ok('No two tasks share a page', `${wcs.length} separate pages`) : bad('Two tasks share one page', 'Reload the app');
   if (API.isolationReport) {
@@ -2558,6 +2709,7 @@ async function isolationCheck() {
   inner.length ? inner.forEach(x => warn('Browser report inconsistent', x)) : envs.length && ok('Each browser\'s report is consistent', 'User agent, platform and client hints agree; automation flag off');
   const diffs = envDiffs(envs);
   diffs.length ? diffs.forEach(x => warn('Tasks differ', x)) : envs.length > 1 && ok('All tasks present the same browser', `${envs.length} compared: ${osOfUA(envs[0].e.ua)}, ${envs[0].e.langs}, ${envs[0].e.tz}, ${envs[0].e.screen}. Expected: the app doesn't change identifiers per task`);
+  for (const t of open) if (rt[t.id].envChanged) warn('Browser configuration changed', `${t.name}: ${rt[t.id].envChanged.what}. Usually an app update or a display change; the site may ask that task to sign in or verify again.`);
   if (API.netStats) { const den = S.tasks.filter(t => Object.keys(NETS[t.id]?.denied || {}).length); den.length ? ok('Device permissions refused', den.map(t => `${t.name}: ${deniedTxt(t.id)}`).join(' · ')) : ok('No task asked for device permissions', 'Camera, microphone, location, notifications and USB are refused for every task'); }
   return res;
 }
@@ -2601,16 +2753,36 @@ if (S.opts.pin) lockApp(); else await loadSecure();
 draw();
 
 // ---------- updates ----------
-// The screen itself updates on its own (it loads from the live site). Only the
-// app shell occasionally needs a new download; say so when that happens.
-try {
-  const have = API.version ? await API.version() : '';
-  $('ver').textContent = have ? 'Version ' + have : 'Desktop app';
+// The screen itself updates on its own (it loads from the live site); the app shell
+// occasionally needs a new download. Either way the sidebar and Settings → About always
+// say which versions this copy is and whether they are the latest or an old version.
+// version.json (published with the screen) carries the latest shell + renderer versions.
+let shellVersion = '';
+function drawVersion(vs) {
+  const cur = `App ${shellVersion || '—'} · Screen ${RENDERER_VERSION}`;
+  const st = document.querySelector('.status b');
+  if (st) { st.textContent = vs.label; st.style.color = vs.state === 'update' ? 'var(--amber)' : vs.state === 'latest' ? 'var(--green, #2bd4b4)' : ''; }
+  if ($('ver')) $('ver').textContent = cur + (vs.state === 'latest' ? ' · Latest' : vs.state === 'update' ? ' · Old version' : ' · Update check unavailable');
+  if ($('verState')) { $('verState').textContent = vs.label; $('verState').className = 'pill ' + (vs.state === 'latest' ? 'ok' : vs.state === 'update' ? 'warn' : ''); }
+  if ($('verNow')) $('verNow').textContent = `You are running app ${shellVersion || '(unknown)'} with screen ${RENDERER_VERSION}.`;
+  if ($('verLatest')) $('verLatest').textContent = vs.state === 'unknown'
+    ? 'Could not check the latest version (offline copy, or the project site could not be reached). This copy may be old.'
+    : `Latest published: app ${vs.latestShell || '—'} · screen ${vs.latestRenderer || '—'}.` + (vs.shellOld ? ' Download the new app to update the app itself.' : vs.uiOld ? ' Reload the app to get the new screen.' : ' You are on the latest version.');
+  if ($('verHistory')) $('verHistory').innerHTML = VERSION_HISTORY.map(([v, what]) => `<li><b>${esc(v)}</b>${v === RENDERER_VERSION ? ' <span class="pill ok">this screen</span>' : ''} · ${esc(what)}</li>`).join('');
+}
+async function checkUpdates() {
+  shellVersion = API.version ? await API.version().catch(() => '') : shellVersion;
+  let latest = null;
   if (location.protocol === 'https:') {
-    const v = await (await fetch('version.json?t=' + Date.now(), { cache: 'no-store' })).json();
-    const newer = (a, b) => { const x = a.split('.').map(Number), y = b.split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
-    if (have && v.shell && newer(v.shell, have)) { const st = document.querySelector('.status b'); st.textContent = 'App update available'; st.style.color = 'var(--amber)'; $('ver').textContent = `Version ${have} → ${v.shell}`; }
-    else document.querySelector('.status b').textContent = 'Up to date';
-  } else document.querySelector('.status b').textContent = 'Offline copy';
-} catch (e) {}
+    try { latest = await (await fetch('version.json?t=' + Date.now(), { cache: 'no-store' })).json(); } catch (e) {}
+  }
+  const vs = M.versionStatus({ shell: shellVersion, renderer: RENDERER_VERSION }, latest);
+  drawVersion(vs);
+  return vs;
+}
+window.msmVersion = () => ({ shell: shellVersion, renderer: RENDERER_VERSION }); // for tests
+window.msmCheckUpdates = checkUpdates;
+if ($('verCheck')) $('verCheck').onclick = () => checkUpdates();
+drawVersion(M.versionStatus({ shell: '', renderer: RENDERER_VERSION }, null));
+checkUpdates().catch(() => {});
 })();

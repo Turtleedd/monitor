@@ -47,6 +47,10 @@ function start(port = 0) {
       <div id="cookie-banner" class="cookie-consent"><p>We use cookies.</p><button onclick="document.title='ACCEPTED';this.parentNode.remove()">Accept all</button><button onclick="document.title='REJECTED';this.parentNode.remove()">Reject all</button></div>`);
     if (p === '/product/region') return page(s, `<title>Region Tee | Test Shop</title><h1>Region Tee</h1><span class="price">$20.00</span><button>Add to cart</button>
       <div role="dialog" class="country-modal"><p>Choose your country</p><select id="c" onchange="document.title='Country: '+this.value"><option value="">Select</option><option value="us">United States</option><option value="ca">Canada</option></select></div>`);
+    // Queue-to-cart flow: a waiting room that lets you through to the product after a few seconds.
+    if (p === '/queue/drop') return page(s, `<title>Waiting room</title><h1>You are in the queue</h1><p>Please wait. Your estimated wait is short.</p><script>setTimeout(() => location.href = '/product/queuebox', 4000)</script>`);
+    if (p === '/product/queuebox') return page(s, `<title>Elite Trainer Box | Test Shop</title><h1>Elite Trainer Box</h1><span class="price">$49.99</span><button onclick="location.href='/cart'">Add to cart</button>`);
+    if (p === '/cart') return page(s, '<title>Your cart</title><h1>Cart</h1><p>Elite Trainer Box</p>');
     if (p === '/denied') return page(s, '<title>Access Denied</title>Access denied', 403);
     page(s, '<title>Not found</title>nf', 404);
   });

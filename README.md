@@ -39,7 +39,7 @@ See **[ARCHITECTURE.md](ARCHITECTURE.md)** for how it fits together, **[docs/RET
 - **Network proxy:** one app-wide HTTP, HTTPS or SOCKS5 proxy with encrypted login, test, health checks, failure notifications and a direct fallback.
 
 ### Install
-Download the zip for your computer, unzip it, and open **Multi-site Monitor**. On a Mac, run `xattr -cr "/Applications/Multi-site Monitor.app"` once, because the build is unsigned. The screen itself updates live from this site; only changes to the app shell (like 3.0) need the new download, and the app says **App update available** when that's the case.
+Download the zip for your computer, unzip it, and open **Multi-site Monitor**. On a Mac, run `xattr -cr "/Applications/Multi-site Monitor.app"` once, because the build is unsigned. The screen itself updates live from this site; only changes to the app shell (like 3.0) need the new download. The sidebar always shows your app and screen versions and whether they are the **latest** or an **old version**; Settings → **About & updates** has the latest published versions, a check button, and the version history.
 
 ### Using it
 The app has five sections.
@@ -56,7 +56,7 @@ The task list has search, retailer and status filters, sort (priority, recent ac
 
 **Replace.** For a task that's stuck or broken: open its details and press **Replace…** (or pick it under **Replace a task** in the New task form). The form fills in with that task's link, name and settings; change what you need, usually the link. The old task is stopped and deleted (browser closed, retries, timers and queue entries cleared, profile wiped after 8 seconds) and the new one takes its place in the list, keeping priority, group, interval, alerts, retailer, variant, Assisted settings, checkout profile, zoom, mute and stop time. **Undo** removes the replacement and brings the original back in its own profile.
 
-**Isolation and sessions (app 3.1).** Each task is its own profile (`persist:task-<id>`): separate cookies, local and session storage, IndexedDB, cache and service workers, checked by tests. Profiles → **Isolation check** confirms this for your tasks, flags cookies that are the same in several tasks (usually one cookie file imported into many, which makes the site see one signed-in session), and reads what each task's browser presents to flag inconsistencies. It only reads. Sign-in pop-ups open in a small window in the same task profile. Task details show per-task connection counters.
+**Isolation and sessions (app 3.1).** Each task is its own profile (`persist:task-<id>`): separate cookies, local and session storage, IndexedDB, cache and service workers, checked by tests. Task ids are unique UUIDs, and a saved duplicate or invalid id is repaired on start so two tasks never silently share one session. Every task presents the same real browser on this computer — only the profile/session is separate — and the app records that presentation per task so a change is reported. Profiles → **Isolation check** confirms this for your tasks, flags cookies that are the same in several tasks (usually one cookie file imported into many, which makes the site see one signed-in session), flags a site's session-per-shopper limit being exceeded, and reads what each task's browser presents to flag inconsistencies. It only reads. Sign-in pop-ups open in a small window in the same task profile. Task details show per-task connection counters.
 
 **Stability (3.1.1).** Tasks on the same product share one check: one task loads the page and the others take its reading and alert as usual (switch in Settings → Performance). While the computer is offline, nothing retries; when it's back, failed tasks load again. You're told if a task's profile loses its cookies without being cleared, or if what its browser presents changes (for example after an update). Task details show each task's session health and who checks its product.
 
@@ -142,7 +142,7 @@ Or use `npm run build:win` / `npm run build:mac`. Zip each folder in `dist/` and
 
 | You changed | What to do | Users need to |
 |---|---|---|
-| `app/renderer/*` only | Push to `main`. GitHub Pages serves it in about 1 minute. | Restart the app |
+| `app/renderer/*` only | Bump `RENDERER_VERSION` + `VERSION_HISTORY` in `ui.js`, `renderer` in `app/renderer/version.json`, and add a `CHANGELOG.md` entry — every update, no exceptions — then push to `main`. GitHub Pages serves it in about 1 minute. | Restart the app (the sidebar says **Latest** or **Old version**) |
 | `main.js`, `host-preload.js`, `pane-preload.js`, `package.json` | Bump `app/package.json` `version` **and** `app/renderer/version.json` `shell` to match, push, rebuild, then share the new zips | Reinstall (the app shows "App update available") |
 | Website (`index.html`, `app.js`) | Bump `app.js?v=N` in `index.html`, push | Reload the page |
 | Extension (`extension/`) | Bump `manifest.json` version, rezip to `multi-site-monitor-unblocker.zip`, push | Reload the unpacked extension |

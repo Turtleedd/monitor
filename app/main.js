@@ -13,6 +13,13 @@ const REMOTE = 'https://turtleedd.github.io/monitor/app/renderer/index.html';
 const REMOTE_BASE = REMOTE.replace(/[^/]*$/, '');
 // Test hooks (used by `npm test`): a separate data folder, and the bundled UI instead of the live one.
 if (process.env.MSM_USER_DATA) app.setPath('userData', process.env.MSM_USER_DATA);
+// Agent mode (opt-in, local only): MSM_AGENT_PORT=9222 lets your own Playwright code attach with
+// connect_over_cdp instead of launch(). Anyone who can reach that port controls the app, so it
+// binds to 127.0.0.1 and is off unless you set it.
+if (/^\d+$/.test(process.env.MSM_AGENT_PORT || '')) {
+  app.commandLine.appendSwitch('remote-debugging-port', process.env.MSM_AGENT_PORT);
+  app.commandLine.appendSwitch('remote-debugging-address', '127.0.0.1');
+}
 const LOCAL_UI = process.env.MSM_LOCAL_UI === '1';
 const storeFile = () => path.join(app.getPath('userData'), 'tasks.json');
 
@@ -42,12 +49,26 @@ const taskId = s => { const m = /[\\/]Partitions[\\/]task-([\w-]+)$/.exec(s.stor
 const ALLOW = new Set(['fullscreen', 'clipboard-sanitized-write', 'pointerLock']);
 const NET = {}; // task id -> counters (this run of the app)
 const netOf = id => NET[id] = NET[id] || { since: Date.now(), requests: 0, ok: 0, redirects: 0, client: 0, server: 0, limited: 0, failed: 0, cached: 0, ms: 0, timed: 0, errors: {}, lastError: null, main: null, denied: {} };
+// Optional ad/tracker blocking: a small built-in list of well-known tracker/ad hosts, off by
+// default, never blocks the page itself. Not a substitute for uBlock; no list is downloaded.
+const TRACKERS = ['doubleclick.net', 'googlesyndication.com', 'google-analytics.com', 'googletagmanager.com', 'facebook.net', 'connect.facebook.net', 'amazon-adsystem.com', 'scorecardresearch.com', 'quantserve.com', 'hotjar.com', 'fullstory.com', 'mixpanel.com', 'segment.io', 'amplitude.com', 'criteo.com', 'taboola.com', 'outbrain.com'];
+let adblockOn = false;
+try { adblockOn = !!JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'adblock.json'), 'utf8')).on; } catch (e) {}
+// Sensitive IPC only from the app's own top frame (bundled UI or the live site), never from a task page.
+const trusted = e => {
+  try {
+    const f = e.senderFrame; if (!f || f.parent) return false;
+    const u = f.url || '';
+    return u.startsWith('file:') && u.includes('/renderer/') || u.startsWith(REMOTE_BASE);
+  } catch (err) { return false; }
+};
 function guard(s) {
   const id = taskId(s); if (!id) return;
     s.setPermissionRequestHandler((wc, perm, cb) => { const ok = ALLOW.has(perm); if (!ok) { const n = netOf(id).denied; n[perm] = (n[perm] || 0) + 1; } cb(ok); });
     s.setPermissionCheckHandler((wc, perm) => ALLOW.has(perm));
     s.setDevicePermissionHandler(() => false);
     const started = new Map();
+    s.webRequest.onBeforeRequest((d, cb) => cb({ cancel: adblockOn && d.resourceType !== 'mainFrame' && TRACKERS.some(h => { try { const x = new URL(d.url).hostname; return x === h || x.endsWith('.' + h); } catch (e) { return false; } }) }));
     s.webRequest.onSendHeaders(d => { started.set(d.id, d.timestamp); });
     s.webRequest.onCompleted(d => {
       const n = netOf(id), t0 = started.get(d.id); started.delete(d.id);
@@ -123,7 +144,7 @@ app.on('web-contents-created', (e, wc) => {
   wc.on('did-create-window', w => { w.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) w.webContents.loadURL(url); return { action: 'deny' }; }); });
 });
 
-ipcMain.handle('clear-profile', async (e, id, o) => {
+ipcMain.handle('clear-profile', async (e, id, o) => { if (!trusted(e)) return false;
   if (!/^[\w-]+$/.test(String(id))) return false;
   const s = session.fromPartition('persist:task-' + id);
   // Everything the profile holds: cookies, storage, IndexedDB, service workers, cache, saved HTTP sign-ins, compiled code,
@@ -169,7 +190,7 @@ ipcMain.handle('store-load', () => {
   for (const f of [storeFile(), storeFile() + '.bak']) { try { const t = fs.readFileSync(f, 'utf8'); JSON.parse(t); return t; } catch (e) {} }
   return null;
 });
-ipcMain.handle('store-save', (e, text) => {
+ipcMain.handle('store-save', (e, text) => { if (!trusted(e)) return false;
   if (typeof text !== 'string' || text.length >= 2e6) return false;
   try { JSON.parse(text); } catch (err) { return false; } // never write something that can't be read back
   const f = storeFile(), tmp = f + '.tmp';
@@ -231,9 +252,16 @@ ipcMain.on('solve-input', (e, ev) => {
 ipcMain.on('solve-cmd', (e, c) => toMain(c));
 
 ipcMain.handle('app-version', () => require('./package.json').version);
+ipcMain.handle('adblock-get', () => adblockOn);
+ipcMain.handle('adblock-set', (e, on) => {
+  if (!trusted(e)) return false;
+  adblockOn = !!on;
+  try { fs.writeFileSync(path.join(app.getPath('userData'), 'adblock.json'), JSON.stringify({ on: adblockOn })); } catch (err) {}
+  return adblockOn;
+});
 
 // Import cookies the user supplies (from a browser export) into one task's profile.
-ipcMain.handle('cookies-import', async (e, id, list) => {
+ipcMain.handle('cookies-import', async (e, id, list) => { if (!trusted(e)) return { ok: 0, failed: 0 };
   if (!/^[\w-]+$/.test(String(id)) || !Array.isArray(list) || list.length > 5000) return { ok: 0, failed: 0 };
   return setCookies(session.fromPartition('persist:task-' + id), list);
 });
@@ -262,7 +290,7 @@ async function setCookies(s, list) {
 // Cookie values never pass through the UI. Restore puts them back into the same task's profile.
 const snapFile = id => path.join(app.getPath('userData'), 'sessions', id + '.bin');
 const okId = id => /^[\w-]+$/.test(String(id));
-ipcMain.handle('session-save', async (e, id) => {
+ipcMain.handle('session-save', async (e, id) => { if (!trusted(e)) return { ok: false };
   try {
     if (!okId(id) || !(await safeStorage.isAsyncEncryptionAvailable())) return { ok: false };
     const cookies = await session.fromPartition('persist:task-' + id).cookies.get({});
@@ -271,7 +299,7 @@ ipcMain.handle('session-save', async (e, id) => {
     return { ok: true, count: cookies.length, at: Date.now() };
   } catch (err) { return { ok: false }; }
 });
-ipcMain.handle('session-restore', async (e, id) => {
+ipcMain.handle('session-restore', async (e, id) => { if (!trusted(e)) return { ok: false };
   try {
     if (!okId(id) || !fs.existsSync(snapFile(id))) return { ok: false };
     const { result } = await safeStorage.decryptStringAsync(fs.readFileSync(snapFile(id)));
@@ -284,12 +312,12 @@ ipcMain.handle('session-restore', async (e, id) => {
 ipcMain.handle('session-info', (e, id) => {
   try { if (!okId(id) || !fs.existsSync(snapFile(id))) return null; return { at: fs.statSync(snapFile(id)).mtimeMs }; } catch (err) { return null; }
 });
-ipcMain.handle('session-delete', (e, id) => { try { if (okId(id)) fs.rmSync(snapFile(id), { force: true }); return true; } catch (err) { return false; } });
+ipcMain.handle('session-delete', (e, id) => { if (!trusted(e)) return false; try { if (okId(id)) fs.rmSync(snapFile(id), { force: true }); return true; } catch (err) { return false; } });
 
 // Encrypted storage for checkout profiles (addresses, card details without CVV).
 // Encrypted with the operating system's keychain via safeStorage; never leaves this computer.
 const walletFile = () => path.join(app.getPath('userData'), 'wallet.bin');
-ipcMain.handle('secure-load', async () => {
+ipcMain.handle('secure-load', async e => { if (!trusted(e)) return null;
   try {
     if (!fs.existsSync(walletFile()) || !(await safeStorage.isAsyncEncryptionAvailable())) return null;
     const { result, shouldReEncrypt } = await safeStorage.decryptStringAsync(fs.readFileSync(walletFile()));
@@ -297,7 +325,7 @@ ipcMain.handle('secure-load', async () => {
     return result;
   } catch (e) { return null; }
 });
-ipcMain.handle('secure-save', async (e, text) => {
+ipcMain.handle('secure-save', async (e, text) => { if (!trusted(e)) return false;
   try {
     if (typeof text !== 'string' || text.length > 1e6) return false;
     if (!(await safeStorage.isAsyncEncryptionAvailable())) return false;
@@ -349,7 +377,7 @@ const readProxy = async () => {
 };
 const pub = () => ({ on: !!proxy.on, type: proxy.type || 'http', host: proxy.host || '', port: proxy.port || '', user: proxy.user || '', hasPass: !!proxy.pass, bypass: proxy.bypass || '', fallback: !!proxy.fallback });
 ipcMain.handle('proxy-get', () => ({ config: pub(), status: proxyStatus }));
-ipcMain.handle('proxy-set', async (e, c) => {
+ipcMain.handle('proxy-set', async (e, c) => { if (!trusted(e)) return { ok: false, errors: ['Not allowed from this page.'] };
   try {
     const next = { on: !!c.on, type: String(c.type || 'http'), host: String(c.host || '').trim(), port: +c.port || '', user: String(c.user || '').trim(), bypass: String(c.bypass || '').slice(0, 500), fallback: !!c.fallback };
     next.pass = c.pass === undefined ? (next.user ? proxy.pass : '') : String(c.pass); // undefined = keep the saved password

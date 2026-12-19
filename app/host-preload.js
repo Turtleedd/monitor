@@ -24,5 +24,7 @@ contextBridge.exposeInMainWorld('monitorApp', {
   profileOrphans: keep => ipcRenderer.invoke('profile-orphans', keep),
   solvePop: on => ipcRenderer.invoke('solve-pop', on),
   solveShow: (wcId, meta) => ipcRenderer.invoke('solve-show', wcId, meta),
+  adblockGet: () => ipcRenderer.invoke('adblock-get'),
+  adblockSet: on => ipcRenderer.invoke('adblock-set', on),
   onSolveCmd: cb => ipcRenderer.on('solve-cmd', (e, c) => cb(c))
 });

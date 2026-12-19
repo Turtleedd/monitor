@@ -10,7 +10,7 @@ Every retailer integration lives in `app/renderer/retailers.js` as a plain descr
 4. Anything still empty is filled by the generic reader.
 5. `health(spec, reading)` says `ok` (the integration supplied price or stock), `fallback` (it supplied neither, so the generic reader did the work: the site's layout has probably changed) or `none`. The app shows this in Analytics and Settings → Retailers, and notifies once per session when an integration falls back.
 
-A reading is `{ name, price, currency, avail: 'in' | 'out' | '', sizes: [{ v, in, sku }], sku, src, got, retailer, hint }`. Stock, price, size and SKU changes go through the same alert rules as every other task (`MSM.productAlerts`), so a new integration gets restock and price notifications for free.
+A reading is `{ name, price, currency, avail: 'in' | 'out' | '', sizes: [{ v, in, sku, price }], sku, src, got, retailer, hint, confidence, issues }`. `confidence` is `high`, `medium`, `low` or empty; `issues` records disagreements between the retailer source and the generic reader, or embedded product data that could not be matched to the page. Stock, price, size and SKU changes go through the same alert rules as every other task (`MSM.productAlerts`), so a new integration gets restock and price notifications for free. When a task specifies a variant, those rules judge stock and price by that variant when the reading lists it.
 
 ## Description fields
 
@@ -23,7 +23,7 @@ A reading is `{ name, price, currency, avail: 'in' | 'out' | '', sizes: [{ v, in
 | `strict` | Marks a site that blocks people who open many sessions. |
 | `sessions` | The site's own limit on sessions per shopper (Pokémon Center: 2). The app never blocks tasks for it; it warns when more of the site's tasks are running at once, and shows it under Settings → Retailers and in the New task form. |
 | `shopify: true` | Read `<product path>.js`, Shopify's documented public product JSON (title, variants with `available`, `sku`, `price` in cents). |
-| `state: { script, paths }` | A JSON blob the page embeds, found with the CSS selector `script` (for example `#__NEXT_DATA__`). `paths` maps fields (`name`, `price`, `currency`, `avail`, `sku`) to dotted paths in it. A path `'*:name,price'` searches the blob for the first object that has all those keys and reads name, price, currency, availability, SKU and variants from it. |
+| `state: { script, paths }` | A JSON blob the page embeds, found with the CSS selector `script` (for example `#__NEXT_DATA__`). `paths` maps fields (`name`, `price`, `currency`, `avail`, `sku`) to dotted paths in it. A path `'*:name,price'` collects objects that have all those keys and scores them against the page identity (SKU/id in the address, heading and title), because embedded state often contains recommendations too. If several objects are plausible and none matches the page, that source is skipped and the reading is marked low-confidence. |
 | `sel: { name, price, sku, buy, buyAttr, soldOut }` | CSS selectors on the visible page. `buy` is the add-to-cart button: present and enabled means in stock. `buyAttr: [attribute, value]` must also match (Best Buy's `data-button-state="ADD_TO_CART"`). A visible `soldOut` element means out of stock. |
 
 ## Adding or fixing an integration

@@ -242,12 +242,32 @@
    <label class="field">Lock automatically after <select id="optLock"><option value="0">Never</option><option value="5">5 minutes away</option><option value="15">15 minutes away</option><option value="30">30 minutes away</option><option value="60">1 hour away</option></select></label>
    <p class="sub" id="pinMsg"></p>
   </div>
+  <div class="box"><div class="boxh"><h2>Agent &amp; automation</h2></div>
+   <p class="lead">For your own scripts and handoffs. Playwright code can attach to the running app (start it with <code>MSM_AGENT_PORT=9222</code>, then <code>connect_over_cdp</code>); see docs/AGENT.md. CAPTCHAs, 2FA and logins always pause for a human in the Solve panel — they are never solved automatically.</p>
+   <label class="field">Handoff webhook (https, optional) <input id="optWebhook" placeholder="https://example.com/monitor-handoff" spellcheck="false" style="min-width:320px"></label>
+   <label class="toggle"><input type="checkbox" id="optRobots" checked> Respect robots.txt when the keyword finder crawls category pages</label>
+   <label class="toggle"><input type="checkbox" id="optAdblock"> Block known ad/tracker hosts in task pages (built-in list, page itself never blocked)</label>
+   <div class="addrow">
+     <button id="cfgExport">Export config</button>
+     <label class="sub">Import config <input id="cfgImport" type="file" accept="application/json"></label>
+     <button id="slogExport">Export session log</button>
+     <button id="selfTest">Run consistency self-test</button>
+   </div>
+   <p class="sub" id="agentMsg"></p>
+   <ol class="loglist" id="selfTestOut"></ol>
+  </div>
   <div class="box"><div class="boxh"><h2>Diagnostics</h2></div>
    <p class="lead">A diagnostic report is one file with versions, settings, task states, error history, interventions, retailer health and measurements. Passwords, card details, cookies, emails and sign-in tokens in addresses are removed first.</p>
    <label class="toggle"><input type="checkbox" id="optDebug"> Debug mode: keep a step-by-step trace of every page load (shown in each task's technical details)</label>
    <div class="addrow"><button id="diagExport" class="primary">Export diagnostic report</button><span class="sub" id="diagMsg"></span></div>
   </div>
-  <div class="box"><div class="boxh"><h2>About</h2></div><p class="lead">Tasks keep running in the background while minimized. Links and pop-ups stay inside their task. Up to 16 tasks.</p></div>
+  <div class="box"><div class="boxh"><h2>About &amp; updates</h2><span class="pill" id="verState">Checking…</span></div>
+   <p class="lead" id="verNow">Version …</p>
+   <p class="sub" id="verLatest"></p>
+   <div class="addrow"><button id="verCheck">Check for updates</button><span class="sub">The screen updates live from the project site; a new app download is only needed when the app itself changes.</span></div>
+   <h3>Version history</h3>
+   <ol class="loglist" id="verHistory"></ol>
+   <p class="sub">Tasks keep running in the background while minimized. Links and pop-ups stay inside their task.</p></div>
  </section>
 </div>
 
@@ -258,6 +278,7 @@
   <p class="sub" id="sendUrl" style="word-break:break-all"></p>
   <div id="sendList" class="sendlist"></div>
   <label class="field">New tasks to add <input id="sendNew" type="number" min="0" max="100" value="0" style="width:70px"></label>
+  <label class="toggle"><input type="checkbox" id="sendAssist" checked> Queue + find product: each task waits in the queue if there is one, then looks for the product by keywords and gets Add to cart ready for your click</label>
   <p class="sub" id="sendMsg"></p>
   <div class="addrow" style="justify-content:flex-end"><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">Send</button></div>
  </form>
@@ -265,7 +286,7 @@
 <dialog id="asDlg">
  <form method="dialog" id="asForm">
   <h2 id="asTitle">Assisted settings</h2>
-  <p class="sub">Assisted tasks do the waiting and typing. With keywords, the task searches the site, opens the best match and highlights Add to cart for you to click. It stops and alerts you for robot checks, and you add to cart and place every order yourself.</p>
+  <p class="sub">Assisted tasks do the waiting and typing. When a task receives a link it opens it, holds its place in the queue if there is one, then searches by keywords, opens the best match and gets Add to cart ready. Pressing <b>Add to cart</b> in the app clicks that one button for you; checkout and placing the order stay yours. It stops and alerts you for robot checks.</p>
   <div class="wgrid">
    <label style="grid-column:1/-1">Target product link (optional, not opened directly)<input id="asTarget" placeholder="paste the product's link; the task finds its own way there from the site's home page" spellcheck="false"></label>
    <label style="grid-column:1/-1">Find a product by keywords (optional; filled from the target link if left empty)<input id="asKw" placeholder='for example: dunk low panda -kids size:10   ("quotes" = exact phrase, - = skip)' spellcheck="false"></label>
@@ -279,7 +300,7 @@
   <label class="toggle"><input type="checkbox" id="asCookies"> Close cookie banners by declining optional cookies (never accepts them)</label>
   <label class="toggle"><input type="checkbox" id="asPay"> Fill checkout forms when they appear</label>
   <label class="toggle"><input type="checkbox" id="asLogin"> Fill my saved login on sign-in pages</label>
-  <p class="sub">Queues: when the task lands in an online queue or waiting room, refreshing pauses so it keeps its place, and you get an alert the moment it's through.</p>
+  <p class="sub">Queues: when the task lands in an online queue or waiting room, refreshing pauses so it keeps its place. The moment it is through, you get an alert and the keyword finder carries on by itself.</p>
   <div class="addrow" style="justify-content:flex-end"><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">Save</button></div>
  </form>
 </dialog>
@@ -379,7 +400,7 @@
   <button id="sdPrev" title="Previous task">‹</button><button id="sdNext" title="Next task">›</button>
   <button id="sdPop" title="Open in its own window, for another monitor">Pop out</button><button id="sdClose" title="Close the panel" aria-label="Close">×</button></div>
  <div class="sdh2"><span id="sdWhy"></span><span class="grow"></span><select id="sdShow" aria-label="Show"><option value="need">Needs you</option><option value="all">All tasks</option></select>
-  <button id="sdResume" class="primary" hidden>Resume</button><button id="sdFocus" title="Open this task full size">Full size</button></div>
+  <button id="sdCart" class="primary" hidden>Add to cart</button><button id="sdResume" class="primary" hidden>Resume</button><button id="sdFocus" title="Open this task full size">Full size</button></div>
  <nav id="sdChips" aria-label="Tasks"></nav>
  <div id="solveHost"><div id="sdEmpty" class="sub">Nothing needs you right now. Tasks that stop for a robot check, a sign-in, an age or terms step, or a button only you can press show up here.</div></div>
  <div class="sdresize" id="sdResize" title="Drag to resize"></div>

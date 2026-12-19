@@ -21,7 +21,8 @@
       const n = parseFloat(x);
       return isFinite(n) ? n : null;
     };
-    const avOf = v => /InStock|LimitedAvailability|OnlineOnly|InStoreOnly|PreOrder|PreSale|BackOrder/i.test(v || '') ? 'in' : /OutOfStock|SoldOut|Discontinued|Unavailable/i.test(v || '') ? 'out' : '';
+    // Negative states first: "Unavailable" and "NotInStock" contain positive-looking substrings.
+    const avOf = v => /OutOfStock|SoldOut|Discontinued|Unavailable|NotAvailable|NotInStock|Out of stock|Sold out/i.test(v || '') ? 'out' : /InStock|LimitedAvailability|OnlineOnly|InStoreOnly|PreOrder|PreSale|BackOrder/i.test(v || '') ? 'in' : '';
     const T = x => String(x == null ? '' : x).replace(/\s+/g, ' ').trim();
 
     // 1) JSON-LD
@@ -45,12 +46,18 @@
       const list = variants.length ? variants : isGroup ? nodes.filter(n => n !== main) : [];
       const prices = [], avs = [];
       const take = (p, label) => {
+        let ownPrice = null, ownAvail = '';
         for (const o of offersOf(p)) {
           const pr = num(o.price ?? o.lowPrice ?? o.priceSpecification?.price);
-          if (pr != null) prices.push(pr);
+          if (pr != null) { prices.push(pr); if (ownPrice == null) ownPrice = pr; }
           out.currency = out.currency || T(o.priceCurrency || o.priceSpecification?.priceCurrency);
-          const a = avOf(o.availability); if (a) avs.push(a);
-          if (label) out.sizes.push({ v: label, in: a === 'in' });
+          const a = avOf(o.availability); if (a) { avs.push(a); if (!ownAvail || a === 'in') ownAvail = a; }
+        }
+        if (label) {
+          const size = { v: label, in: ownAvail === 'in' };
+          if (ownPrice != null) size.price = ownPrice;
+          const sku = T(p.sku || p.mpn || ''); if (sku) size.sku = sku;
+          out.sizes.push(size);
         }
       };
       take(main, '');
@@ -113,7 +120,19 @@
   // ---------- alert rules ----------
   // prev: the last saved reading (or null). cur: the new reading. mon: the task's alert settings.
   // Returns a list of { kind, msg }. Each rule fires on the change, not on every check.
-  function sizeKey(s) { return String(s || '').toLowerCase().replace(/^(us|uk|eu|size)\s*/, '').replace(/\s+/g, ''); }
+  function sizeKey(s) {
+    const x = String(s || '').toLowerCase().trim().replace(/^(us|uk|eu|size)[\s-]*/, '').replace(/[^a-z0-9.]+/g, '');
+    return { small: 's', medium: 'm', large: 'l', extralarge: 'xl', xlarge: 'xl', extrasmall: 'xs', xsmall: 'xs' }[x] || x;
+  }
+  // The same negative-first rule readProduct uses in the page, exported for tests and other callers.
+  function availability(v) {
+    if (v === true) return 'in';
+    if (v === false) return 'out';
+    const x = String(v || '');
+    if (/out.?of.?stock|sold.?out|unavailable|not.?available|not.?in.?stock|discontinued/i.test(x)) return 'out';
+    if (/in.?stock|limited.?availability|available|online.?only|in.?store.?only|pre.?order|pre.?sale|back.?order/i.test(x)) return 'in';
+    return '';
+  }
   function money(n, cur) {
     if (n == null) return '';
     const c = String(cur || '').toUpperCase();
@@ -124,19 +143,100 @@
     const out = [];
     if (!cur || !mon) return out;
     const p = prev || {};
-    if (mon.stock && cur.avail === 'in' && p.avail !== 'in') out.push({ kind: 'stock', msg: p.avail === 'out' ? 'Back in stock' : 'In stock' });
-    if (cur.price != null) {
-      if (mon.drop && p.price != null && cur.price < p.price) out.push({ kind: 'drop', msg: `Price dropped ${money(p.price, p.currency || cur.currency)} → ${money(cur.price, cur.currency)}` });
+    const want = mon.size ? String(mon.size).split(',').map(sizeKey).filter(Boolean) : [];
+    // When the user picked a variant, judge stock and price by that variant when the reading lists it.
+    // Otherwise another size being available (or cheaper) would fire a misleading alert. If the variant
+    // is not listed at all, fall back to the product-level reading rather than going silent.
+    const prevMatched = want.length && (p.sizes || []).some(s => want.includes(sizeKey(s.v)));
+    const effective = (r, isPrev) => {
+      const matches = want.length ? (r.sizes || []).filter(s => want.includes(sizeKey(s.v))) : [];
+      // If the chosen variant was listed before but dropped out of this reading, its stock/price
+      // are unknown — falling back to product level would fire false restock/price alerts.
+      if (!matches.length && want.length && prevMatched && !isPrev) return { avail: '', price: null };
+      if (!matches.length) return { avail: r.avail || '', price: r.price == null ? null : r.price };
+      const priced = matches.find(s => s.price != null);
+      return {
+        avail: matches.some(s => s.in) ? 'in' : 'out',
+        price: priced ? priced.price : (r.price == null ? null : r.price)
+      };
+    };
+    const was = effective(p, true), now = effective(cur, false);
+    if (mon.stock && now.avail === 'in' && was.avail !== 'in') out.push({ kind: 'stock', msg: was.avail === 'out' ? 'Back in stock' : 'In stock' });
+    if (now.price != null) {
+      if (mon.drop && was.price != null && now.price < was.price) out.push({ kind: 'drop', msg: `Price dropped ${money(was.price, p.currency || cur.currency)} → ${money(now.price, cur.currency)}` });
       const below = mon.below === '' || mon.below == null ? null : +mon.below;
-      if (below != null && isFinite(below) && cur.price <= below && !(p.price != null && p.price <= below)) out.push({ kind: 'below', msg: `Price ${money(cur.price, cur.currency)} is at or under your ${money(below, cur.currency)} target` });
-      if (mon.change && p.price != null && cur.price !== p.price && !out.some(a => a.kind === 'drop')) out.push({ kind: 'change', msg: `Price changed ${money(p.price, p.currency || cur.currency)} → ${money(cur.price, cur.currency)}` });
+      if (below != null && isFinite(below) && now.price <= below && !(was.price != null && was.price <= below)) out.push({ kind: 'below', msg: `Price ${money(now.price, cur.currency)} is at or under your ${money(below, cur.currency)} target` });
+      if (mon.change && was.price != null && now.price !== was.price && !out.some(a => a.kind === 'drop')) out.push({ kind: 'change', msg: `Price changed ${money(was.price, p.currency || cur.currency)} → ${money(now.price, cur.currency)}` });
     }
-    if (mon.size) {
-      const want = String(mon.size).split(',').map(sizeKey).filter(Boolean);
-      for (const w of want) {
-        const now = (cur.sizes || []).find(s => sizeKey(s.v) === w), was = (p.sizes || []).find(s => sizeKey(s.v) === w);
-        if (now && now.in && !(was && was.in)) out.push({ kind: 'size', msg: `Size ${now.v} is available` });
+    for (const w of want) {
+      const current = (cur.sizes || []).find(s => sizeKey(s.v) === w), previous = (p.sizes || []).find(s => sizeKey(s.v) === w);
+      if (current && current.in && !(previous && previous.in) && !out.some(a => a.kind === 'stock')) out.push({ kind: 'size', msg: `Size ${current.v} is available` });
+    }
+    return out;
+  }
+
+  // ---------- task identity ----------
+  // A task id names its browser profile (persist:task-<id>), so it must be unique and partition-safe.
+  // Two tasks sharing an id would share cookies, storage, timers and runtime state: one identity, not two.
+  // Ids are random UUIDs where available; uniqueness is still checked against everything already in use,
+  // including reserved profile names and profiles waiting to be wiped after a delete.
+  function uniqueId(existing, make) {
+    const used = new Set([...(existing || [])].map(String));
+    const gen = make || (() => root.crypto && root.crypto.randomUUID
+      ? root.crypto.randomUUID()
+      : Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 10));
+    for (let i = 0; i < 100; i++) {
+      const id = String(gen());
+      if (/^[\w-]+$/.test(id) && !used.has(id)) return id;
+    }
+    throw new Error('could not allocate a unique id');
+  }
+  // Repairs saved tasks whose id is missing, partition-unsafe, reserved, or duplicated (for example from
+  // an older build, a hand-edited tasks.json, or a restored backup). The first task keeps the profile;
+  // a repaired task starts with a fresh profile, so profile-derived state is cleared with the old id.
+  function repairTaskIds(tasks, make) {
+    const seen = new Set(['xfeed']); // the Drop-alerts profile is persist:task-xfeed
+    let changed = 0;
+    for (const t of tasks || []) {
+      const id = String(t.id || '');
+      if (!/^[\w-]+$/.test(id) || seen.has(id)) {
+        t.id = uniqueId(seen, make);
+        delete t.envRef; t.ckMax = 0; t.last = null;
+        changed++;
       }
+      seen.add(t.id);
+    }
+    return changed;
+  }
+
+  // ---------- browser presentation consistency (read-only diagnostics) ----------
+  // Every task is the same real browser on the same computer; only its profile/session is separate.
+  // These helpers flag a browser report that contradicts itself, or tasks that present differently
+  // from each other. They never change or vary an identifier.
+  const osOfUA = ua => /Windows/.test(ua || '') ? 'Windows' : /Mac OS X|Macintosh/.test(ua || '') ? 'macOS' : /Android/.test(ua || '') ? 'Android' : /CrOS/.test(ua || '') ? 'Chrome OS' : /Linux|X11/.test(ua || '') ? 'Linux' : '';
+  const osOfPlatform = p => /^Win/.test(p || '') ? 'Windows' : /^Mac/.test(p || '') ? 'macOS' : /Linux|X11/.test(p || '') ? 'Linux' : '';
+  function envIssues(e) {
+    if (!e) return [];
+    const out = [], os = osOfUA(e.ua);
+    if (/Electron|multi-site-monitor/i.test(e.ua || '')) out.push('The user agent names the app (Electron), unlike a normal Chrome. Reload the task; if it stays, report it.');
+    if (os && osOfPlatform(e.platform) && os !== osOfPlatform(e.platform)) out.push(`The user agent says ${os} but navigator.platform says ${e.platform}.`);
+    if (os && e.uaPlatform && e.uaPlatform !== os) out.push(`The user agent says ${os} but the client hints say ${e.uaPlatform}.`);
+    const major = (String(e.ua || '').match(/Chrome\/(\d+)/) || [])[1];
+    if (major && e.brands && !new RegExp('(Chrome|Chromium) ' + major + '\\b').test(e.brands)) out.push(`The user agent says Chrome ${major} but the client hints list ${e.brands}.`);
+    if (e.mobile != null && /Mobile|Android|iPhone|iPad/i.test(e.ua || '') !== !!e.mobile) out.push('The user agent and the client-hint mobile flag disagree.');
+    if (!e.langs) out.push('The browser reports no languages.');
+    if (!e.tz) out.push('The browser reports no time zone.');
+    if (e.webdriver) out.push('navigator.webdriver is on, which marks the browser as automated. The app never sets it; report this.');
+    if (!e.cookies) out.push('Cookies are switched off in this task.');
+    if (e.ls < 0 || e.ss < 0) out.push('This page can\'t use local or session storage.');
+    return out;
+  }
+  const ENV_KEYS = { ua: 'user agent', platform: 'platform', uaPlatform: 'client-hint platform', brands: 'client-hint brands', langs: 'languages', tz: 'time zone', screen: 'screen size', cores: 'CPU cores', mem: 'device memory', gpu: 'graphics' };
+  function envDiffs(list) {
+    const out = [];
+    for (const [k, name] of Object.entries(ENV_KEYS)) {
+      const by = new Map(); for (const { t, e } of list || []) { const v = String(e[k] ?? ''); if (!by.has(v)) by.set(v, []); by.get(v).push(t.name); }
+      if (by.size > 1) { const [[common]] = [...by.entries()].sort((a, b) => b[1].length - a[1].length); out.push(`Not the same ${name} in every task: ` + [...by.entries()].filter(([v]) => v !== common).map(([v, n]) => `${n.join(', ')} show "${v || 'nothing'}"`).join('; ') + ` (the others "${common || 'nothing'}"). Reload those tasks; if it stays, report it.`); }
     }
     return out;
   }
@@ -172,6 +272,74 @@
     return d === 0;
   }
 
-  const M = { readProduct, productAlerts, sizeKey, money, backoffDelay, dur, hashPin, makePin, checkPin };
+  // ---------- versions ----------
+  // Compare dotted numeric versions ("3.2.10" > "3.2.9"). Missing parts count as 0.
+  function compareVersions(a, b) {
+    const x = String(a || '').split('.').map(n => parseInt(n, 10) || 0), y = String(b || '').split('.').map(n => parseInt(n, 10) || 0);
+    for (let i = 0; i < Math.max(x.length, y.length, 3); i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0) ? 1 : -1; }
+    return 0;
+  }
+  // What to tell the user about their copy. `latest` is null when the check could not run
+  // (offline copy / fetch failed): then we say so instead of claiming "up to date".
+  function versionStatus(cur, latest) {
+    const shell = cur?.shell || '', renderer = cur?.renderer || '';
+    if (!latest || (!latest.shell && !latest.renderer)) return { state: 'unknown', shell, renderer, latestShell: '', latestRenderer: '', label: 'Can’t check for updates' };
+    const shellOld = !!(shell && latest.shell && compareVersions(latest.shell, shell) > 0);
+    const uiOld = !!(renderer && latest.renderer && compareVersions(latest.renderer, renderer) > 0);
+    const state = shellOld || uiOld ? 'update' : 'latest';
+    return { state, shell, renderer, latestShell: latest.shell || '', latestRenderer: latest.renderer || '', shellOld, uiOld,
+      label: state === 'latest' ? 'Latest version' : shellOld && uiOld ? 'App + screen update available' : shellOld ? 'App update available' : 'Screen update available — reload the app' };
+  }
+  // Product keywords from a drop post: drop links, mentions, hashtags and drop/queue
+  // filler words, keep the first few meaningful words. The target link's own words are
+  // preferred by the finder; this is only a fallback when the link has no product slug.
+  const DROP_WORDS = new Set(['queue', 'waiting', 'room', 'live', 'now', 'drop', 'drops', 'restock', 'restocked', 'available', 'in', 'stock', 'link', 'links', 'shop', 'buy', 'get', 'yours', 'today', 'tomorrow', 'alert', 'alerts', 'release', 'released', 'launch', 'launched', 'new', 'the', 'a', 'an', 'and', 'for', 'at', 'on', 'to', 'of', 'is', 'are', 'go', 'hurry', 'before', 'gone', 'sold', 'out', 'just', 'check', 'open', 'closed', 'starts', 'ends', 'soon']);
+  function keywordsFromText(text) {
+    const words = String(text || '').replace(/https?:\/\/\S+/gi, ' ').replace(/[@#][\w-]+/g, ' ')
+      .toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').split(/[^a-z0-9.]+/)
+      .map(w => w.replace(/^\.+|\.+$/g, '')).filter(w => w.length > 1 && !DROP_WORDS.has(w) && !/^\d+$/.test(w));
+    return [...new Set(words)].slice(0, 8).join(' ');
+  }
+
+  // ---------- robots.txt (finder crawl respect) ----------
+  function parseRobots(text) {
+    const groups = []; let cur = null;
+    for (const raw of String(text || '').split(/\r?\n/)) {
+      const line = raw.replace(/#.*$/, '').trim(); if (!line) continue;
+      const m = line.match(/^([\w-]+)\s*:\s*(.*)$/); if (!m) continue;
+      const k = m[1].toLowerCase(), v = m[2].trim();
+      if (k === 'user-agent') { if (!cur || cur.rules.length) { cur = { agents: [], rules: [] }; groups.push(cur); } cur.agents.push(v.toLowerCase()); }
+      else if (cur && (k === 'disallow' || k === 'allow')) cur.rules.push({ allow: k === 'allow', path: v });
+    }
+    return groups;
+  }
+  function robotsAllowed(text, path) {
+    const groups = parseRobots(text).filter(g => g.agents.includes('*'));
+    let best = null;
+    for (const g of groups) for (const r of g.rules) {
+      if (!r.path) continue;
+      const pat = r.path.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\\\$$/, '$');
+      if (new RegExp('^' + pat).test(path) && (!best || r.path.length > best.path.length)) best = r;
+    }
+    return !best || best.allow;
+  }
+  // ---------- one config object (export/import) ----------
+  const CONFIG_KEYS = { concurrency: 'number', siteConc: 'number', siteGap: 'number', maxRun: 'number', timeout: 'number', share: 'boolean', freePaused: 'boolean', sound: 'boolean', notify: 'boolean', open: 'boolean', debug: 'boolean', robots: 'boolean', adblock: 'boolean', webhook: 'string' };
+  function validateConfig(obj) {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { ok: false, errors: ['config must be a JSON object'], value: {} };
+    const errors = [], value = {};
+    for (const [k, v] of Object.entries(obj)) {
+      if (!(k in CONFIG_KEYS)) { errors.push('unknown setting: ' + k); continue; }
+      if (typeof v !== CONFIG_KEYS[k]) { errors.push(k + ' must be a ' + CONFIG_KEYS[k]); continue; }
+      if (k === 'webhook' && v && !/^https:\/\//.test(v)) { errors.push('webhook must be an https URL'); continue; }
+      const range = { concurrency: [0, 50], siteConc: [1, 10], siteGap: [1, 120], maxRun: [1, 64], timeout: [10, 600] }[k];
+      if (range && (v < range[0] || v > range[1])) { errors.push(k + ' must be between ' + range[0] + ' and ' + range[1]); continue; }
+      value[k] = v;
+    }
+    return { ok: !errors.length, errors, value };
+  }
+  const exportConfig = opts => Object.fromEntries(Object.keys(CONFIG_KEYS).filter(k => opts && k in opts).map(k => [k, opts[k]]));
+
+  const M = { readProduct, productAlerts, sizeKey, availability, uniqueId, repairTaskIds, envIssues, envDiffs, osOfUA, money, backoffDelay, dur, hashPin, makePin, checkPin, compareVersions, versionStatus, keywordsFromText, parseRobots, robotsAllowed, validateConfig, exportConfig };
   if (typeof module === 'object' && module.exports) module.exports = M; else root.MSM = M;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

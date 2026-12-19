@@ -157,6 +157,28 @@ test('diagnostics: debug trace, and an exported report without secrets', async (
   assert.match(rep, /"interventions":\[\{/);
 });
 
+test('queue-to-cart: a received link waits in the queue, finds the product, Add to cart is your click', async () => {
+  await add('QueueBox', S.url + '/product/cap');
+  const url = S.url + '/queue/drop';
+  await win.evaluate(([id, url]) => window.msmArmLink(id, url, 'Elite Trainer Box live now, queue open'), [task('QueueBox').id, url]);
+  await until(async () => /In queue/.test(await status('QueueBox')), 20000, 'standing in the queue');
+  const armed = task('QueueBox');
+  assert.equal(armed.mode, 'assist'); assert.equal(armed.as.target, url); assert.match(armed.as.keywords, /elite trainer box/);
+  await until(async () => /Ready to add to cart/.test(await status('QueueBox')), 30000, 'through the queue, product found');
+  assert.ok((await notes()).some(n => n.task === 'QueueBox' && /Through the queue/.test(n.text)));
+  await row('QueueBox').locator('[data-r=cart]').click(); // your click, in the app
+  await until(async () => /In cart/.test(await status('QueueBox')), 20000, 'in cart after your click');
+});
+
+test('version status: app + screen versions and history are shown, offline never claims latest', async () => {
+  const v = await win.evaluate(() => window.msmVersion());
+  assert.equal(v.renderer, '3.3.0');
+  assert.match(await win.locator('#ver').innerText(), /Screen 3\.3\.0/);
+  await win.click('#nav [data-page=settings]');
+  assert.match(await win.locator('#verHistory').innerText(), /3\.2\.3/);
+  assert.match(await win.locator('#verNow').innerText(), /screen 3\.3\.0/);
+});
+
 test('safe saving: a damaged task file is recovered from the last good copy on restart', async () => {
   const n = saved().tasks.length;
   await app.close();

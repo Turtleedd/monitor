@@ -55,10 +55,11 @@
 
   // ---------- runs inside the page ----------
   async function readRetailer(spec, generic) {
-    const out = { name: '', price: null, currency: '', avail: '', sizes: [], sku: '', src: '', got: [], retailer: spec.id, hint: '' };
+    const out = { name: '', price: null, currency: '', avail: '', sizes: [], sku: '', src: '', got: [], retailer: spec.id, hint: '', confidence: '', issues: [] };
     const T = x => String(x == null ? '' : x).replace(/\s+/g, ' ').trim();
     const num = s => { if (s == null || s === '') return null; if (typeof s === 'number') return isFinite(s) ? s : null; const m = String(s).replace(/,(?=\d{3}\b)/g, '').match(/\d+(?:[.,]\d+)?/); return m ? parseFloat(m[0].replace(',', '.')) : null; };
-    const av = v => v === true ? 'in' : v === false ? 'out' : /in.?stock|available|limited|pre.?order|^true$/i.test(T(v)) ? 'in' : /out.?of.?stock|sold.?out|unavailable|not.?available|^false$/i.test(T(v)) ? 'out' : '';
+    // Negative states first: "Unavailable" and "NotAvailable" contain "available".
+    const av = v => v === true ? 'in' : v === false ? 'out' : /out.?of.?stock|sold.?out|unavailable|not.?available|not.?in.?stock|discontinued|^false$/i.test(T(v)) ? 'out' : /in.?stock|limited.?availability|available|limited|pre.?order|back.?order|^true$/i.test(T(v)) ? 'in' : '';
     const set = (k, v) => { if (v == null || v === '' || out[k] !== '' && out[k] != null && !(Array.isArray(out[k]) && !out[k].length)) return; out[k] = v; if (!out.got.includes(k)) out.got.push(k); };
     try { if (window.Shopify || document.querySelector('script[src*="cdn.shopify.com"],link[href*="cdn.shopify.com"]')) out.hint = 'shopify'; } catch (e) {}
 
@@ -73,7 +74,7 @@
           set('name', T(p.title));
           const prices = vs.filter(v => v.price != null).map(v => v.price); if (prices.length) set('price', Math.min(...prices));
           set('avail', p.available === true || vs.some(v => v.in) ? 'in' : 'out');
-          if (vs.length > 1 || (vs[0] && vs[0].v && !/default title/i.test(vs[0].v))) set('sizes', vs.map(v => ({ v: v.v, in: v.in, sku: v.sku })));
+          if (vs.length > 1 || (vs[0] && vs[0].v && !/default title/i.test(vs[0].v))) set('sizes', vs.map(v => { const s = { v: v.v, in: v.in, sku: v.sku }; if (v.price != null) s.price = v.price; return s; }));
           const cur = new URLSearchParams(location.search).get('variant');
           const chosen = (p.variants || []).find(v => String(v.id) === cur) || (p.variants || [])[0];
           if (chosen) set('sku', T(chosen.sku || chosen.id));
@@ -88,23 +89,74 @@
         const el = document.querySelector(spec.state.script);
         const data = el ? JSON.parse(el.textContent) : null;
         const at = (o, p) => p.split('.').reduce((x, k) => x == null ? undefined : x[k], o);
-        const find = (o, keys, depth) => {
-          if (!o || typeof o !== 'object' || depth > 12) return null;
-          if (!Array.isArray(o) && keys.every(k => o[k] != null)) return o;
-          for (const v of Object.values(o)) { const f = find(v, keys, depth + 1); if (f) return f; }
-          return null;
+        const priceOf = o => num(typeof o?.price === 'object' && o.price ? (o.price.value ?? o.price.amount ?? o.price.current ?? o.price.listPrice ?? o.price.formatted ?? o.price.sale ?? o.price.display) : (o?.price ?? o?.salePrice ?? o?.currentPrice ?? o?.formattedPrice));
+        // Embedded state often contains recommendations as well as the main product, and the first
+        // {name, price} object is not necessarily the product being watched. Collect candidates and
+        // score them against the page identity (SKU/id in the address, heading and title) instead.
+        const find = (o, keys) => {
+          const candidates = [];
+          let visited = 0;
+          const walk = (x, depth) => {
+            if (!x || typeof x !== 'object' || depth > 12 || visited++ > 20000 || candidates.length >= 200) return;
+            if (!Array.isArray(x) && keys.every(k => x[k] != null) && priceOf(x) > 0) { candidates.push(x); return; } // a product's variants are not rival products
+            for (const v of Object.values(x)) walk(v, depth + 1);
+          };
+          walk(o, 0);
+          if (!candidates.length) return null;
+          if (candidates.length === 1) return candidates[0];
+          const norm = s => T(s).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+          const compact = s => norm(s).replace(/\s+/g, '');
+          const heading = norm(document.querySelector('h1')?.innerText || document.querySelector('h1')?.textContent || '');
+          const title = norm(document.title || '');
+          const path = compact(location.pathname || '');
+          const score = x => {
+            let n = 0;
+            const id = compact(x.sku || x.id || x.productId || x.itemId || '');
+            if (id.length >= 4 && path.includes(id)) n += 100;
+            const name = norm(x.name || x.title || '');
+            const phrase = (hay, needle) => !!needle && (' ' + hay + ' ').includes(' ' + needle + ' ');
+            if (name && heading && name === heading) n += 80;
+            else if (name && heading && (phrase(heading, name) || phrase(name, heading))) n += 60;
+            else if (name && phrase(title, name)) n += 40;
+            else if (name) {
+              const words = [...new Set(name.split(' ').filter(w => w.length > 2))];
+              if (words.length) n += 30 * words.filter(w => heading.split(' ').includes(w) || title.split(' ').includes(w)).length / words.length;
+            }
+            if (x.availability != null || x.inStock != null || x.available != null || x.stockStatus != null) n += 10;
+            if (x.sku || x.id) n += 5;
+            if (Array.isArray(x.variants) || Array.isArray(x.skus)) n += 5;
+            return n;
+          };
+          const ranked = candidates.map(x => ({ x, score: score(x) })).sort((a, b) => b.score - a.score);
+          // With several plausible products and no identity signal, guessing is worse than falling
+          // back to the visible page / generic reader.
+          if (ranked[0].score < 20 || (ranked[1] && ranked[0].score - ranked[1].score < 15 && ranked[0].score < 100)) { out.issues.push('embedded product data could not be matched to this page'); return null; }
+          return ranked[0].x;
         };
         if (data) for (const [k, p] of Object.entries(spec.state.paths)) {
           if (p.startsWith('*:')) {
-            const o = find(data, p.slice(2).split(','), 0); if (!o) continue;
+            const o = find(data, p.slice(2).split(',')); if (!o) continue;
             set('name', T(o.name || o.title));
-            const pr = typeof o.price === 'object' && o.price ? (o.price.value ?? o.price.amount ?? o.price.current ?? o.price.listPrice) : o.price;
-            set('price', num(pr));
+            set('price', priceOf(o));
             set('currency', T(o.currency || o.priceCurrency || (o.price && o.price.currency)));
             set('avail', av(o.availability ?? o.inStock ?? o.available ?? o.stockStatus ?? o.purchasable));
             set('sku', T(o.sku || o.id));
             const vs = o.variants || o.skus || o.options;
-            if (Array.isArray(vs) && vs.length) set('sizes', vs.slice(0, 40).map(v => ({ v: T(v.size || v.name || v.title || v.label), in: av(v.availability ?? v.inStock ?? v.available ?? v.stockStatus) !== 'out', sku: T(v.sku || v.id) })).filter(v => v.v));
+            if (Array.isArray(vs) && vs.length) {
+              let anyKnown = false;
+              const sizes = vs.slice(0, 40).map(v => {
+                const state = av(v.availability ?? v.inStock ?? v.available ?? v.stockStatus);
+                const qtyRaw = v.quantity ?? v.inventoryQuantity ?? v.stock;
+                const qty = qtyRaw == null ? NaN : +qtyRaw;
+                if (state || isFinite(qty)) anyKnown = true;
+                const known = !!(state || isFinite(qty));
+                const s = { v: T(v.size || v.name || v.title || v.label), in: state ? state === 'in' : qty > 0, known, sku: T(v.sku || v.id) };
+                const pr = priceOf(v); if (pr != null) s.price = pr;
+                return s;
+              }).filter(v => v.v);
+              // Variant labels with no stock information must not be reported as sold out.
+              if (anyKnown && sizes.length) set('sizes', sizes.filter(x => x.known).map(({ known, ...x }) => x));
+            }
           } else {
             const v = at(data, p);
             if (k === 'price') set('price', num(v)); else if (k === 'avail') set('avail', av(v)); else set(k, T(v));
@@ -136,6 +188,21 @@
       out.src = out.got.length ? spec.id + (out.got.length < 3 ? '+' + (g.src || 'page') : '') : (g.src || '');
     } else out.src = spec.id;
     if (!out.avail && out.sizes.length) out.avail = out.sizes.some(x => x.in) ? 'in' : 'out';
+    // Confidence is about agreement between independent sources, not just whether a value was found.
+    // A disagreement does not suppress an alert (a restock is time-sensitive); it is carried with the
+    // reading so the UI and diagnostics can say the sources disagreed.
+    if (g && spec.id !== 'generic') {
+      if (out.got.includes('price') && g.price != null) {
+        const known = [out.price, ...(out.sizes || []).map(s => s.price)].filter(x => x != null);
+        if (!known.some(x => Math.abs(x - g.price) <= Math.max(0.01, Math.abs(g.price) * 0.01))) out.issues.push('retailer and page prices disagree');
+      }
+      if (out.got.includes('avail') && g.avail && out.avail && g.avail !== out.avail) { out.issues.push('retailer and page stock readings disagree'); out.avail = g.avail; } // the visible page wins over embedded data
+    }
+    const ownKeyFacts = out.got.filter(k => k === 'price' || k === 'avail').length;
+    out.confidence = out.issues.length ? 'low'
+      : ownKeyFacts === 2 ? 'high'
+      : ownKeyFacts === 1 || (g && g.src === 'json-ld') ? 'medium'
+      : out.price != null || out.avail ? 'medium' : ''; // one source only: not a disagreement
     return out;
   }
 
@@ -148,6 +215,16 @@
     return own ? 'ok' : p.price != null || p.avail ? 'fallback' : 'none';
   }
 
-  const R = { RETAILERS, GENERIC, retailerFor, byId, readRetailer, health, hostOf };
+  // Exported for tests; readRetailer carries its own copy because it runs inside the page.
+  function availability(v) {
+    if (v === true) return 'in';
+    if (v === false) return 'out';
+    const x = String(v || '');
+    if (/out.?of.?stock|sold.?out|unavailable|not.?available|not.?in.?stock|discontinued|^false$/i.test(x)) return 'out';
+    if (/in.?stock|limited.?availability|available|limited|pre.?order|back.?order|^true$/i.test(x)) return 'in';
+    return '';
+  }
+
+  const R = { RETAILERS, GENERIC, retailerFor, byId, readRetailer, health, hostOf, availability };
   if (typeof module === 'object' && module.exports) module.exports = R; else root.MSR = R;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
