@@ -118,13 +118,24 @@ test('rate limits (429) back off and recover', async () => {
   await win.click('#nav [data-page=settings]');
   await win.selectOption('#optRBase', '15');
   await addTask('Busy', S.url + '/product/busy');
-  // A rate limit waits out the 5-minute block cool-down before the first retry.
-  await until(async () => /Rate limited by the site: retry 1\/8 in 5m/.test(await text(row('Busy'))), 15000, 'first retry');
-  await win.keyboard.press('Escape');
-  await win.click('#nav [data-page=tasks]');
-  await fetch(S.url + '/set?rateFails=0');
-  await row('Busy').locator('[data-r=re]').click(); // a refresh you ask for goes ahead and clears the retry count
-  await until(async () => /\$10\.00/.test(await text(row('Busy'))), 15000, 'recovered');
+  try {
+    // A rate limit waits out the 5-minute block cool-down before the first retry.
+    await until(async () => /Rate limited by the site: retry 1\/8 in 5m/.test(await text(row('Busy'))), 15000, 'first retry')
+      .catch(async e => { throw new Error(e.message + '; Busy shows: ' + (await text(row('Busy'))).replace(/\s+/g, ' ')); });
+    await win.keyboard.press('Escape');
+    await win.click('#nav [data-page=tasks]');
+    await fetch(S.url + '/set?rateFails=0');
+    await row('Busy').locator('[data-r=re]').click(); // a refresh you ask for goes ahead and clears the retry count
+    await until(async () => /\$10\.00/.test(await text(row('Busy'))), 15000, 'recovered');
+  } finally {
+    // If this test fails before its own Refresh, the 429 leaves 127.0.0.1 in a 5-minute host-wide cool-down and every later
+    // test that loads a page from the test shop times out behind it (one failure showed up as 14). End it either way.
+    await fetch(S.url + '/set?rateFails=0');
+    await win.keyboard.press('Escape').catch(() => {});
+    await win.click('#nav [data-page=dashboard]').catch(() => {});
+    await win.evaluate(() => document.querySelector('#health [data-hclear="127.0.0.1"]')?.click()).catch(() => {});
+    await win.click('#nav [data-page=tasks]').catch(() => {});
+  }
 });
 
 test('network errors retry with backoff', async () => {
