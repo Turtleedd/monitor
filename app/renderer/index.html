@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Multi-site Monitor</title>
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
-<link rel="stylesheet" href="ui.css?v=3.6.0">
+<link rel="stylesheet" href="ui.css?v=3.6.1">
 </head>
 <body>
 <nav id="nav" aria-label="Main">
@@ -48,8 +48,10 @@
      <select id="fSort" aria-label="Sort"><option value="prio">Sort: priority</option><option value="recent">Sort: recent activity</option><option value="name">Sort: name</option><option value="price">Sort: price</option></select>
      <label class="toggle"><input type="checkbox" id="fGroup"> Group by retailer</label>
     </div>
+    <button type="button" id="selTrouble" class="ghost" title="Select every shown task with an error, a pending or stopped retry, a hold, a Retry-After wait or a load spinning for over 20 seconds">Select problem tasks</button>
+    <button type="button" id="refreshShown" title="Reload every task shown (search and filters apply) together">Refresh all</button>
    </div>
-   <div class="bulkbar" id="bulkBar" hidden><b id="bulkN"></b><button data-bulk="pause">Pause</button><button data-bulk="resume">Resume</button><button data-bulk="delete" class="x">Delete…</button><span class="grow"></span><button data-bulk="none" class="ghost">Clear selection</button></div>
+   <div class="bulkbar" id="bulkBar" hidden><b id="bulkN"></b><button data-bulk="refresh" class="primary" title="Reload every selected task together. Clears their retry counts and stops hung loads.">Refresh</button><button data-bulk="pause">Pause</button><button data-bulk="resume">Resume</button><button data-bulk="delete" class="x">Delete…</button><span class="grow"></span><button data-bulk="none" class="ghost">Clear selection</button></div>
    <div class="tblwrap"><table class="tbl full mon"><thead><tr><th><input type="checkbox" id="selAll" aria-label="Select all shown"></th><th>Task</th><th>Retailer</th><th>Stock</th><th>Price</th><th>Last check</th><th>Status</th><th><span class="sr">Actions</span></th></tr></thead><tbody id="dashMon"></tbody></table></div>
   </div>
   <details class="box" id="tplBox"><summary>Templates <span class="sub" id="tplCount"></span></summary>
@@ -261,6 +263,7 @@
   <p class="sub" id="sendUrl" style="word-break:break-all"></p>
   <div id="sendList" class="sendlist"></div>
   <label class="field">New tasks to add <input id="sendNew" type="number" min="0" max="200" value="0" style="width:80px"></label>
+  <label class="toggle"><input type="checkbox" id="sendBurst" checked> All at once: every task loads the link together (skips site pacing; a site's Retry-After or cool-down still applies)</label>
   <label class="toggle"><input type="checkbox" id="sendAssist" checked> Queue + find product: each task waits in the queue if there is one, then looks for the product by keywords and gets Add to cart ready for your click</label>
   <p class="sub" id="sendMsg"></p>
   <div class="addrow dlgfoot end"><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">Send</button></div>
@@ -382,9 +385,9 @@
  </form>
 </div>
 <div id="toast" role="status"><span id="toastText"></span><button id="toastBtn">Undo</button></div>
-<script src="lib.js?v=3.6.0"></script>
-<script src="retailers.js?v=3.6.0"></script>
-<script src="ui.js?v=3.6.0"></script>
+<script src="lib.js?v=3.6.1"></script>
+<script src="retailers.js?v=3.6.1"></script>
+<script src="ui.js?v=3.6.1"></script>
 <aside id="solveDock" hidden aria-label="Solve panel">
  <div class="sdh"><b id="sdName">Solve</b><span id="sdCount" class="sub"></span><span class="grow"></span>
   <button id="sdPrev" title="Previous task" aria-label="Previous task">‹</button><button id="sdNext" title="Next task" aria-label="Next task">›</button>

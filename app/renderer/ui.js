@@ -44,8 +44,9 @@ const M = window.MSM; // lib.js: product reading, alert rules, retry backoff, PI
 // Screen (renderer) version. EVERY update bumps this, app/renderer/version.json and CHANGELOG.md together,
 // so the app can always say whether this copy is the latest or an old one. The app shell has its own
 // version (app/package.json, reported by the shell); version.json carries the latest of both.
-const RENDERER_VERSION = '3.6.0';
+const RENDERER_VERSION = '3.6.1';
 const VERSION_HISTORY = [
+  ['3.6.1', 'Send link, Open in all and Reload all now load every task together instead of queueing per site (a site\'s Retry-After and block cool-downs still apply). Tasks has a Refresh button for a selection, Refresh all, and Select problem tasks to pick the tasks having trouble reaching their site.'],
   ['3.6.0', 'Every task opens at once again, as before 3.2.1: no page pacing per site and no shared checks by default (each task loads its own page). Saved settings still on the old defaults (2 at once, 3s gap, shared checks on) switch over once; you can turn either back on in Settings. The built-in browser is the default engine again; CamouBrowser runs only if you pick it in Settings. App download needed.'],
   ['3.5.1', 'Updates reach you on restart: the screen\'s files are now requested by version, so a restart right after an update no longer keeps the previous screen from the browser cache for up to 10 minutes. Sites with pacing off also resume together after a cool-down instead of spread over 2 to 32 seconds. Screen update only.'],
   ['3.5.0', 'Same-site tasks load at once: page pacing (navigations at once, gap) is set per site in Settings → Retailers, for dedicated retailers and any other site your tasks use, including No limit / No gap. A site with pacing off gets all its tasks\' loads at once and their refreshes together. Pokémon Center has no app cap, pacing or session warning and defaults to no pacing. The host-wide 429/503 cool-down and minimum intervals are unchanged. Screen update only.'],
@@ -797,12 +798,18 @@ function paced(h) { const g = siteGapOf(h); if (h && g > 0 && isFinite(g)) HOST_
 // per site and still waits out a host cool-down and a Retry-After minimum, whether it is one task or a bulk action
 // (Reload all, Open in all, Send link, Resume on a selection, Grid, adding tasks). bypass = a single explicit action
 // on ONE task (your Refresh / Resume / typed address) that may skip those waits, as it always could.
-function gate(t, fn, manual, bypass) {
+// burst (3.6.1): loads you start for many tasks at once (Send link, Open in all, Reload all, Refresh on a selection) go
+// TOGETHER: they skip the per-site "navigations at once" / "gap" queue so every task reaches the site at the same moment.
+// They still wait out a host cool-down and a site's Retry-After, like any bulk action. Run them inside together(...).
+let BURST = 0;
+function together(fn) { BURST++; try { return fn(); } finally { BURST--; } }
+function gate(t, fn, manual, bypass, burst) {
+  burst = !!burst || BURST > 0;
   if (manual && bypass && inflight.has(t.id)) { try { fn(); } catch (e) {} return; } // your single load replaces the one in flight
   // Automatic load while this task is already loading (slot may have released at DOM-ready):
   // queue the latest request instead of dropping it — pump holds it until the load finishes
   // (or goes stale), so a retry/refresh can never be wedged away by a hung load.
-  const q = Q.find(x => x.t === t); if (q) { q.fn = fn; q.manual = q.manual || !!manual; q.bypass = q.bypass || !!bypass; } else Q.push({ t, fn, at: Date.now(), manual: !!manual, bypass: !!bypass });
+  const q = Q.find(x => x.t === t); if (q) { q.fn = fn; q.manual = q.manual || !!manual; q.bypass = q.bypass || !!bypass; q.burst = q.burst || burst; } else Q.push({ t, fn, at: Date.now(), manual: !!manual, bypass: !!bypass, burst });
   pump();
 }
 let pumpT = 0;
@@ -818,8 +825,8 @@ function pump() {
     if (!q.manual && (inflight.has(t.id) || (r.wv && r.st.state === 'loading' && r.t0 && now - r.t0 < ((+S.opts.timeout || 60) + 15) * 1000))) { q.wait = 'loading'; at = now + 1000; } // held, not dropped; a stale hung load stops holding it
     else if (!q.bypass && r.minUntil > now) { q.wait = 'cool'; at = r.minUntil; } // Retry-After minimum: no queued load (automatic OR bulk-manual) before it; only your single explicit action skips it
     else if (h && !q.bypass && coolLeft(h)) { q.wait = 'cool'; at = now + coolLeft(h); } // its site is cooling down after a block
-    else if (h && siteConcOf(h) && (busy[h] || 0) >= siteConcOf(h)) q.wait = 'site'; // picked up when one of them finishes (done → pump)
-    else if (h && HOST_NEXT[h] > now) { q.wait = 'site'; at = HOST_NEXT[h]; }
+    else if (h && !q.burst && siteConcOf(h) && (busy[h] || 0) >= siteConcOf(h)) q.wait = 'site'; // picked up when one of them finishes (done → pump)
+    else if (h && !q.burst && HOST_NEXT[h] > now) { q.wait = 'site'; at = HOST_NEXT[h]; } // a burst (together) skips the site's pacing queue
     if (q.wait) { if (at) wake = Math.min(wake, at); i++; continue; }
     Q.splice(i, 1);
     const prev = HOST_NEXT[h]; inflight.set(t.id, now); if (h) { busy[h] = (busy[h] || 0) + 1; paced(h); }
@@ -879,6 +886,33 @@ function refresh(t, paced) {
   if (r.deferred) return materializeTask(t, 'you pressed Refresh', true, !paced); // through gate/pacing, not a bare load
   const go = () => { if (!r.wv) return load(t, true); try { r.wv.reload(); } catch (e) { return load(t, true); } };
   paced ? gate(t, go, true) : go();
+}
+// Refresh several tasks at once (Tasks → select → Refresh, Refresh all shown, Reload all). One task = its own Refresh
+// (an explicit single action that skips waits). Several = a burst: they all reload together, skipping the per-site
+// pacing queue, and each one's retry count / gave-up state / hung load is reset. A site's Retry-After or a block
+// cool-down still holds those tasks; the log says how many and for how long (a single Refresh or Clear cool-down skips it).
+function refreshMany(ts, why) {
+  ts = ts.filter(t => rt[t.id]); if (!ts.length) return { sent: 0, held: 0, paused: 0 };
+  if (ts.length === 1 && !why) { const ok = refresh(ts[0]) !== false; return { sent: ok ? 1 : 0, held: 0, paused: ok ? 0 : 1 }; }
+  const paused = [], sent = [];
+  together(() => { for (const t of ts) { const r = rt[t.id];
+    if (r.st.state === 'loading' && r.wv) { try { r.wv.stop(); } catch (e) {} r.t0 = 0; r.loadActive = false; done(t); } // a hung load: stop it so the refresh starts clean
+    if (refresh(t, true) === false) paused.push(t); else sent.push(t); } });
+  const now = Date.now(), held = sent.filter(t => Q.some(q => q.t === t && q.wait === 'cool'));
+  const longest = held.reduce((m, t) => Math.max(m, rt[t.id].minUntil || 0, now + coolLeft(taskHost(t))), now);
+  const n = x => x + ' task' + (x === 1 ? '' : 's');
+  const msg = (why || 'Refreshing') + ' ' + n(sent.length - held.length) + ' together' +
+    (held.length ? '; ' + n(held.length) + (held.length === 1 ? ' waits' : ' wait') + " for the site's Retry-After or a block cool-down (up to " + M.dur(Math.ceil((longest - now) / 1000)) + '): press Refresh on one task, or Clear cool-down in Settings → Retailers, to skip it' : '') +
+    (paused.length ? '; ' + n(paused.length) + ' paused with the browser closed (Resume to load)' : '');
+  log(null, msg, !!(held.length || paused.length));
+  return { sent: sent.length - held.length, held: held.length, paused: paused.length, msg };
+}
+window.msmRefreshMany = ids => refreshMany(S.tasks.filter(t => ids.includes(t.id)), ids.length > 1 ? 'Refreshing' : undefined); // for tests
+// A task that is having trouble reaching its site: an error, a retry pending or given up, a hold (robot check, block,
+// sign-in), a Retry-After wait, or a page load that has been spinning for over 20 seconds.
+function troubled(t) {
+  const r = rt[t.id]; if (!r || t.paused) return false; const s = r.st || {}, now = Date.now();
+  return !!(s.err || s.captcha || r.hold || r.gaveUp || r.retryAt > now || r.minUntil > now || (s.state === 'loading' && r.t0 && now - r.t0 > 20000));
 }
 
 // ---------- computer offline / back online ----------
@@ -1480,12 +1514,15 @@ document.addEventListener('change', e => {
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-bulk]'); if (!b) return;
   const ts = S.tasks.filter(t => SEL.has(t.id)), k = b.dataset.bulk;
+  if (k === 'refresh') refreshMany(ts);
   if (k === 'pause') { ts.filter(t => !t.paused).forEach(pauseTask); log(null, `Paused ${ts.length} task${ts.length === 1 ? '' : 's'}`); }
   if (k === 'resume') { ts.forEach(t => { if (rt[t.id]?.hold) unhold(t); else if (t.paused) resumeTask(t, ts.length > 1); }); log(null, `Resumed ${ts.length} task${ts.length === 1 ? '' : 's'}`); }
   if (k === 'delete' && ts.length && confirm(`Delete ${ts.length} task${ts.length === 1 ? '' : 's'}? Their browser profiles are cleared after a few seconds unless you press Undo.`)) removeMany(ts);
   if (k === 'none' || k === 'delete') SEL.clear();
   draw();
 });
+$('selTrouble').onclick = () => { const L = shownTasks(S.tasks).filter(troubled); SEL.clear(); L.forEach(t => SEL.add(t.id)); if (!L.length) log(null, 'No task is having trouble reaching its site right now'); draw(); };
+$('refreshShown').onclick = () => { const L = shownTasks(S.tasks).filter(t => t.url); if (L.length) refreshMany(L, 'Refreshing all shown:'); draw(); };
 
 function paint() {
   leaderCache = new Map();
@@ -2546,16 +2583,18 @@ $('sendNew').oninput = sendWarn;
 $('sendForm').onsubmit = e => {
   if (e.submitter?.value === 'cancel' || !sendCtx) return;
   const p = sendPlan(), names = [];
-  const queueFind = $('sendAssist')?.checked !== false;
+  const queueFind = $('sendAssist')?.checked !== false, burst = $('sendBurst')?.checked !== false;
+  (burst ? together : f => f())(() => {
   const skipped = [];
   for (const id of p.ids) { const t = S.tasks.find(x => x.id === id); if (!t) continue;
     if (!queueFind && t.paused) { skipped.push(t.name); continue; } // a paused task is not loaded by a bulk action (deferred or not), so the link is not "sent" to it: Resume it first. (With the queue/find option the link wakes the task up, see armLinkTask.)
     const old = t.url;
     if (queueFind) armLinkTask(t, sendCtx.url); else { t.url = sendCtx.url; if (rt[t.id]) rt[t.id].st.live = ''; }
     if (rt[t.id]) addressMoved(t, old);
-    if (rt[t.id]?.deferred) materializeTask(t, 'link received', true); else gate(t, () => load(t, true), true); names.push(t.name); } // paced per site and waiting out cool-downs, so a link doesn't reach the site from every task at once
+    if (rt[t.id]?.deferred) materializeTask(t, 'link received', true); else gate(t, () => load(t, true), true); names.push(t.name); } // together (burst) unless unticked; waits out cool-downs and Retry-After either way
   if (skipped.length) log(null, `Link not sent to ${skipped.length} paused task${skipped.length === 1 ? '' : 's'} (${skipped.slice(0, 5).join(', ')}${skipped.length > 5 ? '…' : ''}): resume ${skipped.length === 1 ? 'it' : 'them'} first`, true);
   for (let i = 0; i < p.fresh; i++) { const t = add((p.site || 'Link') + ' link', sendCtx.url, 0, 'Links', queueFind ? 'assist' : undefined); if (t) { if (queueFind) armLinkTask(t, sendCtx.url); names.push(t.name); } }
+  }); // burst: every task reaches the site together (no per-site pacing queue); cool-downs and Retry-After still apply
   save();
   if (names.length) log(null, `Sent a link to ${names.length} task${names.length === 1 ? '' : 's'}`);
   draw(); sendCtx = null;
@@ -3117,8 +3156,8 @@ function dupTask(t) {
 // Bulk loads take turns per site (pacing + gap), so Reload all / sending every task to one address
 // doesn't hit a site from every task in the same instant.
 // A bulk action is never a way around a host cool-down or a Retry-After minimum: those waits are only skipped by your single explicit Refresh on one task.
-$('allForm').onsubmit = e => { e.preventDefault(); const u = norm($('allUrl').value); if (!u) return; S.tasks.forEach(t => { if (t.paused) return; const old = t.url; t.url = u; if (rt[t.id]) { rt[t.id].st.live = ''; addressMoved(t, old); } if (rt[t.id]?.deferred) materializeTask(t, 'sent to a new address', true); else gate(t, () => load(t, true), true); }); save(); $('allUrl').value = ''; };
-$('reloadAll').onclick = () => S.tasks.forEach(t => refresh(t, true));
+$('allForm').onsubmit = e => { e.preventDefault(); const u = norm($('allUrl').value); if (!u) return; together(() => S.tasks.forEach(t => { if (t.paused) return; const old = t.url; t.url = u; if (rt[t.id]) { rt[t.id].st.live = ''; addressMoved(t, old); } if (rt[t.id]?.deferred) materializeTask(t, 'sent to a new address', true); else gate(t, () => load(t, true), true); })); save(); $('allUrl').value = ''; };
+$('reloadAll').onclick = () => refreshMany(S.tasks.filter(t => t.url), 'Reload all:');
 for (const [id, k] of [['optSound', 'sound'], ['optNotify', 'notify'], ['optOpen', 'open']]) {
   $(id).checked = !!S.opts[k];
   $(id).onchange = async () => { S.opts[k] = $(id).checked; save(); if (k === 'notify' && S.opts.notify && Notification.permission === 'default') await Notification.requestPermission(); if (k === 'sound' && S.opts.sound) { try { actx = actx || new AudioContext(); await actx.resume(); } catch (e) {} } };

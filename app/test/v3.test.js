@@ -169,8 +169,8 @@ test('queue-to-cart: a received link waits in the queue, finds the product, Add 
 
 test('version status: app + screen versions and history are shown, offline never claims latest', async () => {
   const v = await win.evaluate(() => window.msmVersion());
-  assert.equal(v.renderer, '3.6.0');
-  assert.match(await win.locator('#ver').innerText(), /Screen 3\.6\.0/);
+  assert.equal(v.renderer, '3.6.1');
+  assert.match(await win.locator('#ver').innerText(), /Screen 3\.6\.1/);
   await win.click('#nav [data-page=settings]');
   if (!(await win.locator('#verBox').evaluate(d => d.open))) await win.click('#verBox > summary'); // version history is collapsed by default
   assert.match(await win.locator('#verHistory').innerText(), /3\.2\.3/);

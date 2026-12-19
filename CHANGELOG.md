@@ -2,6 +2,11 @@
 
 ## Desktop app
 
+### 3.6.1 bulk actions load together + Refresh on a selection (screen update)
+- **Send link loads every task at once.** Send link to tasks, Open in all and Reload all skip the per-site pacing queue ("navigations at once" / "gap"), so every task reaches the site at the same moment. The Send dialog has **All at once** (on by default); untick it to let a paced site take turns. A site's `Retry-After` and block cool-downs still apply to these bulk actions, as before.
+- **Refresh several tasks.** Tasks → tick tasks (or Select all) → **Refresh** in the selection bar reloads them all together, resets their retry count and gave-up state, and stops a hung load first. **Refresh all** reloads every task shown (search and filters apply). **Select problem tasks** ticks every task with an error, a pending or stopped retry, a hold, a `Retry-After` wait or a load spinning for over 20 seconds. The log says how many tasks are still waiting on a site's `Retry-After`/cool-down and for how long: Refresh on one task, or Clear cool-down, skips it.
+- **Measured** (local test site set to 1 at once with a 5s gap): Send link to 8 tasks 0.00s first-to-last request (17s for 4 tasks with All at once unticked); Refresh on 8 selected tasks 0.01s; Send link to 30 new tasks 1.2s (browser start-up). `node test/send-bench.js N send|send-new|send-paced|refresh on|off` reproduces; `test/bulk.test.js` covers it.
+
 ### 3.6.0 every task opens at once again (app + screen: download the new app)
 - **Defaults back to "all at once"** (as before 3.2.1): no per-site pacing (was 2 at once, 3s gap) and shared checks off (same-product duplicates each load their own page). Saved settings still on the old defaults switch over once (`loadAll360`); custom pacing values are kept. Both can be turned back on in Settings.
 - **Built-in browser is the default engine.** CamouBrowser (Camoucat) runs only when chosen in Settings → Browser engine; the shell enforces this (`camou-info` reports `forced: 'electron'` unless `opts.engine === 'camou'`), so an older screen can't pick it automatically. The Windows zip is built on Linux, so Camoucat's native module (impit) was the Linux one and every CamouBrowser task failed with "couldn't load native bindings"; this project doesn't maintain the anti-detect engine. The shell also no longer queues Camoucat launches 4 at a time.
