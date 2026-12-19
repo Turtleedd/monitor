@@ -20,12 +20,29 @@ const storeFile = () => path.join(app.getPath('userData'), 'tasks.json');
 // Present as regular Chrome so sites (Google sign-in included) treat tasks like a normal browser.
 const chromeUA = () => app.userAgentFallback.replace(/\s(Electron|multi-site-monitor)\/\S+/gi, '');
 
-const sessions = new Set();
-app.on('session-created', s => { s.setUserAgent(chromeUA()); sessions.add(s); if (proxy.on) applyProxy(s).catch(() => {}); guard(s); });
-// Save every task's cookies and local storage to disk often, so logins survive a crash or forced quit. (Sites keep
-// sign-in tokens in local storage too, which Chromium otherwise writes only now and then.)
-const flush = () => Promise.all([...sessions].map(s => { try { s.flushStorageData(); } catch (e) {} return s.cookies.flushStore().catch(() => {}); }));
-setInterval(flush, 5000);
+const sessions = new Map(); // session -> last activity (ms); only live/recent sessions are flushed on the timer
+const allSessions = new Set(); // every session ever created: proxy changes and quit-flush must reach closed-but-reusable task sessions too
+app.on('session-created', s => { s.setUserAgent(chromeUA()); sessions.set(s, Date.now()); allSessions.add(s); if (proxy.on) applyProxy(s).catch(() => {}); guard(s); });
+// Save task cookies and local storage to disk often, so logins survive a crash or forced quit. (Sites keep
+// sign-in tokens in local storage too, which Chromium otherwise writes only now and then.) Flushing every
+// session that ever existed every 5s was main-process churn with many tasks: the timer now flushes only
+// sessions with a live webContents or activity in the last minute, a few at a time (staggered), and drops
+// closed ones. Quit still flushes everything.
+const flushOne = s => { try { s.flushStorageData(); } catch (e) {} return s.cookies.flushStore().catch(() => {}); };
+const flush = () => Promise.all([...allSessions].map(flushOne)); // quit: everything, including sessions dropped from the timer map
+const flushQueued = new Set();
+setInterval(() => {
+  const live = new Set(webContents.getAllWebContents().filter(w => !w.isDestroyed()).map(w => w.session));
+  const now = Date.now(), due = [];
+  for (const [s, at] of sessions) {
+    if (live.has(s)) { sessions.set(s, now); due.push(s); }
+    else if (now - at < 60000) due.push(s);
+    else sessions.delete(s); // closed and quiet: stop flushing it (its data was flushed while live/recent, and quit flushes the rest)
+  }
+  // Stagger: flush every due session, but in chunks of 4 every 250ms, so 50 tasks don't flush in one burst
+  // (each live/recent session still flushes about every 5s, as before).
+  due.forEach((s, i) => { if (flushQueued.has(s)) return; flushQueued.add(s); setTimeout(() => { flushQueued.delete(s); flushOne(s); }, Math.floor(i / 4) * 250); }); // dedup: timers never accumulate for one session
+}, 5000);
 // Quitting waits (up to 3 seconds) for the last cookie write, so a sign-in made just before closing the app is kept.
 let flushedForQuit = false;
 app.on('before-quit', e => {
@@ -59,13 +76,27 @@ function guard(s) {
     s.setPermissionCheckHandler((wc, perm) => ALLOW.has(perm));
     s.setDevicePermissionHandler(() => false);
     const started = new Map();
-    s.webRequest.onSendHeaders(d => { started.set(d.id, d.timestamp); });
+    s.webRequest.onSendHeaders(d => { started.set(d.id, d.timestamp); sessions.set(s, Date.now()); });
+    // Main-frame Retry-After (429/503/403): the renderer must never retry before the site's own delay.
+    // Only that one header is read/forwarded; cb({}) always, or the load would hang.
+    s.webRequest.onHeadersReceived((d, cb) => {
+      try {
+        if (d.resourceType === 'mainFrame') {
+          const h = d.responseHeaders || {}, k = Object.keys(h).find(x => x.toLowerCase() === 'retry-after');
+          const ra = k ? String(Array.isArray(h[k]) ? h[k][0] : h[k]).slice(0, 100) : '';
+          const m = { id, url: d.url, code: d.statusCode, retryAfter: ra, at: Date.now(), webContentsId: d.webContentsId };
+          netOf(id).main = { ...(netOf(id).main || {}), ...m };
+          if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('net-main', m);
+        }
+      } catch (err) {}
+      cb({});
+    });
     s.webRequest.onCompleted(d => {
       const n = netOf(id), t0 = started.get(d.id); started.delete(d.id);
       n.requests++; if (d.fromCache) n.cached++;
       const c = d.statusCode; if (c < 300) n.ok++; else if (c < 400) n.redirects++; else if (c === 429) n.limited++; else if (c < 500) n.client++; else n.server++;
       if (t0 && !d.fromCache) { n.ms += d.timestamp - t0; n.timed++; }
-      if (d.resourceType === 'mainFrame') n.main = { at: Date.now(), code: c, ms: t0 ? Math.round(d.timestamp - t0) : null, ip: d.ip || '', cached: !!d.fromCache };
+      if (d.resourceType === 'mainFrame') n.main = { ...(n.main && n.main.url === d.url ? n.main : {}), at: Date.now(), url: d.url, code: c, ms: t0 ? Math.round(d.timestamp - t0) : null, ip: d.ip || '', cached: !!d.fromCache };
     });
     s.webRequest.onErrorOccurred(d => {
       const n = netOf(id); started.delete(d.id);
@@ -195,7 +226,8 @@ ipcMain.handle('store-load', () => {
   for (const f of [storeFile(), storeFile() + '.bak']) { try { const t = fs.readFileSync(f, 'utf8'); JSON.parse(t); return t; } catch (e) {} }
   return null;
 });
-ipcMain.handle('store-save', (e, text) => { if (!trusted(e)) return false;
+function writeStore(e, text) {
+  if (!trusted(e)) return false;
   if (typeof text !== 'string' || text.length >= 2e6) return false;
   try { JSON.parse(text); } catch (err) { return false; } // never write something that can't be read back
   const f = storeFile(), tmp = f + '.tmp';
@@ -203,7 +235,10 @@ ipcMain.handle('store-save', (e, text) => { if (!trusted(e)) return false;
   if (fs.existsSync(f) && parses(f)) fs.copyFileSync(f, f + '.bak');
   fs.renameSync(tmp, f);
   return true;
-});
+}
+ipcMain.handle('store-save', writeStore);
+// Synchronous variant for critical saves / page hide / unload, where an async invoke might not land before quit.
+ipcMain.on('store-save-sync', (e, text) => { e.returnValue = writeStore(e, text); });
 // ---------- solve window: one task's live page in its own window (for a second monitor) ----------
 // It shows a live picture of the task's own page and passes your mouse and keyboard to that page, so you solve the check
 // (or press the button) yourself, in the task's own browser and session. Nothing is answered or clicked for you.
@@ -427,7 +462,7 @@ function proxyRules(p) {
 }
 const isTaskSession = s => s !== session.defaultSession;
 async function applyProxy(s) { await s.setProxy(proxy.on && proxy.host ? proxyRules(proxy) : { mode: 'direct' }); }
-async function applyAll() { await Promise.all([...sessions].filter(isTaskSession).map(s => applyProxy(s).catch(() => {}))); }
+async function applyAll() { await Promise.all([...allSessions].filter(isTaskSession).map(s => applyProxy(s).catch(() => {}))); } // closed task sessions keep the proxy setting for when they reopen
 function checkProxy(p) {
   const errs = [];
   if (!['http', 'https', 'socks5'].includes(p.type)) errs.push('Pick HTTP, HTTPS or SOCKS5.');
@@ -496,7 +531,7 @@ async function testProxy(c) {
     req.on('response', r => { r.on('data', () => {}); r.on('end', () => {}); end(r.statusCode === 407 ? { ok: false, msg: 'The proxy rejected the username or password (407).' } : { ok: r.statusCode < 500, code: r.statusCode, msg: r.statusCode < 500 ? 'Connected through the proxy.' : `The proxy answered with an error (${r.statusCode}).` }); });
     req.on('error', err => { const code = (String(err.message).match(/ERR_[A-Z_]+/) || [''])[0]; end({ ok: false, code, msg: PROXY_ERR[code] || 'Connection failed: ' + err.message }); });
     req.end();
-  }).finally(() => { sessions.delete(s); });
+  }).finally(() => { sessions.delete(s); allSessions.delete(s); }); // throwaway proxy-test session: no registry leak
 }
 ipcMain.handle('proxy-test', async (e, c) => {
   const r = await testProxy(c).catch(err => ({ ok: false, msg: err.message }));
@@ -521,7 +556,7 @@ function camouNet(id, ev) {
     n.requests++; const c = ev.status;
     if (c < 300) n.ok++; else if (c < 400) n.redirects++; else if (c === 429) n.limited++; else if (c < 500) n.client++; else n.server++;
     if (ev.ms != null) { n.ms += ev.ms; n.timed++; }
-    if (ev.main) n.main = { at: Date.now(), code: c, ms: ev.ms != null ? Math.round(ev.ms) : null, ip: '', cached: false };
+    if (ev.main) n.main = { at: Date.now(), url: ev.url || '', code: c, retryAfter: ev.retryAfter || '', ms: ev.ms != null ? Math.round(ev.ms) : null, ip: '', cached: false };
   } else if (ev.kind === 'failed') {
     n.requests++; n.failed++; n.errors[ev.error] = (n.errors[ev.error] || 0) + 1;
     n.lastError = { at: Date.now(), error: ev.error, main: !!ev.main, host: '' };

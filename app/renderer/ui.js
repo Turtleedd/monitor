@@ -12,7 +12,15 @@ const BLOCK_COOLDOWN = 300000; // 5 min pause after a blocked page
 // Host-wide cool-down: host -> { n, until }. Every task on that host waits it out together, and repeat blocks make
 // the wait longer (same shape as per-task retry backoff), so a few tasks on one site don't keep re-triggering it
 // while each discovers the block on its own.
-const HOST_BLOCK = {};
+const HOST_BLOCK = (() => { // restored below once localStorage is safe to read; a restart during a restriction must not dogpile the site
+  try { const x = JSON.parse(localStorage.getItem('msmHostBlock') || '{}'); const now = Date.now(), out = {};
+    if (x && typeof x === 'object') for (const h of Object.keys(x).slice(0, 200)) { const r = x[h];
+      if (!r || !isFinite(r.until) || !isFinite(r.at)) continue;
+      if (!(r.until > now) && now - r.until > 3600000) continue; // expired long ago: prune (recent ones kept for escalation)
+      out[h] = { n: Math.max(0, Math.min(20, +r.n || 0)), at: Math.min(r.at, now), until: Math.min(r.until, now + 6 * 3600000) }; }
+    return out; } catch (e) { return {}; }
+})();
+const saveHostBlock = () => { try { localStorage.setItem('msmHostBlock', JSON.stringify(HOST_BLOCK)); } catch (e) {} };
 const HOST_QUIET = 3600000; // an hour with no block on a host after its last cool-down: the next one starts again at 5 min
 // Task identity colours: muted, and shown only in a task's own pane header (never in status tables).
 const COLORS = ['#7f9fd1','#c98f7a','#7fb3a2','#c2a774','#9d9cc8','#8db37f','#c48ea3','#78a6c2','#c29a74','#9fb27a','#76adb0','#ad94c0','#bdb075','#c08888','#82b796','#8a93a3'];
@@ -27,8 +35,9 @@ const M = window.MSM; // lib.js: product reading, alert rules, retry backoff, PI
 // Screen (renderer) version. EVERY update bumps this, app/renderer/version.json and CHANGELOG.md together,
 // so the app can always say whether this copy is the latest or an old one. The app shell has its own
 // version (app/package.json, reported by the shell); version.json carries the latest of both.
-const RENDERER_VERSION = '3.4.0';
+const RENDERER_VERSION = '3.4.1';
 const VERSION_HISTORY = [
+  ['3.4.1', 'Multi-task and Pokémon Center optimization: same-product duplicates share the leader check without opening a browser or making a request until an alert or you open them; load slots release at DOM-ready; 401/403/429/503/5xx/404 responses are told apart and Retry-After is honoured; host cool-downs survive restart; Pokémon Center pacing floors cannot be overridden below the site-safe minimum. App download needed for the shell parts.'],
   ['3.4.0', 'Lean cleanup and premium redesign: calmer graphite interface, grouped settings, and a focused Dashboard/Tasks flow. Agent & automation, Analytics and X Drop alerts removed. CamouBrowser and built-in browser engines, Grid, Solve panel and checkout assistance all stay. Manual Add to cart can no longer click Buy now. App download needed for the shell parts.'],
   ['3.3.0', 'Agent & automation: Playwright connect_over_cdp mode (MSM_AGENT_PORT), handoff webhook, config export/import, structured session log, robots.txt respect in the finder crawl, optional ad/tracker blocking, consistency self-test, and sensitive IPC restricted to the app UI. App download needed for the shell parts.'],
   ['3.2.4', 'Claude Code review fixes: no false browser-configuration alerts from pane zoom, embedded product matching cannot pick a substring recommendation or a variant, single-source readings are not flagged as disagreements, and a chosen variant dropping out of a reading no longer fires false alerts.'],
@@ -60,9 +69,43 @@ for (const k of ['feed', 'robots', 'adblock', 'webhook']) delete S.opts?.[k];
 try { ['feedSeen', 'msmSessionLog'].forEach(k => localStorage.removeItem(k)); } catch (e) {}
 S.opts = Object.assign({ retry: { base: 30, max: 600, limit: 8 }, lockAfter: 0, concurrency: 0, siteConc: 2, siteGap: 3, maxRun: 16, freePaused: true, share: true, solveDock: true, solveW: 0, timeout: 60, templates: [], view: { sort: 'prio', group: false }, rset: {}, nk: {}, shop: null, debug: false, sound: false, notify: false, open: true, every: 0, zoom: 1, gridCols: 0, gridScale: 'fit', peekScale: 'fit' }, S.opts);
 const rt = {}; // runtime state per task id (not saved)
-const save = () => { const j = JSON.stringify({ tasks: S.tasks.map(({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio, start, stop, retailer, variant, autoName, okAt, hint, mute, ckMax, envRef }) => ({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio, start, stop, retailer, variant, autoName, okAt, hint, mute, ckMax, envRef })), opts: S.opts }); try { if (API.save) API.save(j); localStorage.setItem(KEY, j); } catch (e) {} };
-if (repairedIds) save();
+// Saving the whole state (JSON + IPC + localStorage) on every navigation/reading was a hot path with
+// many tasks. Only those hot paths coalesce (saveSoon, flushed within 300ms); save() — every user
+// action (add/edit/delete, templates, sort, settings) and critical moment — writes immediately, so
+// what the UI shows is what is on disk. Synchronous IPC is reserved for unload, where an async write
+// might not land before quit; using it for ordinary saves can stall the renderer against the shell.
+let saveDirty = false, saveT = 0, saveSeq = 0;
+const saveNow = sync => {
+  clearTimeout(saveT); const seq = ++saveSeq;
+  const j = JSON.stringify({ tasks: S.tasks.map(({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio, start, stop, retailer, variant, autoName, okAt, hint, mute, ckMax, envRef }) => ({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio, start, stop, retailer, variant, autoName, okAt, hint, mute, ckMax, envRef })), opts: S.opts });
+  let local = false; try { localStorage.setItem(KEY, j); local = true; } catch (e) {} // backup first, in its own try: a shell failure must not skip it
+  const doneSave = ok => { if (ok && seq === saveSeq) saveDirty = false; }; // dirty clears only once the write actually lands, and only for the newest save
+  try {
+    if (sync && API.saveSync) { API.saveSync(j); doneSave(true); }
+    else if (API.save) { const p = API.save(j); if (p && p.then) p.then(() => doneSave(true), () => doneSave(local)); else doneSave(true); }
+    else doneSave(local);
+  } catch (e) { // sync IPC threw: fall back to the async write instead of losing the save
+    try { const p = API.save && API.save(j); if (p && p.then) p.then(() => doneSave(true), () => doneSave(local)); else doneSave(local); } catch (e2) { doneSave(local); }
+  }
+};
+const save = sync => saveNow(!!sync); // save(true): synchronous flush when the shell supports it (critical moments); older shells: async
+const saveSoon = () => { saveDirty = true; clearTimeout(saveT); saveT = setTimeout(() => saveNow(false), 300); };
+addEventListener('beforeunload', () => saveNow(true)); addEventListener('pagehide', () => saveNow(true)); // always flush on unload: coalesced state may not have landed
+document.addEventListener('visibilitychange', () => { if (document.hidden && saveDirty) saveNow(false); });
+if (repairedIds) save(true);
 const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return ''; } };
+// Per-task cached metadata (host / retailer / product key), keyed by the exact url+hint it was
+// computed from, so navigation or a settings/task change can never serve a stale value.
+function metaOf(t) {
+  const r = rt[t.id];
+  const url = (r?.deferred ? t.url : r?.st?.live) || t.url || '', hint = t.hint || ''; // a deferred task has no live page: its saved url is the truth, never a stale live one
+  if (r?.meta && r.meta.url === url && r.meta.hint === hint) return r.meta;
+  let pk = ''; try { const x = new URL(url); pk = (x.hostname.replace(/^www\./, '') + x.pathname.replace(/\/+$/, '')).toLowerCase(); } catch (e) {}
+  const m = { url, hint, host: host(url), retailer: MSR.retailerFor(url, hint), productKey: pk };
+  if (r) r.meta = m;
+  return m;
+}
+const hostOfTask = t => metaOf(t).host;
 if (!S.opts.shop) S.opts.shop = { country: typeof S.opts.region === 'string' ? S.opts.region : '', zip: '', cur: '' }; // 3.0: one place for country, postcode, currency
 const NK = { stock: 'Restock and availability', price: 'Price changes', need: 'Needs you (robot checks, sign-in, holds)', fail: 'Task failures', network: 'Network problems', crash: 'Browser crashes', integration: 'Retailer integration problems' };
 const nkOn = k => S.opts.nk[k] !== false && !(k === 'integration' && S.opts.nk[k] == null); // integration notices are quiet unless switched on
@@ -121,6 +164,9 @@ function note(t, text, kind) {
 let histId = null;
 
 // ---------- status ----------
+let OFFLINE = !navigator.onLine; // declared here: label() reads it; listeners are with the retry code below
+let leaderCache = null; // per-paint leader map: label() is called for every row, leaderOf is O(n) each
+const leaderCached = t => leaderCache ? (leaderCache.has(t.id) ? leaderCache.get(t.id) : leaderCache.set(t.id, leaderOf(t)).get(t.id)) : leaderOf(t);
 function label(t) {
   const s = rt[t.id]?.st || {};
   if (!t.url) return ['', 'Empty'];
@@ -128,7 +174,10 @@ function label(t) {
   if (r?.hold) return r.hold.cleared ? ['warn', 'Step cleared: press Resume'] : ['bad', 'Paused for you: ' + r.hold.why];
   if (s.captcha) return ['bad', 'Needs you: ' + s.captcha];
   if (t.paused) return ['', r && !r.wv ? 'Paused (browser closed)' : 'Paused'];
+  if (r?.deferred) { const ld = leaderCached(t); return ['ok', ld ? `Shared check · checked by ${ld.name} (browser opens on alert or Open)` : 'Shared check · waiting for its leader']; }
   if (s.state === 'parked') return ['', `Saved: waiting for a free browser (app limit ${maxRun()})`];
+  if (OFFLINE && (r?.retryWhy || s.err)) return ['warn', `${r?.retryWhy || s.err} — waiting for the connection to come back`]; // no retry is booked while offline; any Retry-After minimum is kept internally, not counted down
+  if (r?.gaveUp) return ['bad', `${r.retryWhy || 'Error'} — stopped retrying; press Refresh to try again`];
   if (r?.retryAt > Date.now()) return ['warn', `${r.retryWhy || 'Error'}: retry ${r.fails}/${retryLimit() || '∞'} in ${M.dur((r.retryAt - Date.now()) / 1000)}`];
   if (s.need) return ['warn', s.need];
   const q = Q.find(x => x.t === t), cl = hostLeft(s.live || t.url);
@@ -137,7 +186,7 @@ function label(t) {
   if (q) return ['load', q.wait === 'site' ? `Waiting: pacing loads on ${taskHost(t)}` : 'Waiting for a free loading slot'];
   if (s.err) return ['bad', 'Error: ' + s.err];
   if (s.stage === 'queue') return ['warn', 'In queue · holding your place' + (r?.queueSince ? ` (${M.dur((Date.now() - r.queueSince) / 1000)})` : '')];
-  if (s.stage === 'product' && r?.wv) { const ld = leaderOf(t); if (ld) return ['ok', `On product page · checked by ${ld.name}`]; }
+  if (s.stage === 'product' && r?.wv) { const ld = leaderCached(t); if (ld) return ['ok', `On product page · checked by ${ld.name}`]; }
   if (s.stage && STAGES[s.stage]) return STAGES[s.stage];
   if (s.signin) return ['warn', 'Sign-in page'];
   if (s.state === 'loading') return ['load', 'Loading'];
@@ -188,7 +237,7 @@ function build(t, mine) { // mine: a task you just added, so its first load does
   <div class="stage"></div>`;
   const url = el.querySelector('.url'), ev = el.querySelector('.every'), zm = el.querySelector('.zoom');
   url.value = t.url; ev.value = String(t.every || 0); zm.value = String(t.zoom || 1);
-  el.querySelector('form').onsubmit = e => { e.preventDefault(); const u = norm(url.value); if (u) { t.url = u; save(); load(t, true); } url.blur(); };
+  el.querySelector('form').onsubmit = e => { e.preventDefault(); const u = norm(url.value); if (u) { t.url = u; if (rt[t.id]) rt[t.id].st.live = ''; save(); if (rt[t.id]?.deferred) materializeTask(t, 'you typed an address', true); else load(t, true); } url.blur(); };
   url.onfocus = () => url.select();
   ev.onchange = () => { t.every = +ev.value; save(); arm(t); draw(); };
   zm.onchange = () => { t.zoom = +zm.value; save(); applyZoom(t); };
@@ -210,7 +259,10 @@ function build(t, mine) { // mine: a task you just added, so its first load does
   el.querySelector('.nm').onclick = () => { if (document.body.classList.contains('gridview')) openTask(t.id); };
   panes.appendChild(el);
   rt[t.id] = { el, st: {}, wv: null };
-  gate(t, () => load(t), mine);
+  // Same-product coalescing: a monitor-only duplicate of a healthy/designated leader does not
+  // open a browser or load the page at startup. It takes the leader's readings/alerts and
+  // materializes its own browser on alert/Open/Refresh/assist/leader loss (see reconcileShared).
+  if (shouldDefer(t, true)) deferTask(t); else gate(t, () => load(t), mine);
   arm(t);
 }
 // ---------- per-task browser identity (fingerprint variety) ----------
@@ -243,8 +295,10 @@ function identScript(c) {
 }
 // Applied on every navigation (Settings → Performance → Vary each task's browser fingerprint).
 function applyIdent(t) {
-  const w = rt[t.id]?.wv; if (!w || S.opts.unique === false || ENGINE === 'camou') return; // CamouBrowser draws its own identity
-  try { w.executeJavaScript(`(${identScript.toString()})(${JSON.stringify(identityFor(t))})`).catch(() => {}); } catch (e) {}
+  const r = rt[t.id], w = r?.wv; if (!w || S.opts.unique === false || ENGINE === 'camou') return; // CamouBrowser draws its own identity
+  // Script string is stable per task: build it once; injection is idempotent per page (__msmIdent).
+  if (!r.identJs) r.identJs = `(${identScript.toString()})(${JSON.stringify(identityFor(t))})`;
+  try { w.executeJavaScript(r.identJs).catch(() => {}); } catch (e) {}
 }
 // ---------- CamouBrowser engine: task pages driven by Camoucat behind the scenes ----------
 // A CamouBrowser view looks and behaves like a task <webview> (same events and methods) for the UI, but its page
@@ -403,37 +457,65 @@ function applyEngine() {
   }
   log(null, `Browser engine: ${next === 'camou' ? 'CamouBrowser (Camoucat anti-detect Firefox)' : 'built-in browser'}`);
   const note = $('engineNote'); if (note) note.textContent = engineNoteText();
-  for (const t of S.tasks) { if (t.url && !t.paused && !waitStart(t)) gate(t, () => load(t, true), true); }
+  for (const t of S.tasks) { const r = rt[t.id]; if (r?.deferred) { deferTask(t); continue; } if (t.url && !t.paused && !waitStart(t)) gate(t, () => load(t, true), true); }
   draw();
 }
-function load(t, force) {
+function load(t, force, materialize) {
   const r = rt[t.id], st = r.el.querySelector('.stage');
+  if (r.deferred && !materialize) return false; // shared check: no browser/request until materialized
+  if (materialize) r.deferred = false;
   r.el.querySelector('.url').value = t.url;
   if (!t.url) { st.innerHTML = '<div class="blank">Type an address above to start this task.</div>'; r.wv = null; setSt(t, { state: '' }); return false; }
   if (!r.wv && waitStart(t)) return false;
-  if (!r.wv && t.paused && S.opts.freePaused && !force) { st.innerHTML = `<div class="blank">Paused. Its browser stays closed to save memory; Resume opens it with the same sign-ins.</div>`; setSt(t, { state: '' }); return false; }
+  if (!r.wv && t.paused && !materialize) { st.innerHTML = `<div class="blank">Paused. Its browser stays closed to save memory; Resume opens it with the same sign-ins.</div>`; setSt(t, { state: '' }); return false; } // a forced/bulk load never opens a paused task; only you opening it (materialize) or Resume does
   if (!r.wv && maxRun() && openCount() >= maxRun()) { park(t); return false; } // app limit reached: saved, starts when a browser is free
   if (!r.wv) {
     st.innerHTML = '';
     const w = newWebview('persist:task-' + t.id);
     const nav = u => {
       if (!/^https?:/.test(u)) return;
-      t.url = u; save();
+      t.url = u; saveSoon(); // navigation hot path: coalesced
       const inp = r.el.querySelector('.url'); if (document.activeElement !== inp) inp.value = u;
       try { r.el.querySelector('[data-a=back]').disabled = !w.canGoBack(); r.el.querySelector('[data-a=fwd]').disabled = !w.canGoForward(); } catch (e) {}
       setSt(t, { live: u });
     };
-    w.addEventListener('did-start-navigation', e => { if (e.isMainFrame && !e.isInPlace) paced(host(e.url)); }); // every page start counts toward its site's gap, yours and the finder's too
-    w.addEventListener('did-start-loading', () => { r.t0 = Date.now(); tr(t, 'load start', r.st.live || t.url); setSt(t, { state: 'loading', err: '' }); });
+    // Per-navigation response record {id,url,code,ra,at,t0}: cleared at navigation start, replaced
+    // whole by each main-frame hop (redirects included, empty Retry-After clears), so code and
+    // Retry-After can never be mixed across hops or replayed from the previous page.
+    const newNav = u => { r.nav = { id: (r.nav?.id || 0) + 1, url: u || '', code: 0, ra: '', at: 0, t0: Date.now() }; r.code = 0; r.retryAfter = ''; r.resp = null; return r.nav; };
+    w.addEventListener('did-start-navigation', e => { if (e.isMainFrame && !e.isInPlace) { paced(host(e.url)); newNav(e.url); } }); // every page start counts toward its site's gap, yours and the finder's too
+    w.addEventListener('did-start-loading', () => { if (!r.nav || r.nav.done) newNav(r.st.live || t.url); r.loadActive = true; r.t0 = r.nav.t0 = Date.now(); tr(t, 'load start', r.st.live || t.url); setSt(t, { state: 'loading', err: '' }); });
     const gone = reason => crashed(t, w, reason);
     w.addEventListener('render-process-gone', e => gone(e.details?.reason || e.reason || 'crashed'));
     w.addEventListener('crashed', () => gone('crashed'));
-    w.addEventListener('did-stop-loading', () => { done(t); classify(t).then(() => afterLoad(t)); const first = r.st.state !== 'loaded'; setSt(t, { state: 'loaded', at: Date.now() }); if (first && !r.st.err) log(t, 'loaded ' + host(r.st.live || t.url)); });
-    w.addEventListener('did-fail-load', e => { if (e.isMainFrame && e.errorCode !== -3) done(t); if (e.isMainFrame && e.errorCode !== -3) setSt(t, { err: (e.errorDescription || "page didn't load").replace(/^ERR_/, '').replace(/_/g, ' ').toLowerCase() }); });
-    w.addEventListener('did-navigate', e => { r.code = e.httpResponseCode; tr(t, 'navigate', { code: e.httpResponseCode, url: redact(e.url) }); nav(e.url); applyIdent(t); });
+    // Judge a finished load exactly once: classify, then afterLoad (retry booking, readings).
+    const judge = () => {
+      if (!r.loadActive) return; // stop without a start (pop-up closed, Camou): never judge the previous page again
+      r.loadActive = false; if (r.nav) r.nav.done = true;
+      const navId = r.nav?.id; classify(t, navId).then(() => { if (r.nav?.id === navId) afterLoad(t, navId); }); // a same-URL reload during classify supersedes this load
+    };
+    w.addEventListener('did-stop-loading', () => {
+      done(t); judge();
+      const first = r.st.state !== 'loaded'; setSt(t, { state: 'loaded', at: Date.now() }); if (first && !r.st.err) log(t, 'loaded ' + host(r.st.live || t.url));
+    });
+    w.addEventListener('did-fail-load', e => { if (e.isMainFrame && e.errorCode !== -3) {
+      done(t); setSt(t, { state: 'loaded', err: (e.errorDescription || "page didn't load").replace(/^ERR_/, '').replace(/_/g, ' ').toLowerCase() });
+      // Keep loadActive: did-stop-loading normally follows and judge() books the retry from
+      // this error. Clearing it here made that stop return early, so a refused connection
+      // never got a retry. If no stop ever arrives, judge from here after a short wait.
+      const navId = r.nav?.id; setTimeout(() => { if (r.nav?.id === navId) judge(); }, 1500);
+    } });
+    w.addEventListener('did-navigate', e => { const n = r.nav || newNav(e.url); n.url = e.url; n.code = e.httpResponseCode || 0; n.ra = e.retryAfter ?? ''; n.at = Date.now(); r.code = n.code; r.retryAfter = n.ra; tr(t, 'navigate', { code: r.code, url: redact(e.url) }); nav(e.url); applyIdent(t); }); // code 0 clears (Camou pop-up/other page): no stale replay. Identity at navigate (cached script, idempotent); dom-ready re-applies as backstop
     w.addEventListener('did-navigate-in-page', e => { if (e.isMainFrame) nav(e.url); });
     w.addEventListener('page-title-updated', e => setSt(t, { title: String(e.title || '').slice(0, 200) }));
-    w.addEventListener('dom-ready', () => { applyZoom(t); applyIdent(t); if (t.mode === 'assist') helpers(t); });
+    w.addEventListener('dom-ready', () => {
+      // Load-slot lease: the slot is navigation admission (site/global concurrency + start gap), not the
+      // subresource tail. Releasing at main-frame DOM-ready lets the next task on the site start while
+      // this page finishes images/scripts; pacing gap and cool-down are unchanged, classify/afterLoad
+      // still run on did-stop-loading, and done() is idempotent (timeout/crash/fail also release).
+      done(t);
+      applyZoom(t); applyIdent(t); if (t.mode === 'assist') helpers(t);
+    });
     w.addEventListener('context-menu', e => webMenu(w, e.params));
     w.addEventListener('ipc-message', e => {
       if (e.channel !== 'status') return;
@@ -483,7 +565,11 @@ function park(t) {
 }
 // Starts saved tasks while browsers are free. Runs every second and whenever a browser closes.
 function admit() {
-  const lim = maxRun(), opening = S.tasks.filter(t => !rt[t.id]?.wv && (inflight.has(t.id) || Q.some(x => x.t === t))).length;
+  // Only loads actually in flight (or queued and able to start now) reserve browser room. A queued task
+  // waiting out its site's cool-down/pacing must not block another site's parked task from opening.
+  const lim = maxRun(), opening = S.tasks.filter(t => { const r = rt[t.id]; if (!r || r.wv || r.deferred) return false;
+    if (inflight.has(t.id)) return true;
+    const q = Q.find(x => x.t === t); return q && q.wait !== 'cool' && q.wait !== 'site'; }).length;
   let room = lim ? lim - openCount() - opening : Infinity;
   for (const t of S.tasks.filter(x => rt[x.id]?.st.state === 'parked' && !x.paused && !rt[x.id].wv).sort(byPrio)) {
     if (room <= 0) break; room--;
@@ -513,23 +599,28 @@ const hostLeft = u => { const r = hostUntil(u); return r ? (r.until - Date.now()
 // Called on every blocked or rate-limited load. Starts the host's shared cool-down and says so, including how many
 // other open tasks on that host are paused along with it. While one is running, more blocked loads (other tasks, a
 // page you reload yourself) don't stack; a block seen again after it ended makes the next one longer.
-function hostBlocked(u, t) {
+function hostBlocked(u, t, retryAfterSec) {
   const h = host(u); if (!h) return;
-  const now = Date.now(), rec = HOST_BLOCK[h] || (HOST_BLOCK[h] = { n: 0, until: 0, at: 0 });
-  if (now < rec.until) return;
+  const now = Date.now(), rec = HOST_BLOCK[h] || (HOST_BLOCK[h] = { n: 0, until: 0, at: 0 }), ra = Math.max(0, +retryAfterSec || 0);
+  if (now < rec.until) { // already cooling: a longer Retry-After extends it (never stack the count)
+    if (ra && now + ra * 1000 > rec.until) { rec.until = now + ra * 1000; rec.at = now; saveHostBlock(); log(t, `${h} asked for a longer wait (Retry-After); cool-down extended to ${M.dur(ra)}`, true); } // at moves too: only a load started after this extension can clear it
+    return;
+  }
   if (rec.until && now - rec.until > HOST_QUIET) rec.n = 0; // quiet for an hour since the last one: start over
   rec.n++; rec.at = now;
-  const sec = M.backoffDelay(rec.n, { base: BLOCK_COOLDOWN / 1000, max: 3600 });
-  rec.until = now + sec * 1000;
+  const sec = Math.max(M.backoffDelay(rec.n, { base: BLOCK_COOLDOWN / 1000, max: 3600 }), ra); // never retry before Retry-After
+  rec.until = now + sec * 1000; saveHostBlock();
   const others = S.tasks.filter(x => x !== t && rt[x.id]?.wv && host(rt[x.id].st.live || x.url) === h).length;
   log(t, `${h} looks like it's blocking this computer, not just this task; ${others ? `pausing it and ${others} other${others === 1 ? '' : 's'} on ${h} ` : 'pausing '}for ${M.dur(sec)}${rec.n > 1 ? ` (block ${rec.n} in a row, so longer)` : ''}`, true);
 }
 // A page on the host loaded normally after the block was seen (you refreshed it, or solved the step): the site is
 // letting this computer in again, so the other tasks carry on now instead of waiting out the rest. Loads that were
 // already under way when the block came in don't count: a rate limit often lets some requests through.
-function hostOk(u, t, t0) {
+function hostOk(u, t, t0, code, stage) {
   const h = host(u), rec = h && HOST_BLOCK[h]; if (!rec || Date.now() >= rec.until || !t0 || t0 < rec.at) return;
-  rec.until = Date.now();
+  if (!(code >= 200 && code < 300 && code !== 204)) return; // only a genuine normal page clears: not a queue/sign-in/204/redirect/code-0 load
+  if (['queue', 'blocked'].includes(stage) || rt[t.id]?.st.signin || rt[t.id]?.st.loginForm) return;
+  rec.until = Date.now(); saveHostBlock();
   log(t, `${h} loads normally again; its other tasks carry on`);
 }
 // Seconds of spread for tasks resuming together after a host's cool-down, so they don't all reload in the same moment.
@@ -541,7 +632,7 @@ function arm(t) {
   // Jitter the interval slightly so multiple tasks don't fire in lockstep.
   const base = Math.max(+t.every, minEveryOf(t)) * 1000; // a retailer's minimum interval wins over a faster setting
   const jitter = Math.floor(base * 0.15);
-  const interval = base + Math.floor(Math.random() * jitter) - Math.floor(jitter / 2), ms = Math.max(15000, interval);
+  const interval = base + Math.floor(Math.random() * jitter) - Math.floor(jitter / 2), ms = Math.max(15000, base, interval); // jitter never dips below the retailer minimum
   // Tasks on the same site take turns: each one's first check is pushed back by its share of the interval, so
   // several tasks armed together (startup, Start all) check that site one after another instead of in a burst.
   const h = host(rt[t.id]?.st.live || t.url), peers = S.tasks.filter(x => +x.every && host(rt[x.id]?.st.live || x.url) === h);
@@ -550,7 +641,8 @@ function arm(t) {
   const tick = () => {
     const w = rt[t.id]?.wv, s = rt[t.id]?.st || {}, r = rt[t.id];
     if (r) r.nextAt = Date.now() + ms;
-    if (!w || t.paused || r?.hold || r?.retryAt > Date.now()) return; // paused, or a backoff retry is already scheduled
+    if (r?.deferred) { if (!t.paused && leaderOf(t)) { SHARED++; tr(t, 'shared check (deferred)', leaderOf(t).name); } return; } // no browser, no request
+    if (!w || t.paused || r?.hold || r?.retryAt > Date.now() || r?.gaveUp || r?.minUntil > Date.now()) return; // paused, retry booked, gave up (until Refresh), or a Retry-After minimum still running
     // Never refresh while holding a queue place, blocked, or on a page that already needs attention.
     if (s.stage === 'queue' || s.stage === 'blocked') return;
     if (t.mode === 'assist' && (t.paused || s.need || s.captcha || /^(searching|crawling|opening)$/.test(r?.kw || ''))) return;
@@ -572,11 +664,12 @@ function arm(t) {
 // or finder steps, and its browser stays open for you. Once the step is gone, it says so and waits for Resume.
 function hold(t, why, kind) {
   const r = rt[t.id]; if (!r || (r.hold && !r.hold.cleared && r.hold.kind === kind)) return;
+  if (r.deferred) materializeTask(t, 'held for you', true); // a held task always has its own browser open
   r.hold = { why, kind, at: Date.now() };
   IVH.unshift({ at: Date.now(), id: t.id, task: t.name, kind, why: redact(why) }); saveIvh();
   clearTimeout(r.retryT); r.retryAt = 0; clearTimeout(r.kwT);
   log(t, 'held for you: ' + why + '. The page stays open; nothing refreshes until you press Resume', true);
-  shot(t, why); setSt(t, {});
+  shot(t, why); save(true); setSt(t, {});
 }
 function holdCleared(t) {
   const r = rt[t.id]; if (!r?.hold || r.hold.cleared) return;
@@ -627,15 +720,20 @@ const PRIO = { high: 0, normal: 1, low: 2 }, byPrio = (a, b) => (PRIO[a.prio] ??
 // a selection, Send link to tasks) are paced the same way but don't wait out a block cool-down.
 let Q = []; const inflight = new Map();
 const HOST_NEXT = {}; // host -> earliest start for the next paced page load there
-const taskHost = t => host(rt[t.id]?.st.live || t.url);
+const taskHost = t => hostOfTask(t);
 const coolLeft = h => { const x = h && HOST_BLOCK[h]; return x && Date.now() < x.until ? x.until - Date.now() : 0; }; // ms
 // Per-retailer overrides (Settings → Retailers): S.opts.rset[id].conc and .gap; unset means the app-wide value above.
 const rsHost = h => { const x = h && MSR.retailerFor('https://' + h + '/'); return (x && x.id !== 'generic' && S.opts.rset?.[x.id]) || {}; };
-const siteConcOf = h => { const v = rsHost(h).conc; return v == null ? +S.opts.siteConc || 0 : +v; };
-const siteGapOf = h => { const v = rsHost(h).gap; return v == null ? +S.opts.siteGap || 0 : +v; };
-function paced(h) { const g = siteGapOf(h); if (h && g) HOST_NEXT[h] = Math.max(HOST_NEXT[h] || 0, Date.now() + g * 1000 * (1 + Math.random() * 0.3)); }
+const paceOf = h => { const x = h && MSR.retailerFor('https://' + h + '/'); return (x && x.pace) || null; }; // integration pacing floor (Pokémon Center: conc ≤2, gap ≥1s)
+// Floors apply after global/per-retailer settings, including explicit 0 = "no limit/no gap" and legacy saved values.
+const siteConcOf = h => { const v = rsHost(h).conc, raw = v == null ? +S.opts.siteConc : +v, eff = isFinite(raw) && raw > 0 ? raw : 0, f = paceOf(h); return f?.maxConc ? Math.min(eff || f.maxConc, f.maxConc) : eff; };
+const siteGapOf = h => { const v = rsHost(h).gap, raw = v == null ? +S.opts.siteGap : +v, eff = isFinite(raw) && raw > 0 ? raw : 0, f = paceOf(h); return f?.minGap ? Math.max(eff, f.minGap) : eff; };
+function paced(h) { const g = siteGapOf(h); if (h && g > 0 && isFinite(g)) HOST_NEXT[h] = Math.max(HOST_NEXT[h] || 0, Date.now() + g * 1000 * (1 + Math.random() * 0.3)); }
 function gate(t, fn, manual) {
-  if (inflight.has(t.id)) { if (manual) { try { fn(); } catch (e) {} return; } DUPS++; return; } // this task's page is already loading: a second request would only repeat it (yours replaces it)
+  if (manual && inflight.has(t.id)) { try { fn(); } catch (e) {} return; } // your load replaces the one in flight
+  // Automatic load while this task is already loading (slot may have released at DOM-ready):
+  // queue the latest request instead of dropping it — pump holds it until the load finishes
+  // (or goes stale), so a retry/refresh can never be wedged away by a hung load.
   const q = Q.find(x => x.t === t); if (q) { q.fn = fn; q.manual = q.manual || !!manual; } else Q.push({ t, fn, at: Date.now(), manual: !!manual });
   pump();
 }
@@ -648,7 +746,10 @@ function pump() {
     const q = Q[i], t = q.t; if (!rt[t.id]) { Q.splice(i, 1); continue; }
     const r = rt[t.id], idle = !t.url || (!r.wv && (waitStart(t) || (maxRun() && openCount() >= maxRun()))); // load() won't reach the site (it parks or waits): no turn needed
     const h = !idle && taskHost(t); let at = 0; q.wait = '';
-    if (h && !q.manual && coolLeft(h)) { q.wait = 'cool'; at = now + coolLeft(h); } // its site is cooling down after a block
+    if (t.paused && !q.manual) { Q.splice(i, 1); continue; } // pausing cancels queued automatic work (incl. a queued materialization)
+    if (!q.manual && (inflight.has(t.id) || (r.wv && r.st.state === 'loading' && r.t0 && now - r.t0 < ((+S.opts.timeout || 60) + 15) * 1000))) { q.wait = 'loading'; at = now + 1000; } // held, not dropped; a stale hung load stops holding it
+    else if (!q.manual && r.minUntil > now) { q.wait = 'cool'; at = r.minUntil; } // Retry-After minimum: no automatic load before it, whatever queued it
+    else if (h && !q.manual && coolLeft(h)) { q.wait = 'cool'; at = now + coolLeft(h); } // its site is cooling down after a block
     else if (h && siteConcOf(h) && (busy[h] || 0) >= siteConcOf(h)) q.wait = 'site'; // picked up when one of them finishes (done → pump)
     else if (h && HOST_NEXT[h] > now) { q.wait = 'site'; at = HOST_NEXT[h]; }
     if (q.wait) { if (at) wake = Math.min(wake, at); i++; continue; }
@@ -662,7 +763,7 @@ function pump() {
 }
 let DUPS = 0; // automatic loads skipped because one was already running (msmDebug, diagnostics)
 function done(t) { if (inflight.delete(t.id)) pump(); }
-window.msmDebug = () => ({ queued: Q.map(x => x.t.name), loading: [...inflight.keys()].map(id => S.tasks.find(t => t.id === id)?.name || id), open: S.tasks.filter(t => rt[t.id]?.wv).map(t => ({ name: t.name, stage: rt[t.id].st.stage || '', need: rt[t.id].st.need || '', hold: !!rt[t.id].hold, lead: leaderOf(t)?.name || '' })), counters: { ...ST0, dups: DUPS, shared: SHARED, offline: OFFLINE }, hosts: hostReport() }); // for tests and troubleshooting
+window.msmDebug = () => ({ queued: Q.map(x => x.t.name), loading: [...inflight.keys()].map(id => S.tasks.find(t => t.id === id)?.name || id), open: S.tasks.filter(t => rt[t.id]?.wv).map(t => ({ name: t.name, stage: rt[t.id].st.stage || '', need: rt[t.id].st.need || '', hold: !!rt[t.id].hold, lead: leaderOf(t)?.name || '' })), shared: S.tasks.filter(t => rt[t.id]?.deferred).map(t => ({ name: t.name, lead: leaderOf(t)?.name || '' })), counters: { ...ST0, dups: DUPS, shared: SHARED, offline: OFFLINE }, hosts: hostReport() }); // for tests and troubleshooting
 // Hosts that blocked this computer this session: how many blocks in a row, and how long the current cool-down has left.
 const hostReport = () => Object.fromEntries(Object.entries(HOST_BLOCK).map(([h, x]) => [h, { blocks: x.n, at: x.at, until: x.until, left: Math.max(0, Math.round((x.until - Date.now()) / 1000)) }]));
 // Page-load timeout: a load still spinning after the limit is stopped and counted as a failure (then retried with backoff).
@@ -671,7 +772,7 @@ function checkTimeouts() {
   for (const t of S.tasks) {
     const r = rt[t.id]; if (!r?.wv) continue;
     if (lim && r.st.state === 'loading' && r.t0 && now - r.t0 > lim && !inQueue(t)) {
-      r.t0 = 0; setSt(t, { err: `page took over ${S.opts.timeout}s to load (timed out)` }); try { r.wv.stop(); } catch (e) {}
+      r.t0 = 0; r.loadActive = false; if (r.nav) r.nav.done = true; setSt(t, { state: 'loaded', err: `page took over ${S.opts.timeout}s to load (timed out)` }); try { r.wv.stop(); } catch (e) {} // clear loading: a stopped load may never report, and gate must not wedge on it
       done(t); scheduleRetry(t, `Page took over ${S.opts.timeout}s to load (timed out)`); // a stopped load doesn't always report back
     }
   }
@@ -695,7 +796,8 @@ function checkSchedules() {
 // With paced (Resume on a selection), it takes its turn on its site like an automatic load, minus any block cool-down.
 function refresh(t, paced) {
   const r = rt[t.id]; if (!r) return;
-  clearTimeout(r.retryT); r.retryAt = 0; r.fails = 0;
+  clearTimeout(r.retryT); r.retryAt = 0; r.fails = 0; r.gaveUp = false; r.minUntil = 0; // your Refresh is the way out of gave-up / Retry-After waits
+  if (r.deferred) return materializeTask(t, 'you pressed Refresh', true); // through gate/pacing, not a bare load
   const go = () => { if (!r.wv) return load(t, true); try { r.wv.reload(); } catch (e) { return load(t, true); } };
   paced ? gate(t, go, true) : go();
 }
@@ -703,64 +805,98 @@ function refresh(t, paced) {
 // ---------- computer offline / back online ----------
 // While the computer has no network, refreshes and retries wait instead of failing and using up retry attempts.
 // When it's back, tasks that failed in the meantime load again (through the loading slots).
-let OFFLINE = !navigator.onLine;
 window.addEventListener('offline', () => { OFFLINE = true; log(null, 'This computer went offline: refreshes and retries wait until it is back', true); note(null, 'This computer went offline. Tasks wait and keep their place; nothing retries until the connection is back.', 'network'); draw(); });
 window.addEventListener('online', () => {
-  OFFLINE = false; const back = S.tasks.filter(t => rt[t.id]?.wv && !t.paused && !rt[t.id].hold && (rt[t.id].st.err || rt[t.id].retryAt));
+  OFFLINE = false; const back = S.tasks.filter(t => rt[t.id]?.wv && !t.paused && !rt[t.id].hold && !rt[t.id].gaveUp && (rt[t.id].st.err || rt[t.id].retryAt || rt[t.id].retryWhy || rt[t.id].minUntil > Date.now()));
   log(null, `Back online: ${back.length} task${back.length === 1 ? '' : 's'} with errors load again`); note(null, 'Back online.', 'network');
-  // Reconnecting shouldn't dogpile a host that was already cooling down before the outage; those pick back up on
-  // their own once the cool-down clears (arm()'s tick and the retry timer both re-check it).
-  for (const t of back) { const r = rt[t.id]; if (hostUntil(r.st.live || t.url)) continue; clearTimeout(r.retryT); r.retryAt = 0; gate(t, () => { try { r.wv.reload(); } catch (e) { return load(t, true); } }); }
+  // Reconnecting shouldn't dogpile a host that was already cooling down before the outage, and a
+  // Retry-After minimum booked while offline still binds: those wait for their time, then take a turn.
+  for (const t of back) { const r = rt[t.id];
+    if (hostUntil(r.st.live || t.url)) continue;
+    if (r.minUntil > Date.now()) { armRetry(t, r.minUntil + spread() * 1000); continue; }
+    clearTimeout(r.retryT); r.retryAt = 0; gate(t, () => { try { r.wv.reload(); } catch (e) { return load(t, true); } }); }
   draw();
 });
 // ---------- retries with exponential backoff ----------
 const retryLimit = () => +S.opts.retry?.limit || 0; // 0 = keep trying
+// One retry timer per task. r.minUntil is the earliest an automatic load may happen (Retry-After /
+// cool-down / retailer minimum); it survives offline periods and the retry limit, and only your
+// Refresh (or a successful load) clears it. r.gaveUp stops the arm tick reloading after the limit.
+function fireRetry(t) {
+  const r = rt[t.id]; if (!r) return;
+  r.retryAt = 0;
+  if (t.paused || r.hold || r.gaveUp) return;
+  if (inQueue(t) && !r.st.err) return; // holding a real queue place; an error page misread as queue has err set and must recover
+  if (r.minUntil > Date.now()) return armRetry(t, r.minUntil + spread() * 1000);
+  if (r.deferred) return materializeTask(t, 'retry due');
+  const left = hostLeft(r.st.live || t.url); // the host's cool-down outlasted this retry: wait it out too, then take a turn
+  if (left) return armRetry(t, Date.now() + (left + spread()) * 1000);
+  gate(t, () => { if (!r.wv) return load(t, true); try { r.wv.reload(); } catch (e) { return load(t, true); } });
+}
+function armRetry(t, at) {
+  const r = rt[t.id]; if (!r) return;
+  clearTimeout(r.retryT); r.retryAt = at;
+  r.retryT = setTimeout(() => fireRetry(t), Math.max(0, at - Date.now()));
+  setSt(t, {});
+}
 function scheduleRetry(t, why, minSec) {
   const r = rt[t.id]; if (!r || t.paused || r.hold) return;
   clearTimeout(r.retryT);
-  if (OFFLINE) { r.retryAt = 0; r.retryWhy = why; log(t, why.toLowerCase() + '; waiting for the connection to come back'); setSt(t, {}); return; } // retried when back online, without counting
+  const min = Math.max(minSec || 0, minEveryOf(t)); // retailer minimum (Pokémon Center 60s) floors every retry, not just checks
+  if (minSec) r.minUntil = Math.max(r.minUntil || 0, Date.now() + minSec * 1000); // only a site instruction (Retry-After/cool-down/long recheck) binds across offline/reconnect; the retailer floor only spaces booked retries
+  if (OFFLINE) { r.retryWhy = why; r.retryAt = 0; log(t, why.toLowerCase() + '; waiting for the connection to come back'); setSt(t, {}); return; } // no retry booked/counted while offline; r.minUntil (Retry-After) is kept internally and binds on reconnect
   r.fails = (r.fails || 0) + 1; r.retryWhy = why; stat(t, 'fails');
   if (r.fails === 1) { shot(t, why); if (failCat(why) === 'Network' && note(t, 'Network problem: ' + why + '. Retrying with backoff.', 'network')) alarm(t, 'network'); }
   tr(t, 'retry', { n: r.fails, why });
   if (retryLimit() && r.fails > retryLimit()) {
-    r.retryAt = 0;
+    r.gaveUp = true; r.retryAt = r.minUntil > Date.now() ? r.minUntil : 0; // arm tick stays off (gaveUp) and never reloads before the minimum
     log(t, `stopped retrying after ${retryLimit()} tries (${why.toLowerCase()}); press Refresh to try again`, true);
     if (note(t, `Stopped retrying after ${retryLimit()} tries: ${why}`, 'fail')) alarm(t, 'fail');
     setSt(t, { err: `${why.toLowerCase()} (gave up after ${retryLimit()} tries)` });
     return;
   }
-  const sec = Math.max(minSec || 0, M.backoffDelay(r.fails, S.opts.retry));
-  r.retryAt = Date.now() + sec * 1000;
+  const sec = M.retryDelay(r.fails, S.opts.retry, min); // minimum (Retry-After/cool-down/retailer) wins, with jitter after it lifts
   log(t, `${why.toLowerCase()}; retry ${r.fails}${retryLimit() ? '/' + retryLimit() : ''} in ${M.dur(sec)}`, true);
-  const fire = () => {
-    r.retryAt = 0;
-    if (t.paused || r.hold || inQueue(t) || !r.wv) return;
-    const left = hostLeft(r.st.live || t.url); // the host's cool-down outlasted this retry: wait it out too, then take a turn
-    if (left) { const w = (left + spread()) * 1000; r.retryAt = Date.now() + w; r.retryT = setTimeout(fire, w); setSt(t, {}); return; }
-    gate(t, () => { try { r.wv.reload(); } catch (e) { return load(t, true); } });
-  };
-  r.retryT = setTimeout(fire, sec * 1000);
-  setSt(t, {});
+  armRetry(t, Date.now() + sec * 1000);
 }
 // Runs after every page load: retry bookkeeping, then price / stock reading and alerts.
-async function afterLoad(t) {
+async function afterLoad(t, navId) {
   const r = rt[t.id]; if (!r?.wv) return;
   const t0 = r.t0; if (r.t0) { stat(t, 'ms', Date.now() - r.t0); r.t0 = 0; }
   stat(t, 'checks');
-  if (r.retryAt > Date.now()) return; // a retry is already booked (for example after a timeout)
-  const s = r.st, u = s.live || t.url, rateLimited = [429, 503].includes(r.code) || /too many requests|rate limit/i.test(s.title || '');
-  if (s.err) return scheduleRetry(t, s.err[0].toUpperCase() + s.err.slice(1));
-  // Rate limits: wait out the block cool-down at least (the host's shared one, if that's longer), and back off further
-  // each time. Other blocks stay paused for you (see classify).
-  if (rateLimited) { hostBlocked(u, t); return scheduleRetry(t, 'Rate limited by the site', Math.max(BLOCK_COOLDOWN / 1000, hostLeft(u))); }
-  if (s.stage === 'blocked') { hold(t, 'the site blocked this page', 'blocked'); return; }
+  if (r.retryAt > Date.now() && !r.gaveUp) return; // a retry is already booked (for example after a timeout)
+  // Bind the shell's main-frame report to this navigation only: same final URL, reported after
+  // this load started. The IPC can land just after did-stop-loading, so when the code/Retry-After
+  // is still missing, wait briefly for it rather than judging without the site's instruction.
+  const respMatches = () => { const m = r.resp, live = r.st.live || t.url;
+    return m && t0 && m.at >= t0 - 1000 && (m.url === live || productKey(m.url) === productKey(live)); };
+  if (API.onNetMain && !respMatches() && (!r.code || [403, 429, 503].includes(r.code) && !r.retryAfter)) {
+    await new Promise(res => setTimeout(res, 200));
+    if (navId != null && r.nav?.id !== navId) return; // superseded while waiting
+  }
+  if (respMatches()) { r.code = r.resp.code || 0; r.retryAfter = r.resp.retryAfter || ''; if (r.nav) { r.nav.code = r.code; r.nav.ra = r.retryAfter; r.nav.url = r.resp.url; } } // whole record wins, empty Retry-After clears
+  const s = r.st, u = s.live || t.url;
+  const ra = M.parseRetryAfter(r.retryAfter) || 0;
+  const titleRate = /too many requests|rate limit/i.test(s.title || '');
+  const cls = M.classifyResponse(r.code || (titleRate ? 429 : 0), s.err || ''); // HTTP error code wins over load-error text (lib.js)
+  r.cls = cls.kind; tr(t, 'response', { kind: cls.kind, code: r.code || 0, retryAfter: ra || undefined, stage: s.stage || '' });
+  const fail = (why, minSec) => { log(t, why.toLowerCase(), true); return scheduleRetry(t, why, minSec || 0); };
+  if (cls.kind === 'rate-limited') { hostBlocked(u, t, ra); return fail('Rate limited by the site', Math.max(BLOCK_COOLDOWN / 1000, ra, hostLeft(u))); }
+  if (cls.kind === 'unavailable') { hostBlocked(u, t, ra); return fail('Site unavailable (503) — pausing this site', Math.max(BLOCK_COOLDOWN / 1000, ra, hostLeft(u))); }
+  if (cls.kind === 'server-error') return fail(`Site error (${r.code})`, ra); // per-task backoff only; no host cool-down, no product read, reading preserved
+  if (cls.kind === 'http-error') return fail(`Site answered ${r.code}`, cls.retryable ? ra : Math.max(3600, ra)); // non-retryable 4xx: hourly recheck at most, never a retry loop
+  if (cls.kind === 'gone') return fail(`Page not found (${r.code}) — will recheck later`, Math.max(900, ra)); // long recheck; stale reading kept but not re-alerted
+  if (cls.kind === 'auth') { hold(t, 'the site asked for sign-in (401)', 'auth'); need(t, 'Sign in needed (401): sign in yourself on the page, then press Resume'); return; }
+  if (cls.kind === 'forbidden') { hostBlocked(u, t, ra); hold(t, 'the site blocked this page (403)', 'blocked'); need(t, 'Blocked by site (403) — pause and check manually'); return; }
+  if (s.err && cls.kind !== 'ok') { if (!cls.retryable) { log(t, s.err + ' — not retrying automatically; check the connection and press Refresh', true); need(t, 'Secure connection problem — check the page yourself'); return; } return fail(s.err[0].toUpperCase() + s.err.slice(1), ra); } // network/timeout: backoff, last reading kept
+  if (s.stage === 'blocked') { hold(t, 'the site blocked this page', 'blocked'); return; } // content block on a 200
   if (r.hold?.kind === 'blocked' && !r.hold.cleared) holdCleared(t);
-  tr(t, 'loaded', { ms: r.stats?.last, code: r.code, stage: s.stage || '' });
   if (r.fails) log(t, 'loaded again after ' + r.fails + ' retr' + (r.fails === 1 ? 'y' : 'ies'));
-  r.fails = 0; r.retryAt = 0; clearTimeout(r.retryT); t.okAt = Date.now(); hostOk(u, t, t0);
+  r.fails = 0; r.retryAt = 0; r.gaveUp = false; r.minUntil = 0; clearTimeout(r.retryT); t.okAt = Date.now(); hostOk(u, t, t0, r.code, s.stage); // only a genuine normal load clears a cool-down
   if (s.stage === 'queue') return;
   await siteNeeds(t);
   if (r.hold && !r.hold.cleared) return;
+  if (navId != null && r.nav?.id !== navId) return;
   await readProd(t);
   if (!r.envAt || Date.now() - r.envAt > 1800000) { r.envAt = Date.now(); checkEnv(t); }
 }
@@ -769,48 +905,143 @@ async function afterLoad(t) {
 const monOn = t => { const m = t.mon || {}; return !!(m.stock || m.drop || m.change || m.size || m.text || m.page || (m.below !== '' && m.below != null)); };
 async function readProd(t, again) {
   const r = rt[t.id]; if (!r?.wv) return;
-  const spec = retailerSpec(t);
+  const spec = { ...retailerSpec(t), wantSizes: [t, ...followers(t)].some(x => x.mon?.size || x.variant) }; // a follower's size alert must not lose the size scan to the generic-skip
   const t0 = performance.now();
   let p = null; try { p = await r.wv.executeJavaScript(`(${MSR.readRetailer.toString()})(${JSON.stringify(spec)}, ${M.readProduct.toString()})`); } catch (e) {}
   if (!p) return;
-  if (p.hint && p.hint !== t.hint) { t.hint = p.hint; if (spec.id === 'generic' && MSR.retailerFor(t.url, p.hint).id !== 'generic') { save(); return readProd(t, again); } }
+  if (p.hint && p.hint !== t.hint) { t.hint = p.hint; if (spec.id === 'generic' && MSR.retailerFor(t.url, p.hint).id !== 'generic') { saveSoon(); return readProd(t, again); } }
   noteHealth(t, spec, p, performance.now() - t0, again);
   const found = p.price != null || p.avail || p.sizes.length || p.src === 'json-ld';
   const page = r.st.live || t.url;
   if (!found || (p.price == null && !again)) { // prices often draw in after load
     if (!again) setTimeout(() => readProd(t, true), 3000);
-    if (!found) { if (again && t.last?.url === page) { t.last = null; save(); draw(); } return; } // nothing readable any more: don't show a stale reading
+    if (!found) { if (again && t.last?.url === page) { t.last = null; saveSoon(); draw(); } return; } // nothing readable any more: don't show a stale reading
   }
   await applyReading(t, p, page, spec);
   for (const f of followers(t)) await applyReading(f, p, page, spec, t); // the same product's other tasks get this reading instead of loading the page themselves
-  save(); draw();
+  saveSoon(); draw(); // readings are a hot path; an auto-rename above already flushed
 }
 // ---------- shared checks: several tasks on the same product ----------
 // When tasks watch the same product page, one of them (highest priority, then first in the list) checks it and the others
 // take its reading and run their own alerts. Their pages, carts and sign-ins stay their own and aren't touched. A task that
 // watches page text or page changes, is on another page, is held, or whose leader isn't checking, checks for itself.
+// Query strings are ignored on purpose: ?n= duplicates of one product share a check. Variant-ish
+// query params therefore share too — the leader's reading is the product's, sizes included.
 const productKey = u => { try { const x = new URL(u); return (x.hostname.replace(/^www\./, '') + x.pathname.replace(/\/+$/, '')).toLowerCase(); } catch (e) { return ''; } };
 const shareable = t => { const r = rt[t.id], m = t.mon || {}; return S.opts.share !== false && r?.wv && !t.paused && !r.hold && !r.st.captcha && r.st.stage === 'product' && monOn(t) && !m.text && !m.page && !(t.mode === 'assist' && r.kw && r.kw !== 'found'); };
-const healthy = t => { const r = rt[t.id]; return shareable(t) && +t.every > 0 && !r.retryAt && !r.st.err && !(r.blockUntil > Date.now()); }; // a block long past doesn't bar it from checking for the others
+const healthy = t => { const r = rt[t.id]; return shareable(t) && +t.every > 0 && !r.retryAt && !r.st.err && !(r.blockUntil > Date.now()); };
+// --- same-product startup coalescing ---
+// A monitor-only duplicate (not assist, no text/page watch) of the designated leader for its exact
+// productKey does not open a browser or make a request at startup/admission. It receives the leader's
+// readings/alerts and materializes its own browser (through gate/pacing) on a stock/size alert, user
+// Open/Expand/Refresh/Preview, mode change to assist, leader loss, or sharing switched off.
+const monitorOnly = t => { const m = t.mon || {}; return t.mode !== 'assist' && monOn(t) && !m.text && !m.page; };
+const keyOf = t => metaOf(t).productKey || productKey(t.url);
+const canShare = t => { const r = rt[t.id]; return S.opts.share !== false && !t.paused && monitorOnly(t) && +t.every > 0 && !!keyOf(t) && !(r && (r.hold || r.st.captcha || r.st.stage === 'blocked')); };
+const leaderUsable = t => { const r = rt[t.id];
+  if (startOf(t) && new Date(startOf(t)) > Date.now()) return false; // a leader that hasn't started yet checks nothing: followers check themselves
+  return canShare(t) && (!r || (!r.deferred && !r.retryAt && !r.st.err && !(r.blockUntil > Date.now()) && r.st.state !== 'parked' && r.st.state !== 'waiting'
+    && !['queue', 'cart', 'checkout', 'filling', 'confirmed', 'blocked'].includes(r.st.stage) && !r.st.signin && !r.st.loginForm)); }; // in queue/cart/checkout/sign-in: not checking the product
+const shareGroup = t => { const k = keyOf(t); return k ? S.tasks.filter(x => canShare(x) && keyOf(x) === k).sort((a, b) => byPrio(a, b) || (Math.max(+a.every, minEveryOf(a)) - Math.max(+b.every, minEveryOf(b))) || S.tasks.indexOf(a) - S.tasks.indexOf(b)) : []; };
 function leaderOf(t) {
+  const r = rt[t.id];
+  if (r?.deferred) { if (t.paused || !+t.every) return null; const g = shareGroup(t); return g.find(x => x !== t && leaderUsable(x)) || null; } // paused/checks-off followers take no readings
   if (!shareable(t)) return null;
-  const k = productKey(rt[t.id].st.live || t.url); if (!k) return null;
+  const k = productKey(r.st.live || t.url); if (!k) return null;
   const same = S.tasks.filter(x => healthy(x) && productKey(rt[x.id].st.live || x.url) === k);
   same.sort((a, b) => byPrio(a, b) || (Math.max(+a.every, minEveryOf(a)) - Math.max(+b.every, minEveryOf(b))) || S.tasks.indexOf(a) - S.tasks.indexOf(b));
   return same[0] && same[0] !== t ? same[0] : null;
 }
 const followers = t => S.tasks.filter(x => x !== t && leaderOf(x) === t);
+function shouldDefer(t, tentative) {
+  const r = rt[t.id]; if (!r || r.wv || r.deferred || t.paused || !t.url) return false;
+  if (startOf(t) && new Date(startOf(t)) > Date.now()) return false; // scheduled: load() handles waiting
+  // Tentative (build before setup sets alerts): a manual duplicate with checks on defers until setup
+  // confirms it is monitor-only; setup materializes it if it turns out assist/text/page/no-alerts.
+  const eligible = tentative && !t.mon ? (S.opts.share !== false && t.mode !== 'assist' && +t.every > 0 && !!keyOf(t)) : canShare(t);
+  if (!eligible) return false;
+  const g = shareGroup(t).filter(x => x !== t);
+  // For a tentative task not yet in the group (no mon), rank it against the group's leader directly.
+  const lead = g.find(x => leaderUsable(x));
+  if (!lead) return false;
+  if (tentative && !t.mon) return true;
+  const ranked = shareGroup(t);
+  return ranked[0] && ranked[0] !== t && leaderUsable(ranked[0]) || !!lead && ranked.indexOf(t) > 0 && !leaderUsable(ranked[0]);
+}
+// Is a currently-deferred task still correctly deferred? (shouldDefer() is false once deferred,
+// so it must never be the materialize condition.) Name/group-only edits keep the deferral; a
+// leader that is merely retrying/cooling keeps it too. It ends when sharing is off, the task is
+// no longer monitor-only/checking, or no other group member remains to lead.
+function shouldStayDeferred(t) {
+  const r = rt[t.id]; if (!r?.deferred) return false;
+  if (t.paused || !+t.every) return true; // dormant: stays closed until Resume/Refresh, takes no readings
+  if (!canShare(t)) return false;
+  return shareGroup(t).some(x => x !== t);
+}
+function deferTask(t) {
+  const r = rt[t.id]; if (!r) return;
+  r.deferred = true; Q = Q.filter(x => x.t !== t); done(t);
+  const ld = leaderOf(t);
+  r.el.querySelector('.stage').innerHTML = `<div class="blank">Shared check${ld ? ' · checked by ' + esc(ld.name) : ''}. This task's browser stays closed (profile untouched, no extra request) and it takes the leader's readings and alerts. It opens its own browser on a stock/size alert, or when you Open, Expand or Refresh it.</div>`;
+  setSt(t, { state: 'shared', stage: 'product', err: '', captcha: '', need: '', title: '', signin: false });
+  tr(t, 'deferred (shared check)', ld?.name || '');
+  seedFromLeader(t);
+}
+// A follower that joins after the leader's last check would otherwise sit with no reading
+// until the leader's next interval (up to minutes). Hand it the leader's current reading at
+// once when it is fresh; if the leader's page is open but its reading is stale/absent, a
+// DOM re-read (no request) applies to every follower. Tentative deferral in build() runs
+// before setup() sets alerts, so seeding waits for monOn — setup() seeds then.
+function seedFromLeader(t) {
+  const r = rt[t.id]; if (!r?.deferred || t.paused || !+t.every || !monOn(t)) return;
+  const ld = leaderOf(t); if (!ld) return;
+  const fresh = ld.last?.at && Date.now() - ld.last.at <= Math.max(120000, (+ld.every || 60) * 2000);
+  if (fresh && ld.last.url && !(t.last?.at >= ld.last.at)) {
+    const p = rt[ld.id]?.prod || { ...ld.last, sizes: ld.last.sizes || [] };
+    applyReading(t, p, ld.last.url, retailerSpec(ld), ld).then(() => { saveSoon(); draw(); }).catch(() => {});
+  } else if (!fresh && rt[ld.id]?.wv && rt[ld.id].st.stage === 'product' && !rt[ld.id].retryAt) {
+    readProd(ld).catch(() => {}); // re-read the leader's open page: followers get it, no extra request
+  }
+}
+function materializeTask(t, why, manual) {
+  const r = rt[t.id]; if (!r?.deferred) return false;
+  if (t.paused && !manual) return false; // automatic promotion never opens a paused task; you opening it does
+  r.deferred = false;
+  log(t, 'opening its own browser' + (why ? ' (' + why + ')' : ''));
+  gate(t, () => load(t, true, true), !!manual); // through pacing/cool-down (manual only skips cool-down, as other user loads)
+  draw(); return true;
+}
+function reconcileShared() {
+  for (const t of [...S.tasks]) {
+    const r = rt[t.id]; if (!r?.deferred || t.paused || !+t.every) continue; // checks-off/paused followers stay dormant, never promoted
+    if (S.opts.share === false || !monitorOnly(t)) { materializeTask(t, S.opts.share === false ? 'shared checks switched off' : 'no longer monitor-only'); continue; }
+    if (leaderOf(t)) continue;
+    if (hostUntil(t.url)) continue; // leader failed into a host cool-down: wait for its retry outcome, don't un-coalesce into the restriction
+    // Leader paused/deleted/held/failed (or this task is now designated): promote only the
+    // highest-ranked deferred task in the group; the rest stay deferred behind it.
+    const g = shareGroup(t), firstDeferred = g.find(x => rt[x.id]?.deferred);
+    if (g[0] && g[0] !== t && ['parked', 'waiting'].includes(rt[g[0].id]?.st.state)) continue; // leader is saved/scheduled, not failed: wait with it
+    if (!g.length || firstDeferred === t) materializeTask(t, 'its leader is no longer checking');
+  }
+}
 let SHARED = 0; // page loads saved by shared checks (msmDebug, diagnostics)
 
 async function applyReading(t, p, page, spec, from) {
   const r = rt[t.id]; if (!r) return;
+  if (from && (t.paused || !+t.every)) return; // never advance a paused/checks-off follower's last reading: its alert must still fire on resume
   if (from) { p = JSON.parse(JSON.stringify(p)); r.shared = { from: from.name, at: Date.now() }; } else r.shared = null;
   const prev = t.last && t.last.url === page ? t.last : null;
   r.prod = p;
   const m = t.mon || {};
   const finding = t.mode === 'assist' && r.kw && r.kw !== 'found'; // the keyword finder is still moving between pages
   if (monOn(t) && !t.paused && !finding) {
-    const hits = M.productAlerts(prev, p, m); // several rules can fire on one check: they go out as one notification
+    let hits = M.productAlerts(prev, p, m); // several rules can fire on one check: they go out as one notification
+    // A follower's first shared reading (seeded from the leader, or the leader's first check) has no
+    // previous reading, so "in stock" is not a restock transition: it must not alert as one or open
+    // the follower's browser, or coalescing defeats itself the moment a duplicate is added. Later
+    // readings have a prev, so a genuine out→in transition still alerts and materializes. The
+    // leader's own first-reading alert (from == null) is unchanged.
+    if (from && !prev) hits = hits.filter(a => a.kind !== 'stock' && a.kind !== 'size');
     if (!from && (m.text || m.page)) {
       let tx = ''; try { tx = await r.wv.executeJavaScript(`(document.body ? document.body.innerText : '').slice(0, 30000)`); } catch (e) {}
       if (m.text && tx.toLowerCase().includes(m.text.toLowerCase()) && !(prev && prev.textHit)) hits.push({ kind: 'text', msg: `Found "${m.text}"` });
@@ -822,19 +1053,20 @@ async function applyReading(t, p, page, spec, from) {
     }
     if (p.confidence === 'low' && p.issues?.length && !r.lowWarned) { r.lowWarned = true; log(t, 'low-confidence reading: ' + p.issues.join('; '), true); }
     if (p.confidence !== 'low') r.lowWarned = false;
-    if (hits.length) alertMon(t, hits.map(a => a.msg).join(' · ') + (p.confidence === 'low' && p.issues?.length ? ' (sources disagree — check the page)' : ''), hits.some(a => a.kind === 'stock' || a.kind === 'size') ? 'stock' : hits[0].kind);
+    if (hits.length) { alertMon(t, hits.map(a => a.msg).join(' · ') + (p.confidence === 'low' && p.issues?.length ? ' (sources disagree — check the page)' : ''), hits.some(a => a.kind === 'stock' || a.kind === 'size') ? 'stock' : hits[0].kind); save(true);
+      if (from && hits.some(a => a.kind === 'stock' || a.kind === 'size')) materializeTask(t, 'stock/size alert'); }
   }
   const was = t.last || {};
   if (prev && prev.price != null && p.price != null && p.price !== prev.price) log(t, `price ${M.money(prev.price, prev.currency)} → ${M.money(p.price, p.currency)}`);
   if (prev && prev.avail && p.avail && p.avail !== prev.avail) log(t, p.avail === 'in' ? 'now in stock' : 'now sold out', p.avail !== 'in');
-  if (t.autoName && p.name && p.name !== t.name) { t.name = p.name.slice(0, 60); r.el.querySelector('.nm').textContent = t.name; r.el.querySelector('.pstat span').textContent = 'Profile: ' + t.name; }
+  if (t.autoName && p.name && p.name !== t.name) { t.name = p.name.slice(0, 60); r.el.querySelector('.nm').textContent = t.name; r.el.querySelector('.pstat span').textContent = 'Profile: ' + t.name; save(); } // name shown in UI at once: persist at once, not on the coalesced timer
   t.last = { url: page, name: p.name, price: p.price, currency: p.currency, avail: p.avail, sizes: p.sizes, sku: p.sku || undefined, via: spec.id, confidence: p.confidence || undefined, issues: p.issues?.length ? p.issues : undefined, at: Date.now(), textHit: p.textHit, sig: p.sig ?? was.sig };
   if (from) { t.okAt = Date.now(); stat(t, 'checks'); }
 }
 // ---------- retailer integrations (retailers.js) ----------
 // Per-retailer settings the user can change: S.opts.rset[id] = { minEvery, off }. "off" means: use the generic reader.
-const retailerSpec = t => { const x = MSR.retailerFor(t.url, t.hint); return S.opts.rset?.[x.id]?.off ? MSR.GENERIC : x; };
-const minEveryOf = t => { const x = MSR.retailerFor(t.url, t.hint); return +(S.opts.rset?.[x.id]?.minEvery ?? x.minEvery) || 0; };
+const retailerSpec = t => { const x = metaOf(t).retailer; return S.opts.rset?.[x.id]?.off ? MSR.GENERIC : x; };
+const minEveryOf = t => { const x = MSR.retailerFor(t.url, t.hint); return Math.max(x.minEvery || 0, +(S.opts.rset?.[x.id]?.minEvery ?? x.minEvery) || 0); }; // override can raise, never lower, the integration minimum
 const RH = {}; // integration health this session: { [id]: { ok, fallback, none, ms, at, warned } }
 function noteHealth(t, spec, p, ms, again) {
   const h = MSR.health(spec, p); if (h === 'none' && !again) return; // the reader tries once more after 3s
@@ -877,9 +1109,9 @@ const zoomAll = () => S.tasks.forEach(t => { if (rt[t.id]) { rt[t.id].z = null; 
 const SOLVE = { on: false, id: null, all: false, pop: false, popW: 1100, popH: 720, lastMeta: '' };
 const needsYou = t => { const r = rt[t.id]; return !!(r && (r.hold || r.st.captcha || r.st.need)); };
 const solveList = () => S.tasks.filter(t => t.url && rt[t.id] && (SOLVE.all || needsYou(t))).sort((a, b) => (needsYou(b) - needsYou(a)) || byPrio(a, b) || S.tasks.indexOf(a) - S.tasks.indexOf(b));
-function solveTo(id) { SOLVE.on = true; const cur = S.tasks.find(t => t.id === SOLVE.id); if (id && (!cur || !needsYou(cur) || SOLVE.id === id)) SOLVE.id = id; pickSolve(); draw(); }
+function solveTo(id) { const st0 = id && S.tasks.find(t => t.id === id); if (st0 && rt[st0.id]?.deferred) materializeTask(st0, 'opened in Solve', true); SOLVE.on = true; const cur = S.tasks.find(t => t.id === SOLVE.id); if (id && (!cur || !needsYou(cur) || SOLVE.id === id)) SOLVE.id = id; pickSolve(); draw(); }
 function pickSolve() { const L = solveList(); if (!L.some(t => t.id === SOLVE.id)) SOLVE.id = L[0]?.id || null; if (S.peekId === SOLVE.id) S.peekId = null; }
-function stepSolve(d) { const L = solveList(); if (!L.length) return; const i = L.findIndex(t => t.id === SOLVE.id); SOLVE.id = L[(i + d + L.length) % L.length].id; draw(); }
+function stepSolve(d) { const L = solveList(); if (!L.length) return; const i = L.findIndex(t => t.id === SOLVE.id); SOLVE.id = L[(i + d + L.length) % L.length].id; const t = S.tasks.find(x => x.id === SOLVE.id); if (t && rt[t.id]?.deferred) materializeTask(t, 'opened in Solve', true); draw(); }
 function closeSolve() { if (SOLVE.pop && API.solvePop) API.solvePop(false); SOLVE.on = false; SOLVE.pop = false; draw(); }
 function solveMeta() {
   const L = solveList(), t = S.tasks.find(x => x.id === SOLVE.id), r = t && rt[t.id], b = r?.wv?.getBoundingClientRect();
@@ -918,17 +1150,18 @@ function placeSolve() {
 $('solveBtn').onclick = () => SOLVE.on ? closeSolve() : solveTo(null);
 $('sdPrev').onclick = () => stepSolve(-1); $('sdNext').onclick = () => stepSolve(1);
 $('sdClose').onclick = closeSolve;
-$('sdShow').onchange = () => { SOLVE.all = $('sdShow').value === 'all'; draw(); };
+$('sdShow').onchange = () => { SOLVE.all = $('sdShow').value === 'all'; pickSolve(); const t = S.tasks.find(x => x.id === SOLVE.id); if (t && rt[t.id]?.deferred) materializeTask(t, 'opened in Solve', true); draw(); };
 $('sdResume').onclick = () => { const t = S.tasks.find(x => x.id === SOLVE.id); if (t) unhold(t); };
 if ($('sdCart')) $('sdCart').onclick = () => { const t = S.tasks.find(x => x.id === SOLVE.id); if (t) addToCart(t); };
 $('sdFocus').onclick = () => { if (SOLVE.id) openTask(SOLVE.id); };
-$('sdPop').onclick = async () => { if (!API.solvePop) return; SOLVE.pop = true; SOLVE.lastMeta = ''; await API.solvePop(true); draw(); };
-$('sdChips').addEventListener('click', e => { const b = e.target.closest('[data-solve]'); if (b) { SOLVE.id = b.dataset.solve; draw(); } });
+$('sdPop').onclick = async () => { if (!API.solvePop) return; const t = S.tasks.find(x => x.id === SOLVE.id); if (t && rt[t.id]?.deferred) materializeTask(t, 'opened in Solve pop-out', true); SOLVE.pop = true; SOLVE.lastMeta = ''; await API.solvePop(true); draw(); };
+$('sdChips').addEventListener('click', e => { const b = e.target.closest('[data-solve]'); if (b) { SOLVE.id = b.dataset.solve; const t = S.tasks.find(x => x.id === SOLVE.id); if (t && rt[t.id]?.deferred) materializeTask(t, 'opened in Solve', true); draw(); } });
 $('sdResize').addEventListener('mousedown', e => { e.preventDefault(); const move = ev => { S.opts.solveW = Math.max(380, Math.min(innerWidth - 420, innerWidth - ev.clientX)); draw(); requestAnimationFrame(() => { placeSolve(); place(); }); }; const up = () => { removeEventListener('mousemove', move); removeEventListener('mouseup', up); save(); }; addEventListener('mousemove', move); addEventListener('mouseup', up); });
 if (API.onSolveCmd) API.onSolveCmd(c => {
   if (c.cmd === 'step') stepSolve(c.d);
   if (c.cmd === 'pick' && S.tasks.some(t => t.id === c.id)) SOLVE.id = c.id;
-  if (c.cmd === 'all') SOLVE.all = !!c.on;
+  if (c.cmd === 'all') { SOLVE.all = !!c.on; pickSolve(); }
+  { const t = S.tasks.find(x => x.id === SOLVE.id); if (t && rt[t.id]?.deferred && ['step', 'pick', 'all', 'focus'].includes(c.cmd)) materializeTask(t, 'opened in Solve', true); }
   if (c.cmd === 'resume') { const t = S.tasks.find(x => x.id === SOLVE.id); if (t) unhold(t); }
   if (c.cmd === 'focus') { if (SOLVE.id) { API.solvePop(false); openTask(SOLVE.id); } }
   if (c.cmd === 'dock') API.solvePop(false);
@@ -939,7 +1172,7 @@ if (API.onSolveCmd) API.onSolveCmd(c => {
 window.msmSolve = () => ({ ...SOLVE, meta: solveMeta() }); // for tests
 
 // ---------- small preview inside the task list ----------
-function peek(id) { S.peekId = S.peekId === id ? null : id; draw(); }
+function peek(id) { const opening = S.peekId !== id; S.peekId = opening ? id : null; const t = opening && S.tasks.find(x => x.id === id); if (t && rt[t.id]?.deferred) materializeTask(t, 'you opened its preview', true); draw(); }
 function placePeek() {
   const host = S.peekId && !S.openId ? document.querySelector(`.page.on .peekhost[data-id="${S.peekId}"]`) : null;
   for (const t of S.tasks) {
@@ -954,6 +1187,7 @@ function placePeek() {
   }
 }
 function openTask(id) {
+  const ot = id && S.tasks.find(t => t.id === id); if (ot && rt[ot.id]?.deferred) materializeTask(ot, 'you opened it', true);
   S.openId = id;
   if (id && rt[id]?.st.need) { rt[id].st.need = ''; rt[id].el.classList.remove('alert'); }
   document.body.classList.toggle('gridview', page === 'grid' && !id); place();
@@ -968,7 +1202,7 @@ function add(name, url, ev, group, mode) {
   // 'xfeed' stays reserved: it was the removed Drop-alerts profile (persist:task-xfeed) and is never reused.
   const t = { id: M.uniqueId([...S.tasks.map(x => x.id), 'xfeed', ...WIPES]), name: name || 'Task ' + (S.tasks.length + 1), url: u, every: +(ev ?? S.opts.every) || 0, zoom: +S.opts.zoom || 1, c: (k => k < 0 ? S.tasks.length % COLORS.length : k)(COLORS.findIndex((_, k) => !used.includes(k))), group: (group || '').trim() || 'Main' };
   if (mode === 'assist') { t.mode = 'assist'; t.as = { cookies: true, fillPay: true, fillLogin: true, watch: '', text: '', region: S.opts.region || '', start: '' }; }
-  S.tasks.push(t); save(); build(t, true); log(t, 'task added');
+  S.tasks.push(t); save(true); build(t, true); log(t, 'task added');
   return t;
 }
 let undo;
@@ -1000,7 +1234,7 @@ function removeMany(ts) {
     list.push({ t, i }); log(t, 'task deleted');
   }
   if (!list.length) return;
-  save(); draw(); admit();
+  save(true); draw(); admit(); reconcileShared();
   list.forEach(x => wipeLater(x.t.id));
   undo = { list, timer: setTimeout(() => { list.forEach(x => wipe(x.t.id)); undo = null; $('toast').classList.remove('on'); }, 8000) };
   $('toastText').textContent = list.length === 1 ? `Deleted ${list[0].t.name}` : `Deleted ${list.length} tasks`; $('toast').classList.add('on');
@@ -1018,7 +1252,7 @@ $('toastBtn').onclick = () => {
 function purge(t) {
   const i = S.tasks.indexOf(t); if (i < 0) return;
   clearInterval(timers[t.id]); clearTimeout(startTimers[t.id]); closeBrowser(t); rt[t.id].el.remove(); delete rt[t.id];
-  S.tasks.splice(i, 1); if (S.openId === t.id) S.openId = null; SEL.delete(t.id); wipe(t.id); log(t, 'replacement removed');
+  S.tasks.splice(i, 1); if (S.openId === t.id) S.openId = null; SEL.delete(t.id); wipe(t.id); reconcileShared(); log(t, 'replacement removed');
 }
 // Replace: the old task is stopped and deleted (browser closed, timers, retries and queue entries cleared, profile wiped
 // when the Undo window closes) and the new one takes its place in the list with its settings. Undo brings the old one back.
@@ -1092,6 +1326,10 @@ document.addEventListener('click', e => {
 });
 
 function paint() {
+  leaderCache = new Map();
+  try { return paintInner(); } finally { leaderCache = null; }
+}
+function paintInner() {
   const T = S.tasks, st = t => rt[t.id]?.st || {};
   const need = T.filter(t => st(t).captcha || st(t).need || rt[t.id]?.hold).sort(byPrio), errs = T.filter(t => st(t).err), run = T.filter(t => st(t).state === 'loaded' && !st(t).err);
   $('sStock').textContent = T.filter(t => t.last?.avail === 'in').length;
@@ -1147,7 +1385,7 @@ function paint() {
   const MT = T.filter(t => t.mode !== 'assist').sort(byPrio), A = T.filter(t => t.mode === 'assist').sort(byPrio);
   const G = [...new Set(T.map(t => t.group))];
   const groupsHtml = (TT, title, lead) => `<div class="secthead"><h2 class="sect">${title}</h2>${title.startsWith('Assisted') && TT.length ? `<button class="primary" data-g="start" data-group="*">Start all assisted</button><button data-g="stop" data-group="*">Stop all assisted</button>` : ''}</div><p class="lead">${lead}</p>` + (TT.length ? [...new Set(TT.map(t => t.group))].map(g => { const ts = TT.filter(t => t.group === g); return `<div class="box group"><div class="ghead"><h2>${esc(g)}</h2><span class="sub">${ts.length} task${ts.length === 1 ? '' : 's'}</span>${ts[0].mode === 'assist' ? `<button class="primary" data-g="start" data-group="${esc(g)}">Start all</button><button data-g="stop" data-group="${esc(g)}">Stop all</button>` : ''}<button data-g="grid" data-group="${esc(g)}">View in grid</button><button data-g="cookies" data-group="${esc(g)}">Import cookies</button></div><table class="tbl full"><thead><tr><th>Task</th><th>Site</th><th>Checkout profile</th><th>Status</th><th>Stock · price</th><th>Last loaded</th><th>Refresh</th><th><span class="sr">Actions</span></th></tr></thead><tbody>${ts.map(t => row(t, true)).join('')}</tbody></table></div>`; }).join('') : `<div class="box"><p class="empty">None yet.</p></div>`);
-  $('groups').innerHTML = groupsHtml(MT, 'Manual tasks', 'You drive these. Same controls as always.')
+  if (page === 'tasks') $('groups').innerHTML = groupsHtml(MT, 'Manual tasks', 'You drive these. Same controls as always.')
     + groupsHtml(A, 'Assisted tasks', 'These start on time, watch pages, wait in queues, clear cookie and region pop-ups, and fill forms for you. They stop and alert you for robot checks, and you place every order yourself.');
   $('groupList').innerHTML = G.map(g => `<option value="${esc(g)}">`).join('');
   const gg = $('gridGroup'), keep = gg.value;
@@ -1174,11 +1412,11 @@ function paint() {
     $('shotList').innerHTML = SHOTS.length ? SHOTS.map(shotHtml).join('') : '<p class="empty">A screenshot is saved automatically when a task fails to load, is held for a robot check, or is blocked. You can also take one from a task\'s History.</p>';
   }
   if (page === 'captcha') $('ivList').innerHTML = IVH.length ? IVH.slice(0, 50).map(x => `<li><time>${new Date(x.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</time><span class="pill warn">${esc(IVK[x.kind] || x.kind)}</span><span><b>${esc(x.task)}</b> ${esc(x.why)}${x.done ? ` · resumed after ${M.dur((x.done - x.at) / 1000)}` : x.cleared ? ' · done, waiting for Resume' : ' · waiting for you'}</span></li>`).join('') : '<li class="empty">No interventions yet.</li>';
-  $('capList').innerHTML = need.length ? need.map(t => `<div class="capitem"><b>${esc(t.name)}</b><span class="why">${esc(rt[t.id]?.hold ? label(t)[1] : st(t).need || st(t).captcha)} on ${esc(host(st(t).live || t.url))}</span><span class="acts"><button data-id="${esc(t.id)}">${st(t).need || rt[t.id]?.hold ? 'Open' : 'Solve'}</button>${rt[t.id]?.hold ? `<button data-unhold="${esc(t.id)}">Resume</button>` : ''}<button class="ghost" data-g="grid" data-group="${esc(t.group)}" title="Show this group in Grid">Grid</button></span></div>`).join('') : '<p class="empty">Nothing needs you right now. CAPTCHAs, robot checks, and Assisted task alerts (in stock, through the queue, page changed, checkout ready) show up here.</p>';
-  $('profRows').innerHTML = T.length ? T.map(t => `<tr data-id="${esc(t.id)}"><td><b>${esc(t.name)}</b><div class="sub">Own cookies, logins and storage</div></td><td>${esc(host(st(t).live || t.url) || '—')}</td><td class="sub">${st(t).signin ? 'Showing a sign-in page' : rt[t.id]?.cookies == null ? '…' : rt[t.id].cookies ? rt[t.id].cookies + (rt[t.id].cookies === 1 ? ' cookie saved' : ' cookies saved') : 'No cookies yet'}</td><td class="sub">${!API.saveSession ? 'Needs app 2.3' : rt[t.id]?.snap ? 'Saved ' + new Date(rt[t.id].snap.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'None'}</td><td><span class="pill ${label(t)[0]}">${esc(label(t)[1])}</span></td><td class="sub">${ago(st(t).at)}</td><td><span class="acts"><button data-r="open">Open</button><button class="ghost" data-r="re">Reload</button>${API.saveSession ? `<button data-r="ssave" title="Keep an encrypted copy of this task's cookies">Save state</button><button data-r="srestore" ${rt[t.id]?.snap ? '' : 'disabled'} title="Put the saved cookies back into this task">Restore</button>` : ''}<button class="x" data-r="wipe">Clear profile</button></span></td></tr>`).join('') : none;
+  if (page === 'captcha') $('capList').innerHTML = need.length ? need.map(t => `<div class="capitem"><b>${esc(t.name)}</b><span class="why">${esc(rt[t.id]?.hold ? label(t)[1] : st(t).need || st(t).captcha)} on ${esc(host(st(t).live || t.url))}</span><span class="acts"><button data-id="${esc(t.id)}">${st(t).need || rt[t.id]?.hold ? 'Open' : 'Solve'}</button>${rt[t.id]?.hold ? `<button data-unhold="${esc(t.id)}">Resume</button>` : ''}<button class="ghost" data-g="grid" data-group="${esc(t.group)}" title="Show this group in Grid">Grid</button></span></div>`).join('') : '<p class="empty">Nothing needs you right now. CAPTCHAs, robot checks, and Assisted task alerts (in stock, through the queue, page changed, checkout ready) show up here.</p>';
+  if (page === 'profiles') $('profRows').innerHTML = T.length ? T.map(t => `<tr data-id="${esc(t.id)}"><td><b>${esc(t.name)}</b><div class="sub">Own cookies, logins and storage</div></td><td>${esc(host(st(t).live || t.url) || '—')}</td><td class="sub">${st(t).signin ? 'Showing a sign-in page' : rt[t.id]?.cookies == null ? '…' : rt[t.id].cookies ? rt[t.id].cookies + (rt[t.id].cookies === 1 ? ' cookie saved' : ' cookies saved') : 'No cookies yet'}</td><td class="sub">${!API.saveSession ? 'Needs app 2.3' : rt[t.id]?.snap ? 'Saved ' + new Date(rt[t.id].snap.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'None'}</td><td><span class="pill ${label(t)[0]}">${esc(label(t)[1])}</span></td><td class="sub">${ago(st(t).at)}</td><td><span class="acts"><button data-r="open">Open</button><button class="ghost" data-r="re">Reload</button>${API.saveSession ? `<button data-r="ssave" title="Keep an encrypted copy of this task's cookies">Save state</button><button data-r="srestore" ${rt[t.id]?.snap ? '' : 'disabled'} title="Put the saved cookies back into this task">Restore</button>` : ''}<button class="x" data-r="wipe">Clear profile</button></span></td></tr>`).join('') : none;
   if (!tplRen) drawTpl();
   for (const t of T) { const sel = rt[t.id]?.el.querySelector('.wsel'); if (sel && document.activeElement !== sel) sel.innerHTML = walletOpts(t.wallet); }
-  drawWallets(); drawLogins();
+  if (page === 'profiles') { drawWallets(); drawLogins(); }
   placePeek();
 }
 async function profInfo() {
@@ -1235,7 +1473,7 @@ document.addEventListener('click', async e => {
     c.textContent = 'Copied'; setTimeout(() => { c.textContent = 'Copy link'; }, 1500); return;
   }
   const hc = e.target.closest('[data-hclear]');
-  if (hc) { const h = hc.dataset.hclear, x = HOST_BLOCK[h]; if (x && coolLeft(h)) { x.until = Date.now(); log(null, `${h}: cool-down cleared by you; its tasks check again on their next turn`); } pump(); return draw(); }
+  if (hc) { const h = hc.dataset.hclear, x = HOST_BLOCK[h]; if (x && coolLeft(h)) { x.until = Date.now(); saveHostBlock(); log(null, `${h}: cool-down cleared by you; its tasks check again on their next turn`); } pump(); return draw(); }
   const a = e.target.closest('[data-attn]'); if (a) return openTask(a.dataset.attn);
   const n = e.target.closest('[data-note]'); if (!n) return;
   const x = NOTES.find(y => String(y.at) === n.dataset.at && y.id === n.dataset.note); if (x && !x.read) { x.read = true; saveNotes(); }
@@ -1247,11 +1485,11 @@ $('notesRead').onclick = () => { NOTES.forEach(n => { n.read = true; }); saveNot
 // ---------- settings: retailers, notifications, shopping preferences, diagnostics ----------
 function drawRetailers() {
   if (document.activeElement?.closest('#rsRows')) return;
-  $('rsRows').innerHTML = MSR.RETAILERS.map(x => { const o = S.opts.rset[x.id] || {}, h = RH[x.id], me = +(o.minEvery ?? x.minEvery);
+  $('rsRows').innerHTML = MSR.RETAILERS.map(x => { const o = S.opts.rset[x.id] || {}, h = RH[x.id], me = Math.max(x.minEvery, +(o.minEvery ?? x.minEvery) || 0);
     return `<tr data-rs="${esc(x.id)}"><td><b>${esc(x.name)}</b><div class="sub">${esc(x.hosts.join(', ') || 'detected from the page')}</div></td><td class="sub">Dedicated · tested on simulated pages</td>
     <td><select data-rsk="minEvery" aria-label="Minimum interval for ${esc(x.name)}">${[[x.minEvery, every(x.minEvery) + ' (default)'], [15, '15s'], [30, '30s'], [60, '1m'], [120, '2m'], [300, '5m']].filter((v, i, a) => a.findIndex(y => y[0] === v[0]) === i && v[0] >= x.minEvery).map(([v, l]) => `<option value="${v}" ${me === v ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
-    <td><select data-rsk="conc" aria-label="Pages loading at once on ${esc(x.name)}">${[['', 'App setting (' + (+S.opts.siteConc ? S.opts.siteConc : 'no limit') + ')'], [1, '1'], [2, '2'], [3, '3'], [4, '4'], [6, '6'], [8, '8'], [0, 'No limit']].map(([v, l]) => `<option value="${v}" ${String(o.conc ?? '') === String(v) ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
-    <td><select data-rsk="gap" aria-label="Gap between pages on ${esc(x.name)}">${[['', 'App setting (' + (+S.opts.siteGap ? S.opts.siteGap + 's' : 'none') + ')'], [0.5, '0.5s'], [1, '1s'], [1.5, '1.5s'], [2, '2s'], [3, '3s'], [5, '5s'], [0, 'No gap']].map(([v, l]) => `<option value="${v}" ${String(o.gap ?? '') === String(v) ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
+    <td><select data-rsk="conc" aria-label="Pages loading at once on ${esc(x.name)}">${[['', 'App setting (' + (x.pace?.maxConc ? Math.min(+S.opts.siteConc || x.pace.maxConc, x.pace.maxConc) : +S.opts.siteConc ? S.opts.siteConc : 'no limit') + ')'], [1, '1'], [2, '2'], [3, '3'], [4, '4'], [6, '6'], [8, '8'], [0, 'No limit']].filter(([v]) => !x.pace?.maxConc || v === '' || (v && v <= x.pace.maxConc)).map(([v, l]) => `<option value="${v}" ${String(o.conc ?? '') === String(v) ? 'selected' : ''}>${l}</option>`).join('')}</select>${x.pace ? '<div class="sub">Capped at ' + x.pace.maxConc + ' for this site</div>' : ''}</td>
+    <td><select data-rsk="gap" aria-label="Gap between pages on ${esc(x.name)}">${[['', 'App setting (' + (x.pace?.minGap ? Math.max(+S.opts.siteGap || 0, x.pace.minGap) + 's' : +S.opts.siteGap ? S.opts.siteGap + 's' : 'none') + ')'], [0.5, '0.5s'], [1, '1s'], [1.5, '1.5s'], [2, '2s'], [3, '3s'], [5, '5s'], [0, 'No gap']].filter(([v]) => !x.pace?.minGap || v === '' || v >= x.pace.minGap).map(([v, l]) => `<option value="${v}" ${String(o.gap ?? '') === String(v) ? 'selected' : ''}>${l}</option>`).join('')}</select>${x.pace ? '<div class="sub">At least ' + x.pace.minGap + 's for this site</div>' : ''}</td>
     <td class="sub">${x.sessions ? `Site limits sessions per shopper (about ${x.sessions}). The app warns above that, never blocks.` : '—'}</td>
     <td>${h ? `<span class="pill ${h.last === 'ok' ? 'ok' : h.last === 'fallback' ? 'warn' : 'bad'}">${h.last === 'ok' ? 'Working' : h.last === 'fallback' ? 'Layout changed' : 'No product found'}</span>` : '<span class="sub">not used yet</span>'}</td>
     <td><label class="toggle"><input type="checkbox" data-rsk="on" ${o.off ? '' : 'checked'}> On</label></td></tr>`; }).join('');
@@ -1260,8 +1498,8 @@ document.addEventListener('change', e => {
   const c = e.target.closest('[data-rsk]'); if (!c) return;
   const id = c.closest('[data-rs]').dataset.rs, o = S.opts.rset[id] = S.opts.rset[id] || {};
   if (c.dataset.rsk === 'on') o.off = !c.checked || undefined;
-  else if (c.dataset.rsk === 'conc' || c.dataset.rsk === 'gap') { if (c.value === '') delete o[c.dataset.rsk]; else o[c.dataset.rsk] = +c.value; }
-  else o.minEvery = +c.value;
+  else if (c.dataset.rsk === 'conc' || c.dataset.rsk === 'gap') { if (c.value === '') delete o[c.dataset.rsk]; else { const f = MSR.byId(id)?.pace; o[c.dataset.rsk] = c.dataset.rsk === 'conc' && f?.maxConc ? Math.min(+c.value || f.maxConc, f.maxConc) : c.dataset.rsk === 'gap' && f?.minGap ? Math.max(+c.value, f.minGap) : +c.value; } }
+  else o.minEvery = Math.max(MSR.byId(id)?.minEvery || 0, +c.value || 0);
   save(); if (c.dataset.rsk !== 'conc' && c.dataset.rsk !== 'gap') S.tasks.forEach(arm); else pump(); log(null, `${MSR.byId(id).name} integration settings changed`);
 });
 $('nkinds').innerHTML = Object.entries(NK).map(([k, l]) => `<label class="toggle"><input type="checkbox" data-nk="${k}" ${nkOn(k) ? 'checked' : ''}> ${l}</label>`).join('');
@@ -1296,7 +1534,7 @@ const STAGES = {
   blocked: ['bad', 'Blocked by site'], queue: ['warn', 'In queue'], confirmed: ['ok', 'Order confirmed'],
   checkout: ['load', 'At checkout'], filling: ['load', 'Checkout: entering details'], cart: ['load', 'In cart'], product: ['ok', 'On product page']
 };
-async function classify(t) {
+async function classify(t, navId) {
   const r = rt[t.id]; if (!r?.wv) return;
   const startUrl = r.st.live || t.url;
   let info = {};
@@ -1304,16 +1542,18 @@ async function classify(t) {
     const f = [...document.querySelectorAll('input,select')].filter(v).map(i => ((i.autocomplete||'') + ' ' + (i.name||'') + ' ' + (i.id||'')).toLowerCase()).join(' ');
     const lf = [...document.querySelectorAll('input')].filter(v).some(i => /username|email/.test(i.autocomplete || '') || /user|login|email/.test((i.name||'') + ' ' + (i.id||'')));
     return { login: lf && /log-?in|sign-?in|signin|account|auth/.test(location.href.toLowerCase()), title: document.title, text: (document.body ? document.body.innerText : '').slice(0, 4000).toLowerCase(), addr: /address|postal|zip|shipping/.test(f), card: /cc-|card|cvv|cvc/.test(f) }; })()`); } catch (e) {}
-  if ((r.st.live || t.url) !== startUrl) return classify(t); // page moved on (e.g. through a queue) while reading: classify the new page, not the old text
+  if (navId != null && r.nav?.id !== navId) return; // superseded by a newer navigation (even same-URL reload) while reading
+  if ((r.st.live || t.url) !== startUrl) return classify(t, r.nav?.id); // page moved on (e.g. through a queue) while reading: classify the new page, not the old text
   const u = (r.st.live || t.url || '').toLowerCase(), ti = (info.title || '').toLowerCase(), tx = info.text || '';
   const head = (ti + ' ' + tx.slice(0, 900)).toLowerCase();
   let st = '';
   // Broader block / challenge detection (Cloudflare, Imperva, rate-limit, unusual activity, etc.)
-  if ([401, 403, 429, 503].includes(r.code) ||
-      /access denied|you have been blocked|request blocked|forbidden|not allowed to access|unusual activity|suspicious activity|verify you are human|are you a human|attention required|just a moment|checking your browser|enable javascript and cookies|rate limit|too many requests|temporarily unavailable|access to this page has been denied|bot detection|security check/.test(head)) {
-    st = 'blocked';
+  const cls0 = M.classifyResponse(r.code || 0);
+  if (cls0.kind === 'forbidden' ||
+      (cls0.kind === 'ok' && /access denied|you have been blocked|request blocked|forbidden|not allowed to access|unusual activity|suspicious activity|verify you are human|are you a human|attention required|just a moment|checking your browser|enable javascript and cookies|rate limit|too many requests|temporarily unavailable|access to this page has been denied|bot detection|security check/.test(head))) {
+    st = 'blocked'; // 401/429/503/5xx/404 are classified in afterLoad (auth/rate/unavailable/server/gone), not as generic blocks
   }
-  else if (/queue-it|waiting-?room|\/queue(\/|$|\?)/.test(u) || /you are (now )?in (the )?(line|queue)|waiting room|please wait|your estimated wait/.test(head)) st = 'queue';
+  else if (cls0.kind === 'ok' && (/queue-it|waiting-?room|\/queue(\/|$|\?)/.test(u) || /you are (now )?in (the )?(line|queue)|waiting room|please wait|your estimated wait/.test(head))) st = 'queue'; // an error response is never a queue place: its retry must be able to fire
   else if (/thank-?you|order-?confirm|confirmation|order-?complete|receipt/.test(u) || /thank you for your (order|purchase)|order (is )?confirmed|order number/.test(ti + ' ' + tx.slice(0, 1500))) st = 'confirmed';
   else if (/checkout|\/shipping|\/payment|\/billing/.test(u)) st = info.addr || info.card ? 'filling' : 'checkout';
   else if (/\/cart|\/basket|\/bag(\/|$|\?)/.test(u)) st = 'cart';
@@ -1335,8 +1575,8 @@ async function classify(t) {
   }
   // Every blocked load feeds the host's shared cool-down, not just the first: a retry that's blocked again (the task
   // is already on 'blocked') is what makes the next cool-down longer.
-  if (st === 'blocked') hostBlocked(u, t);
-  if (t.mode === 'assist') assistAfterLoad(t, prev, st);
+  if (st === 'blocked' && cls0.kind === 'ok' && r.blockFedNav !== (r.nav?.id ?? -1)) { r.blockFedNav = r.nav?.id ?? -1; hostBlocked(u, t, M.parseRetryAfter(r.retryAfter) || 0); } // content block, once per navigation (reclassify must not extend it); 403 feeds cool-down in afterLoad
+  if (t.mode === 'assist' && cls0.kind === 'ok') assistAfterLoad(t, prev, st);
 }
 
 // ---------- checkout profiles (encrypted on this computer, no CVV) ----------
@@ -1606,7 +1846,7 @@ async function siteNeeds(t) {
 // Held for a sign-in or age check: notice when you've done it, even if the page doesn't reload.
 async function recheckHolds() {
   for (const t of S.tasks) {
-    const r = rt[t.id]; if (!r?.wv || !r.hold || r.hold.cleared || !['auth', 'gate'].includes(r.hold.kind)) continue;
+    const r = rt[t.id]; if (!r?.wv || !r.hold || r.hold.cleared || !['auth', 'gate'].includes(r.hold.kind) || r.code === 401) continue; // a 401 hold clears on Resume/reload, not because no password field is visible
     let n = null; try { n = await r.wv.executeJavaScript(`(${needsPage.toString()})()`); } catch (e) {}
     if (n && !(r.hold.kind === 'auth' ? n.signin : n.age)) holdCleared(t);
   }
@@ -1846,7 +2086,8 @@ async function highlightCart(t) {
 // Only when you press Add to cart in the app: the page-side M.clickCart(false) clicks that one
 // Add to cart button once (never Buy now). It never runs by itself, and checkout stays yours.
 async function addToCart(t) {
-  const r = rt[t.id]; if (!r?.wv || t.paused || r.hold || inQueue(t)) return;
+  const r = rt[t.id]; if (r?.deferred && !t.paused) { materializeTask(t, 'you pressed Add to cart', true); return; } // opens its own browser first; press again once loaded
+  if (!r?.wv || t.paused || r.hold || inQueue(t)) return;
   const page = r.st.live || t.url;
   if (r.cartClicked === page) { log(t, 'Add to cart was already pressed on this page; check the cart before pressing again', true); return; }
   let res = null; try { res = await r.wv.executeJavaScript(`(${M.clickCart.toString()})(false)`); } catch (e) {}
@@ -1967,10 +2208,9 @@ async function kwStep(t) {
   if (inQueue(t)) return; // never move a task that is holding a place in line
   const js = (fn, ...args) => r.wv.executeJavaScript(`(${fn.toString()})(${args.map(x => JSON.stringify(x)).join(',')})`).catch(() => null);
   const hint = targetHint(a.target);
-  const go = u => { // the finder's next page waits out its host's cool-down like any other automatic load
-    if (inQueue(t) || !r.wv) return; const left = hostLeft(u);
-    if (left) { clearTimeout(r.kwT); r.kwT = setTimeout(() => { if (!t.paused && !r.hold) go(u); }, (left + spread()) * 1000); return; }
-    r.wv.loadURL(u);
+  const go = u => { // the finder's next page takes its turn like any other automatic load: per-site concurrency, start gap, cool-down and Retry-After minimum all apply (Pokémon floors included)
+    if (inQueue(t) || !r.wv || t.paused || r.hold) return;
+    gate(t, () => { if (inQueue(t) || !r.wv || t.paused || r.hold) return false; try { r.wv.loadURL(u); } catch (e) { return false; } });
   };
   const here = r.st.live || t.url;
   if (hint) hint.reject = r.reject || [];
@@ -2035,6 +2275,7 @@ async function kwStep(t) {
 function startAssist(t, paced) {
   const r = rt[t.id]; if (!r) return;
   t.paused = false; clearTimeout(r.kwT); r.kw = null; r.crawl = null; r.kwMiss = null; r.reject = null; r.kwBefore = null; r.base = null; r.filled = null; r.st.need = ''; resetAuto(r);
+  if (r.deferred) { materializeTask(t, 'mode changed to assisted', true); arm(t); return; }
   arm(t);
   if (waitStart(t)) return;
   // Starting a whole group at once takes turns per site, like every other bulk load; one task starts now.
@@ -2063,7 +2304,7 @@ function armLinkTask(t, url) {
   return t;
 }
 // For tests: arm + open the link, as Send link to tasks does. `keywords` stands in for keywords already in the task's Assisted settings.
-window.msmArmLink = (id, url, keywords) => { const t = S.tasks.find(x => x.id === id); if (!t) return null; if (keywords) t.as = { ...(t.as || {}), keywords }; armLinkTask(t, url); load(t, true); return t; };
+window.msmArmLink = (id, url, keywords) => { const t = S.tasks.find(x => x.id === id); if (!t) return null; if (keywords) t.as = { ...(t.as || {}), keywords }; armLinkTask(t, url); if (rt[t.id]?.deferred) materializeTask(t, 'link received', true); else load(t, true); return t; };
 
 // ---------- right-click menu in task pages ----------
 // Pages inside the app have no menu of their own, so right-click shows this one: copy a link (t.co short links are
@@ -2129,7 +2370,7 @@ $('sendForm').onsubmit = e => {
   if (e.submitter?.value === 'cancel' || !sendCtx) return;
   const p = sendPlan(), names = [];
   const queueFind = $('sendAssist')?.checked !== false;
-  for (const id of p.ids) { const t = S.tasks.find(x => x.id === id); if (!t) continue; if (queueFind) armLinkTask(t, sendCtx.url); else t.url = sendCtx.url; gate(t, () => load(t, true), true); names.push(t.name); } // paced per site, so a link doesn't reach the site from every task at once
+  for (const id of p.ids) { const t = S.tasks.find(x => x.id === id); if (!t) continue; if (queueFind) armLinkTask(t, sendCtx.url); else { t.url = sendCtx.url; if (rt[t.id]) rt[t.id].st.live = ''; } if (rt[t.id]?.deferred) materializeTask(t, 'link received', true); else gate(t, () => load(t, true), true); names.push(t.name); } // paced per site, so a link doesn't reach the site from every task at once
   for (let i = 0; i < p.fresh; i++) { const t = add((p.site || 'Link') + ' link', sendCtx.url, 0, 'Links', queueFind ? 'assist' : undefined); if (t) { if (queueFind) armLinkTask(t, sendCtx.url); names.push(t.name); } }
   save();
   if (names.length) log(null, `Sent a link to ${names.length} task${names.length === 1 ? '' : 's'}`);
@@ -2221,15 +2462,16 @@ async function restoreSess(t) {
 function pauseTask(t) {
   const r = rt[t.id]; if (!r) return;
   if (t.mode === 'assist') stopAssist(t); else t.paused = true;
+  Q = Q.filter(x => x.t !== t); // pausing cancels a queued load/materialization outright
   clearTimeout(r.retryT); r.retryAt = 0;
   if (S.opts.freePaused && r.wv) { closeBrowser(t); r.el.querySelector('.stage').innerHTML = '<div class="blank">Paused. Its browser is closed to save memory; Resume opens it again with the same sign-ins.</div>'; setSt(t, { state: '', stage: '', err: '', captcha: '', need: '', title: '' }); admit(); }
   if (r.st.state === 'parked') setSt(t, { state: '' });
-  save(); log(t, 'paused: no refreshes, retries or alerts until you resume' + (r.wv ? '' : '; browser closed')); setSt(t, {});
+  save(true); log(t, 'paused: no refreshes, retries or alerts until you resume' + (r.wv ? '' : '; browser closed')); setSt(t, {}); reconcileShared();
 }
 function resumeTask(t, paced) {
   const r = rt[t.id]; if (!r) return;
   if (t.mode === 'assist') startAssist(t, paced); else { t.paused = false; arm(t); refresh(t, paced); }
-  save(); log(t, 'resumed'); setSt(t, {});
+  save(true); log(t, 'resumed'); setSt(t, {});
 }
 
 // ---------- edit any task ----------
@@ -2273,9 +2515,13 @@ $('editForm').onsubmit = e => {
   r.el.querySelector('.every').value = String(t.every);
   if (st1 !== st0) { const rr = rt[t.id]; clearTimeout(startTimers[t.id]); if (rr.wv && waitStart(t)) rr.wv = null; else if (!rr.wv && !waitStart(t)) gate(t, () => load(t)); }
   const moved = url && url !== t.url;
-  if (moved) { t.url = url; t.last = null; }
-  save(); arm(t);
-  if (moved) { clearTimeout(r.retryT); r.retryAt = 0; r.fails = 0; if (r.wv) load(t, true); } else if (monOn(t) && r.st.state === 'loaded') readProd(t);
+  if (moved) { t.url = url; t.last = null; r.st.live = ''; } // deferred grouping keys off t.url; never a stale live page
+  save(true); arm(t);
+  if (r.deferred && !shouldStayDeferred(t)) materializeTask(t, mode === 'assist' ? 'mode changed to assisted' : 'settings changed', true);
+  else if (r.deferred && moved) deferTask(t); // still shared, now behind the new product's leader: refresh the placeholder/label
+  else if (moved) { clearTimeout(r.retryT); r.retryAt = 0; r.fails = 0; if (r.wv) load(t, true); else if (!r.deferred) gate(t, () => load(t, true), true); }
+  else if (monOn(t) && r.st.state === 'loaded') readProd(t);
+  reconcileShared();
   log(t, 'task settings saved' + (monOn(t) ? ' (alerts on)' : '')); draw();
 };
 $('e-hist').onclick = () => { const t = editT; $('editDlg').close(); if (t) openHist(t); };
@@ -2286,7 +2532,7 @@ function drawHist() {
   const t = S.tasks.find(x => x.id === histId); if (!t) return;
   const r = rt[t.id] || {}, p = t.last, s = r.st || {}, [k, l] = label(t), [sk, sl] = stockTxt(t), now = Date.now();
   const when = v => v ? new Date(v).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' }) : '—';
-  const next = t.paused ? 'Paused' : r.hold ? 'Waiting for you (Resume)' : s.state === 'waiting' ? 'Starts ' + when(startOf(t)) : r.retryAt > now ? `Retry ${when(r.retryAt)}` : hostUntil(s.live || t.url) ? `After ${host(s.live || t.url)} cools down, ${when(hostUntil(s.live || t.url).until)}` : inQueue(t) ? 'Holding its place in the queue' : Q.some(x => x.t === t) ? (Q.find(x => x.t === t).wait === 'site' ? `Waiting its turn on ${taskHost(t)} (pacing loads)` : 'Waiting for a loading slot') : +t.every && r.nextAt ? when(r.nextAt) : 'Not scheduled (checks are off)';
+  const next = t.paused ? 'Paused' : r.hold ? 'Waiting for you (Resume)' : s.state === 'waiting' ? 'Starts ' + when(startOf(t)) : OFFLINE && (r.retryWhy || s.err) ? 'When the connection is back' : r.gaveUp ? 'Not scheduled (stopped retrying; press Refresh)' : r.retryAt > now ? `Retry ${when(r.retryAt)}` : hostUntil(s.live || t.url) ? `After ${host(s.live || t.url)} cools down, ${when(hostUntil(s.live || t.url).until)}` : inQueue(t) ? 'Holding its place in the queue' : Q.some(x => x.t === t) ? (Q.find(x => x.t === t).wait === 'site' ? `Waiting its turn on ${taskHost(t)} (pacing loads)` : 'Waiting for a loading slot') : +t.every && r.nextAt ? when(r.nextAt) : 'Not scheduled (checks are off)';
   const st = r.stats || {}, sizes = p?.sizes?.length ? `<div class="chips">${p.sizes.map(x => `<span class="chip ${x.in ? 'in' : 'out'}">${esc(x.v)}</span>`).join('')}</div>` : '';
   const varIn = t.variant && p?.sizes?.find(x => M.sizeKey(x.v) === M.sizeKey(t.variant));
   $('histTitle').textContent = t.name;
@@ -2385,7 +2631,7 @@ function maxRunMem() {
 $('optMaxRun').value = String(S.opts.maxRun); maxRunMem(); $('optMaxRun').oninput = maxRunMem; $('optMaxRun').onchange = () => { maxRunMem(); S.opts.maxRun = +$('optMaxRun').value; save(); log(null, `Browsers open at once: ${S.opts.maxRun || 'no limit'}`); enforce(); draw(); };
 if ($('optEngine')) { $('optEngine').value = S.opts.engine || ''; $('optEngine').onchange = () => { S.opts.engine = $('optEngine').value; save(); applyEngine(); }; }
 $('optSolveDock').checked = S.opts.solveDock !== false; $('optSolveDock').onchange = () => { S.opts.solveDock = $('optSolveDock').checked; save(); };
-$('optShare').checked = S.opts.share !== false; $('optShare').onchange = () => { S.opts.share = $('optShare').checked; save(); log(null, 'Shared checks ' + (S.opts.share ? 'on' : 'off')); draw(); };
+$('optShare').checked = S.opts.share !== false; $('optShare').onchange = () => { S.opts.share = $('optShare').checked; save(true); log(null, 'Shared checks ' + (S.opts.share ? 'on' : 'off')); if (!S.opts.share) reconcileShared(); draw(); };
 $('optUnique').checked = S.opts.unique !== false; $('optUnique').onchange = () => { S.opts.unique = $('optUnique').checked; save(); log(null, 'Fingerprint variety ' + (S.opts.unique !== false ? 'on: each task presents as its own device (stable per task)' : 'off: every task presents the same')); if (S.opts.unique !== false) S.tasks.forEach(t => applyIdent(t)); draw(); };
 $('optFreePaused').checked = !!S.opts.freePaused; $('optFreePaused').onchange = () => { S.opts.freePaused = $('optFreePaused').checked; save(); if (S.opts.freePaused) S.tasks.filter(t => t.paused && rt[t.id]?.wv && !rt[t.id].hold).forEach(t => { closeBrowser(t); setSt(t, { state: '' }); }); admit(); draw(); };
 for (const [id, k] of [['optConc', 'concurrency'], ['optTimeout', 'timeout'], ['optSiteConc', 'siteConc'], ['optSiteGap', 'siteGap']]) { if (!$(id)) continue; $(id).value = String(S.opts[k]); $(id).onchange = () => { S.opts[k] = +$(id).value; save(); pump(); }; }
@@ -2479,11 +2725,11 @@ $('pinForm').onsubmit = async e => {
   e.preventDefault();
   if (S.opts.pin && !(await M.checkPin($('pinOld').value, S.opts.pin))) { $('pinMsg').textContent = 'The current PIN is wrong.'; return; }
   const v = $('pinNew').value; if (v.length < 4) { $('pinMsg').textContent = 'Use at least 4 characters.'; return; }
-  S.opts.pin = await M.makePin(v); save(); drawPin(); $('pinMsg').textContent = 'PIN saved. Use Lock now, or set a time to lock automatically.'; log(null, 'App PIN set');
+  S.opts.pin = await M.makePin(v); save(true); drawPin(); $('pinMsg').textContent = 'PIN saved. Use Lock now, or set a time to lock automatically.'; log(null, 'App PIN set');
 };
 $('pinOff').onclick = async () => {
   if (!(await M.checkPin($('pinOld').value, S.opts.pin))) { $('pinMsg').textContent = 'Type the current PIN to remove it.'; return; }
-  delete S.opts.pin; S.opts.lockAfter = 0; save(); drawPin(); $('pinMsg').textContent = 'PIN removed.'; log(null, 'App PIN removed');
+  delete S.opts.pin; S.opts.lockAfter = 0; save(true); drawPin(); $('pinMsg').textContent = 'PIN removed.'; log(null, 'App PIN removed');
 };
 $('lockNow').onclick = lockApp;
 $('optLock').onchange = () => { S.opts.lockAfter = +$('optLock').value; save(); };
@@ -2507,7 +2753,8 @@ function go(p) {
   $('subnav').innerHTML = tabs.map(([k, l]) => `<button data-page="${k}" class="${k === p ? 'on' : ''}"${k === p ? ' aria-current="page"' : ''}>${l}${k === 'activity' ? '<span id="unreadBadge" class="badge"></span>' : k === 'captcha' ? '<span id="needBadge" class="badge"></span>' : ''}</button>`).join('');
   if (p === 'activity') setTimeout(() => { const n = NOTES.filter(x => !x.read).length; if (n) draw(); }, 0);
   document.body.classList.toggle('gridview', p === 'grid'); place();
-  draw();
+  if (p === 'grid') for (const t of S.tasks) if (rt[t.id]?.deferred && !t.paused) materializeTask(t, 'you opened the Grid', true); // Grid shows live pages: deferred tasks open theirs (paced)
+  paint(); // synchronous on page switch: sections painted only for their page are correct as soon as it shows
   if (p === 'profiles') setTimeout(profInfo, 50);
 }
 document.addEventListener('click', e => { const b = e.target.closest('#nav [data-page], #subnav [data-page]'); if (b) go(b.dataset.page); });
@@ -2542,7 +2789,7 @@ document.addEventListener('click', e => {
   if (a === 'open') openTask(t.id);
   if (a === 're') refresh(t);
   if (a === 'del') remove(t);
-  if (a === 'wipe' && confirm(`Clear ${t.name}'s profile? It will be signed out of every site and its cookies deleted.`)) { rt[t.id].wiped = true; API.clearProfile(t.id).then(() => { log(t, 'profile cleared'); load(t, true); draw(); }); }
+  if (a === 'wipe' && confirm(`Clear ${t.name}'s profile? It will be signed out of every site and its cookies deleted.`)) { rt[t.id].wiped = true; API.clearProfile(t.id).then(() => { log(t, 'profile cleared'); if (rt[t.id]?.deferred) materializeTask(t, 'profile cleared', true); else load(t, true); draw(); }); }
 });
 document.addEventListener('keydown', e => {
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('tr[data-id], li[data-note]')) { e.preventDefault(); e.target.click(); }
@@ -2604,6 +2851,10 @@ function setup(t, c) {
   if (c.mode === 'assist') { t.mode = 'assist'; t.as = c.as ? { ...c.as } : t.as; }
   t.every = c.every; arm(t);
   const ev = rt[t.id]?.el.querySelector('.every'); if (ev) ev.value = String(t.every);
+  const r0 = rt[t.id];
+  if (r0?.deferred && !shouldStayDeferred(t)) materializeTask(t, c.mode === 'assist' ? 'mode changed to assisted' : 'not a monitor-only duplicate', true);
+  else if (r0?.deferred) seedFromLeader(t); // alerts are set now: take the leader's current reading instead of waiting out its interval
+  else if (r0 && !r0.wv && shouldDefer(t)) deferTask(t);
 }
 $('newForm').onsubmit = e => {
   if (e.submitter?.value === 'cancel') return;
@@ -2629,7 +2880,7 @@ $('newForm').onsubmit = e => {
     if ($('n-stop').value) t.stop = $('n-stop').value;
     made.push(t);
   }
-  save(); draw();
+  save(true); draw();
   if (!made.length) { $('newMsg').textContent = 'The task could not be created. See Activity for details.'; return; }
   $('newDlg').close();
   const waiting = made.filter(t => rt[t.id]?.st.state === 'parked').length;
@@ -2676,12 +2927,12 @@ function dupTask(t) {
   setup(n, taskCfg(t)); n.wallet = t.wallet; n.zoom = t.zoom;
   if (t.mon) n.mon = JSON.parse(JSON.stringify(t.mon));
   if (t.stop && new Date(t.stop) > Date.now()) n.stop = t.stop;
-  save(); log(n, 'duplicated from ' + t.name + ' (own profile, status and history)'); draw();
+  save(true); if (rt[n.id]?.deferred && !shouldStayDeferred(n)) materializeTask(n, 'not a monitor-only duplicate', true); log(n, 'duplicated from ' + t.name + ' (own profile, status and history)'); draw();
   return n;
 }
 // Bulk loads take turns per site (pacing + gap), so Reload all / sending every task to one address
 // doesn't hit a site from every task in the same instant.
-$('allForm').onsubmit = e => { e.preventDefault(); const u = norm($('allUrl').value); if (!u) return; S.tasks.forEach(t => { t.url = u; gate(t, () => load(t, true), true); }); save(); $('allUrl').value = ''; };
+$('allForm').onsubmit = e => { e.preventDefault(); const u = norm($('allUrl').value); if (!u) return; S.tasks.forEach(t => { if (t.paused) return; t.url = u; if (rt[t.id]) rt[t.id].st.live = ''; if (rt[t.id]?.deferred) materializeTask(t, 'sent to a new address', true); else gate(t, () => load(t, true), true); }); save(); $('allUrl').value = ''; };
 $('reloadAll').onclick = () => S.tasks.forEach(t => refresh(t, S.tasks.length > 1));
 for (const [id, k] of [['optSound', 'sound'], ['optNotify', 'notify'], ['optOpen', 'open']]) {
   $(id).checked = !!S.opts[k];
@@ -2705,13 +2956,13 @@ async function sessionHealth() {
     const r = rt[t.id]; if (!r?.wv) continue;
     const i = await API.profileInfo(t.id).catch(() => null); if (!i || !rt[t.id]) continue;
     r.ck = i.cookies; r.ckAt = Date.now();
-    if (r.wiped) { r.wiped = false; t.ckMax = i.cookies; save(); continue; }
+    if (r.wiped) { r.wiped = false; t.ckMax = i.cookies; saveSoon(); continue; }
     if ((t.ckMax || 0) >= 3 && i.cookies === 0) {
       log(t, `its profile lost all ${t.ckMax} cookies and nothing in the app cleared them: it is signed out of every site`, true);
       if (note(t, `Profile reset: its ${t.ckMax} cookies are gone and nothing in the app cleared them, so it's signed out everywhere. Sign in again; if it keeps happening, export diagnostics.`, 'fail')) alarm(t, 'fail');
       t.ckMax = 0; save(); continue;
     }
-    if (i.cookies > (t.ckMax || 0)) { t.ckMax = i.cookies; save(); }
+    if (i.cookies > (t.ckMax || 0)) { t.ckMax = i.cookies; saveSoon(); }
   }
 }
 // The browser configuration a task presented last time is kept with the task. When it changes, usually after an
@@ -2734,7 +2985,7 @@ async function checkEnv(t) {
       note(t, `Browser configuration changed (${what}). Usually an app update or a display change; the site may ask you to sign in or verify again.`, 'fail');
     }
   }
-  if (!t.envRef || t.envRef.k !== k) { t.envRef = { k, at: Date.now() }; save(); }
+  if (!t.envRef || t.envRef.k !== k) { t.envRef = { k, at: Date.now() }; save(); } // infrequent (30-min probe): persist at once, not on the coalesced timer
   const issues = envIssues(e);
   if (issues.length) log(t, 'browser report inconsistent: ' + issues.join(' '), true);
 }
@@ -2815,7 +3066,7 @@ window.msmIso = isolationCheck; window.msmHealth = sessionHealth; window.msmChec
 let tick = 0;
 setInterval(() => {
   for (const t of S.tasks) { const r = rt[t.id]; if (r?.st.captcha && Date.now() - (r.capSeen || 0) > 8000) setSt(t, { captcha: '' }); }
-  checkTimeouts(); checkSchedules(); admit();
+  checkTimeouts(); checkSchedules(); admit(); reconcileShared();
   for (const t of S.tasks) { const r = rt[t.id]; if (!r?.stats || t.paused) continue; r.stats.alive = (r.stats.alive || 0) + 1; if (r.wv && !r.hold && !r.st.err && !r.retryAt && r.st.state !== 'waiting') r.stats.up = (r.stats.up || 0) + 1; } // uptime, in seconds
   if (tick % 5 === 0) { recheckHolds(); pollNet(); S.tasks.forEach(t => autoSteps(t).catch(() => {})); }
   if (tick % 60 === 30) sessionHealth();
@@ -2826,6 +3077,7 @@ setInterval(() => {
   if (tick % 10 === 0 && page === 'profiles') profInfo();
 }, 1000);
 
+try { if (API.onNetMain) API.onNetMain(m => { const r = m && rt[m.id]; if (!r || !r.wv) return; try { if (!m.webContentsId || !r.wv.getWebContentsId || r.wv.getWebContentsId() !== m.webContentsId) return; } catch (e) { return; } if (r.nav && m.at < r.nav.t0 - 1000) return; r.resp = m; }); } catch (e) {} // pop-ups/other pages ignored; afterLoad binds the whole record to its navigation // ignore pop-up main frames in the same session; older shells: no listener, did-navigate code/title fallback
 await initEngine(); // pick the browser engine (CamouBrowser when installed, or the built-in browser)
 S.tasks.forEach(t => build(t));
 setTimeout(() => finishWipes().catch(() => {}), 3000); // finish deletes the app closed before

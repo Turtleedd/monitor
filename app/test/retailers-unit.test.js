@@ -107,11 +107,14 @@ test('Shopify: variant prices are kept with each variant', async () => {
 });
 
 test('confidence drops when retailer and page readings disagree', async () => {
+  // No SKU in the retailer data, so the reading is incomplete and the generic cross-check runs.
+  // (A complete name+price+availability+SKU retailer reading is trusted without the scan —
+  // see the generic-skip test below.)
   const restore = stubPage({
     title: 'Pikachu Plush | Pokémon Center',
     heading: 'Pikachu Plush',
     pathname: '/product/701-03995/pikachu-plush',
-    nextData: { product: { name: 'Pikachu Plush', sku: '701-03995', price: 49.99, availability: 'InStock' } }
+    nextData: { product: { name: 'Pikachu Plush', price: 49.99, availability: 'InStock' } }
   });
   try {
     const p = await R.readRetailer(R.byId('pokemoncenter'), () => ({ name: 'Pikachu Plush', price: 39.99, currency: 'USD', avail: 'out', sizes: [], src: 'page' }));
@@ -144,6 +147,24 @@ test('confidence: a single visible-page source is not a disagreement', async () 
     const p = await R.readRetailer(R.GENERIC, () => ({ name: 'Widget', price: 10, currency: 'USD', avail: 'in', sizes: [], src: 'page' }));
     assert.equal(p.confidence, 'medium');
     assert.deepEqual(p.issues, []);
+  } finally { restore(); }
+});
+
+test('generic reader is skipped when the retailer supplied every key fact, and runs when one is missing', async () => {
+  const full = { product: { name: 'Mug', price: { formatted: '$9.99' }, currency: 'USD', availability: 'InStock', sku: 'MUG-1' } };
+  let restore = stubPage({ title: 'Mug', heading: 'Mug', pathname: '/product/mug', nextData: full });
+  try {
+    let calls = 0;
+    const p = await R.readRetailer(R.byId('pokemoncenter'), () => { calls++; return { name: 'Wrong', price: 1, currency: '', avail: 'out', sizes: [], src: 'page' }; });
+    assert.equal(calls, 0, 'name+price+availability+SKU from the retailer: no generic full-page scan');
+    assert.equal(p.price, 9.99); assert.equal(p.confidence, 'high'); assert.equal(p.src, 'pokemoncenter');
+  } finally { restore(); }
+  restore = stubPage({ title: 'Mug', heading: 'Mug', pathname: '/product/mug', nextData: { product: { name: 'Mug', price: 9.99, availability: 'InStock' } } });
+  try {
+    let calls = 0;
+    const p = await R.readRetailer(R.byId('pokemoncenter'), () => { calls++; return { name: 'Mug', price: 9.99, currency: 'USD', avail: 'in', sizes: [], src: 'json-ld' }; });
+    assert.equal(calls, 1, 'SKU missing: generic reader still runs for the missing field/cross-check');
+    assert.equal(p.price, 9.99);
   } finally { restore(); }
 });
 

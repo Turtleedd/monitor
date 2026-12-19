@@ -124,7 +124,7 @@ function hookPage(s, page) {
     let nav = false; try { nav = r.isNavigationRequest() && r.frame() === page.mainFrame(); } catch (e) {}
     s.reqStart.set(r, Date.now());
     if (nav && active()) {
-      s.failedFlag = false; s.stopSent = false; s.lastCode = 0; s.navAt = Date.now();
+      s.failedFlag = false; s.stopSent = false; s.lastCode = 0; s.lastRetryAfter = ''; s.navAt = Date.now();
       emit(s, 'did-start-navigation', { url: r.url(), isMainFrame: true, isInPlace: false });
       emit(s, 'did-start-loading', {});
     }
@@ -134,8 +134,9 @@ function hookPage(s, page) {
     let nav = false; try { nav = req.isNavigationRequest() && req.frame() === page.mainFrame(); } catch (e) {}
     const t0 = s.reqStart.get(req); s.reqStart.delete(req);
     const ms = t0 ? Date.now() - t0 : null;
-    try { cfg.onNet(s.key.replace(/^task-/, ''), { kind: 'response', status: r.status(), main: nav, ms }); } catch (e) {}
-    if (nav && active()) { s.lastCode = r.status(); s.navUrl = r.url(); }
+    let ra = ''; try { ra = String((r.headers() || {})['retry-after'] || '').slice(0, 100); } catch (e) {}
+    try { cfg.onNet(s.key.replace(/^task-/, ''), { kind: 'response', status: r.status(), main: nav, ms, url: r.url(), retryAfter: ra }); } catch (e) {}
+    if (nav && active()) { s.lastCode = r.status(); s.lastRetryAfter = ra; s.navUrl = r.url(); }
   });
   page.on('requestfailed', r => {
     let nav = false; try { nav = r.isNavigationRequest() && r.frame() === page.mainFrame(); } catch (e) {}
@@ -149,7 +150,7 @@ function hookPage(s, page) {
     if (!active() || f !== page.mainFrame()) return;
     const u = f.url(); if (!u || u === 'about:blank') return;
     s.liveUrl = u;
-    emit(s, 'did-navigate', { url: u, httpResponseCode: s.lastCode || 200 });
+    emit(s, 'did-navigate', { url: u, httpResponseCode: s.lastCode || 0, retryAfter: s.lastRetryAfter || '' });
     setTimeout(() => { checkStatus(s); updateVp(s); }, 0);
   });
   page.on('domcontentloaded', () => { if (active()) emit(s, 'dom-ready', {}); });
@@ -164,8 +165,8 @@ function hookPage(s, page) {
     if (s.page !== page || s.closed) return;
     const other = s.ctx.pages().find(p => p !== page && !p.isClosed());
     if (other) {
-      s.page = other; hookPage(s, other); s.liveUrl = other.url(); s.lastCode = 200;
-      emit(s, 'did-navigate', { url: other.url(), httpResponseCode: 200 });
+      s.page = other; hookPage(s, other); s.liveUrl = other.url(); s.lastCode = 0; s.lastRetryAfter = '';
+      emit(s, 'did-navigate', { url: other.url(), httpResponseCode: 0, retryAfter: '' });
       emit(s, 'did-stop-loading', {});
     }
   });
@@ -211,7 +212,7 @@ async function open(key, req) {
       hookPage(s, p);
       if (p === s.page) return;
       if (p.url() && p.url() !== 'about:blank') {
-        s.page = p; s.liveUrl = p.url(); s.lastCode = 200; s.failedFlag = false; s.stopSent = false;
+        s.page = p; s.liveUrl = p.url(); s.lastCode = 0; s.lastRetryAfter = ''; s.failedFlag = false; s.stopSent = false;
         emit(s, 'did-start-navigation', { url: p.url(), isMainFrame: true, isInPlace: false });
         emit(s, 'did-start-loading', {});
       } else s.page = p;

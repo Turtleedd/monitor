@@ -5,7 +5,7 @@ const http = require('http');
 function start(port = 0) {
   const state = { price: '129.99', in9: true, in10: false, in11: true, plainPrice: '$59.00', rateFails: 2 };
   const hits = {}, times = {};
-  const page = (s, body, code = 200) => { s.writeHead(code, { 'content-type': 'text/html; charset=utf-8' }); s.end(body); };
+  const page = (s, body, code = 200, headers = {}) => { s.writeHead(code, { 'content-type': 'text/html; charset=utf-8', ...headers }); s.end(body); };
   const avail = on => 'https://schema.org/' + (on ? 'InStock' : 'OutOfStock');
   const server = http.createServer((q, s) => {
     const u = new URL(q.url, 'http://x'), p = u.pathname;
@@ -22,7 +22,11 @@ function start(port = 0) {
     // A sign-in pop-up like "Sign in with ...": it sets a cookie and reports back to the page that opened it.
     if (p === '/login-page') return page(s, `<title>Login page</title><h1>Account</h1><p><a id="tco" href="https://t.co/abc123" style="display:inline-block;padding:20px">shop.invalid/drop/42</a></p><script>addEventListener('message', e => { if (e.data === 'signed-in') document.title = 'got ' + e.data; });</script>`);
     if (p === '/popup-signin') return page(s, `<title>Sign in</title><script>document.cookie = 'pop=1; max-age=3600; path=/'; opener && opener.postMessage('signed-in', '*'); setTimeout(() => close(), 300);</script>`);
-    if (p === '/product/cap') return page(s, `<title>Cap | Test Shop</title><h1>Logo Cap</h1><div class="product-price">$25.50</div><p>Sold out</p>`);
+    if (p === '/product/cap') { // /set?capCode=500|410 makes the same product page answer with that error (reading-preservation tests)
+      if (+state.capCode === 500) return page(s, '<title>Server Error</title>Oops', 500);
+      if (+state.capCode === 410) return page(s, '<title>Gone</title>No longer available', 410);
+      return page(s, `<title>Cap | Test Shop</title><h1>Logo Cap</h1><div class="product-price">$25.50</div><p>Sold out</p>`);
+    }
     if (p === '/product/busy') {
       if (state.rateFails > 0) { state.rateFails--; return page(s, '<title>Too Many Requests</title>Slow down', 429); }
       return page(s, '<title>Busy item</title><h1>Busy item</h1><span class="price">$10.00</span><button>Add to cart</button>');
@@ -52,6 +56,11 @@ function start(port = 0) {
     if (p === '/product/queuebox') return page(s, `<title>Elite Trainer Box | Test Shop</title><h1>Elite Trainer Box</h1><span class="price">$49.99</span><button onclick="location.href='/cart'">Add to cart</button>`);
     if (p === '/cart') return page(s, '<title>Your cart</title><h1>Cart</h1><p>Elite Trainer Box</p>');
     if (p === '/denied') return page(s, '<title>Access Denied</title>Access denied', 403);
+    if (p === '/product/busy-ra') return page(s, '<title>Too Many Requests</title>Slow down', 429, { 'retry-after': '600' });
+    if (p === '/product/unavailable') return page(s, '<title>Service Unavailable</title>Down for maintenance', 503, { 'retry-after': new Date(Date.now() + 180000).toUTCString() });
+    if (p === '/product/server-error') return page(s, '<title>Server Error</title>Oops', 500);
+    if (p === '/product/auth') return page(s, '<title>Sign in</title>Authentication required', 401);
+    if (p === '/product/gone') return page(s, '<title>Gone</title>No longer available', 410);
     // A full purchase flow for the auto add-to-cart / auto-checkout tests: product (with sizes) → cart → checkout → order.
     if (p === '/product/auto') return page(s, `<title>Auto Trainer | Test Shop</title><h1>Auto Trainer</h1><span class="price">$80.00</span>
       <select name="size"><option value="">Select size</option><option value="s">S</option><option value="m" disabled>M - Sold out</option><option value="l">L</option></select>

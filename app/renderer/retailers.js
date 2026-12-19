@@ -17,7 +17,7 @@
   const RETAILERS = [
     {
       id: 'pokemoncenter', name: 'Pokémon Center', hosts: ['pokemoncenter.com'],
-      strict: true, sessions: 2, minEvery: 60, // the site limits sessions per shopper (about 2); the app warns above that, it never blocks
+      strict: true, sessions: 2, minEvery: 60, pace: { maxConc: 2, minGap: 1 }, // the site limits sessions per shopper (about 2); the app warns above that, it never blocks
       state: { script: '#__NEXT_DATA__', paths: { product: '*:name,price' } },
       sel: { name: 'h1', price: '[class*=price i]', buy: 'button[class*=add-to-cart i],button[data-testid*=add-to-cart i]', soldOut: '[class*=sold-out i],[class*=out-of-stock i]' }
     },
@@ -180,8 +180,13 @@
       }
     }
 
-    // Anything left empty comes from the generic reader
-    let g = null; try { g = generic ? generic() : null; } catch (e) {}
+    // Anything left empty comes from the generic reader — unless the retailer's own source
+    // already supplied every key fact (name, price, availability, SKU). Then the generic
+    // full-page scan (JSON-LD walk + visible-page search) is pure overhead on every check,
+    // which matters when many tasks share one site. Missing any key fact, or a layout-change
+    // fallback, still runs it for the missing fields and the cross-check below.
+    const complete = ['name', 'price', 'avail', 'sku'].every(k => out.got.includes(k)) && out.currency && !out.issues.length && (!spec.wantSizes || out.sizes.length); // size alerts need the size scan; missing currency/issues need the cross-check
+    let g = null; try { g = !complete && generic ? generic() : null; } catch (e) {}
     if (g) {
       for (const k of ['name', 'price', 'currency', 'avail']) if ((out[k] === '' || out[k] == null) && g[k] != null && g[k] !== '') out[k] = g[k];
       if (!out.sizes.length && g.sizes && g.sizes.length) out.sizes = g.sizes;

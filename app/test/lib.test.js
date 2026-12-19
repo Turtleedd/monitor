@@ -143,6 +143,49 @@ test('backoff doubles up to the cap with a small spread', () => {
   assert.equal(M.dur(45), '45s'); assert.equal(M.dur(120), '2m');
 });
 
+test('response classification: each website answer means one thing', () => {
+  const k = (c, e) => M.classifyResponse(c, e).kind;
+  assert.equal(k(200), 'ok'); assert.equal(k(204), 'ok'); assert.equal(k(0), 'ok', 'no code captured: judge by content');
+  assert.equal(k(401), 'auth');
+  assert.equal(k(403), 'forbidden'); assert.equal(M.classifyResponse(403).host, true, 'a restriction pauses the whole site');
+  assert.equal(k(429), 'rate-limited'); assert.equal(M.classifyResponse(429).host, true);
+  assert.equal(k(503), 'unavailable'); assert.equal(M.classifyResponse(503).host, true);
+  for (const c of [500, 502, 504]) { assert.equal(k(c), 'server-error'); assert.equal(M.classifyResponse(c).host, false, 'a server hiccup is not a restriction'); }
+  assert.equal(k(404), 'gone'); assert.equal(k(410), 'gone');
+  assert.equal(k(418), 'http-error');
+  assert.equal(k(0, 'ERR_TIMED_OUT'), 'timeout');
+  assert.equal(k(0, 'ERR_NAME_NOT_RESOLVED'), 'network');
+  assert.equal(k(0, 'ERR_CONNECTION_REFUSED'), 'network');
+  assert.equal(k(0, 'ERR_CERT_AUTHORITY_INVALID'), 'network');
+  assert.equal(M.classifyResponse(0, 'ERR_CERT_AUTHORITY_INVALID').retryable, false, 'a certificate problem will not fix itself');
+  assert.equal(M.classifyResponse(401).retryable, false, 'sign-in waits for the user, never auto-retries');
+  assert.equal(k(429, 'ERR_ABORTED'), 'rate-limited', 'HTTP error code wins over load-error text (host cool-down must feed)');
+  assert.equal(k(503, 'ERR_FAILED'), 'unavailable');
+  assert.equal(M.classifyResponse(408).retryable, true); assert.equal(M.classifyResponse(425).retryable, true);
+  for (const c of [400, 405, 451]) assert.equal(M.classifyResponse(c).retryable, false, c + ' must not retry on a loop');
+});
+
+test('Retry-After: delta-seconds and HTTP-date, clamped', () => {
+  const now = Date.parse('Wed, 01 Jan 2025 00:00:00 GMT');
+  assert.equal(M.parseRetryAfter('120', now), 120);
+  assert.equal(M.parseRetryAfter('-5', now), null, 'negative delta is bogus'); assert.equal(M.parseRetryAfter('0', now), 0);
+  assert.equal(M.parseRetryAfter(['45'], now), 45, 'header arrays from Electron');
+  assert.equal(M.parseRetryAfter('Wed, 01 Jan 2025 00:02:00 GMT', now), 120);
+  assert.equal(M.parseRetryAfter('Wed, 01 Jan 2024 00:00:00 GMT', now), 0, 'a past date means no wait');
+  assert.equal(M.parseRetryAfter('99999999', now), 6 * 3600, 'clamped so a bogus header cannot park a task forever');
+  assert.equal(M.parseRetryAfter('', now), null);
+  assert.equal(M.parseRetryAfter(null, now), null);
+  assert.equal(M.parseRetryAfter('soon', now), null);
+});
+
+test('retry delay never lands before Retry-After, and keeps jitter when the minimum dominates', () => {
+  const o = { base: 30, max: 600 };
+  assert.ok(M.retryDelay(1, o, 300, 0) >= 300);
+  assert.ok(M.retryDelay(1, o, 300, 1) > M.retryDelay(1, o, 300, 0), 'spread after the restriction lifts');
+  assert.equal(M.retryDelay(5, o, 60, 0.5), M.backoffDelay(5, o, 0.5), 'backoff wins when it is longer');
+  assert.equal(M.retryDelay(1, o, 0, 0.5), 30);
+});
+
 test('PIN: only a salted hash is kept, and it verifies', async () => {
   const rec = await M.makePin('2468');
   assert.ok(rec.salt && rec.hash && rec.iter >= 100000);

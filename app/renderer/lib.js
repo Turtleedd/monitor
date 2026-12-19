@@ -261,6 +261,62 @@
     return out;
   }
 
+  // ---------- website response classification ----------
+  // One place decides what a main-frame response means, so a 503 "come back later", a 500
+  // server hiccup, a 404 gone product and a 403 restriction are never treated as the same
+  // generic failure (and never read as a product). Pure: the UI binds the code + Retry-After
+  // captured for the navigation and acts on `kind`.
+  // kind: ok | auth | forbidden | rate-limited | unavailable | server-error | gone |
+  //       network | timeout | http-error. `retryable` = a later automatic recheck makes sense;
+  // `host` = the whole site should pause (cool-down), not just this task.
+  function classifyResponse(code, err) {
+    const c = +code || 0;
+    // A captured HTTP error code wins over a load-error string: the site answered (429/503
+    // must feed the host cool-down even if the browser also reported a load failure).
+    if (err && c < 400) {
+      const e = String(err);
+      if (/TIMED_OUT|TIMED OUT|TIMEOUT|ETIMEDOUT/i.test(e)) return { kind: 'timeout', code: c, retryable: true, host: false, label: 'Timed out' };
+      if (/NAME_NOT_RESOLVED|NAME NOT RESOLVED|ENOTFOUND|EAI_AGAIN/i.test(e)) return { kind: 'network', code: c, retryable: true, host: false, label: 'Site name could not be resolved' };
+      if (/CERT_|SSL|TLS/i.test(e)) return { kind: 'network', code: c, retryable: false, host: false, label: 'Secure connection problem' };
+      if (/CONNECTION|NETWORK|INTERNET_DISCONNECTED|ADDRESS_UNREACHABLE|ECONN|EPIPE|ABORTED/i.test(e)) return { kind: 'network', code: c, retryable: true, host: false, label: 'Network problem' };
+      return { kind: 'network', code: c, retryable: true, host: false, label: 'Could not load the page' };
+    }
+    if (c >= 200 && c < 300) return { kind: 'ok', code: c, retryable: false, host: false, label: 'OK' };
+    if (c === 401) return { kind: 'auth', code: c, retryable: false, host: false, label: 'Sign-in needed' };
+    if (c === 403) return { kind: 'forbidden', code: c, retryable: false, host: true, label: 'Access restricted by the site' };
+    if (c === 429) return { kind: 'rate-limited', code: c, retryable: true, host: true, label: 'Rate limited by the site' };
+    if (c === 503) return { kind: 'unavailable', code: c, retryable: true, host: true, label: 'Site temporarily unavailable' };
+    if (c === 500 || c === 502 || c === 504) return { kind: 'server-error', code: c, retryable: true, host: false, label: 'Site server error' };
+    if (c === 404 || c === 410) return { kind: 'gone', code: c, retryable: true, host: false, label: 'Page not found' };
+    if (c >= 300 && c < 400) return { kind: 'ok', code: c, retryable: false, host: false, label: 'Redirect' };
+    if (c === 408 || c === 425) return { kind: 'http-error', code: c, retryable: true, host: false, label: 'Site answered ' + c }; // request timeout / too early: a later recheck makes sense
+    if (c > 0) return { kind: 'http-error', code: c, retryable: c >= 500, host: false, label: 'Site answered ' + c }; // other 4xx (400/405/451…): not retryable on a loop, long recheck only
+    return { kind: 'ok', code: 0, retryable: false, host: false, label: '' }; // no code captured (older shell): judge by page content
+  }
+  // Retry-After: delta-seconds or an HTTP-date. Returns seconds to wait, clamped to
+  // [0, 6h] so a bogus header can neither make us retry instantly against a restriction
+  // nor park a task forever. null when absent/unparseable.
+  function parseRetryAfter(value, now) {
+    if (value == null || value === '') return null;
+    const v = Array.isArray(value) ? value[0] : value;
+    const s = String(v).trim();
+    if (/^-\d/.test(s)) return null; // negative delta is bogus, not a date
+    if (/^\d+$/.test(s)) return Math.min(6 * 3600, parseInt(s, 10));
+    const t = Date.parse(s);
+    if (isFinite(t)) return Math.min(6 * 3600, Math.max(0, Math.round((t - (now || Date.now())) / 1000)));
+    return null;
+  }
+  // A retry due time that never lands before a server-given minimum (Retry-After / cool-down)
+  // and still carries jitter when that minimum dominates, so many tasks on one site do not
+  // all retry in the same second the restriction lifts. Returns seconds.
+  function retryDelay(n, opt, minimum, rand) {
+    const r = typeof rand === 'number' ? rand : Math.random();
+    const base = backoffDelay(n, opt, r);
+    const min = Math.max(0, +minimum || 0);
+    if (base >= min) return base;
+    return Math.round(min + Math.min(30, min * 0.1) * r);
+  }
+
   // ---------- retries ----------
   // Exponential backoff: base, 2x base, 4x base ... capped at max (seconds). n starts at 1.
   // A small random spread (±10%) keeps several failing tasks from retrying at the same moment.
@@ -333,6 +389,6 @@
     return !best || best.allow;
   }
 
-  const M = { readProduct, clickCart, productAlerts, sizeKey, availability, uniqueId, repairTaskIds, envIssues, envDiffs, osOfUA, money, backoffDelay, dur, hashPin, makePin, checkPin, compareVersions, versionStatus, parseRobots, robotsAllowed };
+  const M = { readProduct, clickCart, productAlerts, sizeKey, availability, uniqueId, repairTaskIds, envIssues, envDiffs, osOfUA, money, classifyResponse, parseRetryAfter, retryDelay, backoffDelay, dur, hashPin, makePin, checkPin, compareVersions, versionStatus, parseRobots, robotsAllowed };
   if (typeof module === 'object' && module.exports) module.exports = M; else root.MSM = M;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

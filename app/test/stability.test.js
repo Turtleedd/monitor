@@ -46,9 +46,15 @@ async function add(name, url, every = '0', prio) {
 }
 
 test('tasks on the same product share one check: one task loads the page, the others take its reading and alert', async () => {
+  const hStart = (await hits())['/product/hoodie'] || 0;
   await add('Lead', S.url + '/product/hoodie', '15', 'high'); await add('F1', S.url + '/product/hoodie', '15'); await add('F2', S.url + '/product/hoodie', '15');
   await until(async () => ['Lead', 'F1', 'F2'].every(n => task(n).last?.price === 59), 15000, 'first readings');
-  const lead = name => win.evaluate(n => window.msmDebug().open.find(o => o.name === n)?.lead, name);
+  const lead = name => win.evaluate(n => { const d = window.msmDebug(); return [...d.open, ...d.shared].find(o => o.name === n)?.lead; }, name);
+  // Startup coalescing: duplicates defer behind the leader — no browser, no extra main-frame request.
+  const dbg0 = await win.evaluate(() => window.msmDebug());
+  assert.deepEqual(dbg0.shared.map(x => x.name).sort(), ['F1', 'F2'], 'followers deferred, browsers closed');
+  assert.ok(!dbg0.open.some(o => o.name === 'F1' || o.name === 'F2'), 'followers have no open browser');
+  assert.ok(((await hits())['/product/hoodie'] || 0) - hStart <= 2, 'duplicate tasks made fewer main-frame requests (leader only)');
   await until(async () => (await lead('F1')) === 'Lead' && (await lead('F2')) === 'Lead' && (await lead('Lead')) === '', 5000, 'followers');
   const h0 = (await hits())['/product/hoodie'] || 0;
   await fetch(S.url + '/set?plainPrice=$49.00');
@@ -140,6 +146,7 @@ test('tasks on the same site take turns loading: two started together begin at l
   await win.click('#nav [data-page=tasks]');
   await win.click('#newTask');
   await win.fill('#n-url', S.url + '/pace'); await win.fill('#n-name', 'Pace');
+  await win.uncheck('#n-stock'); await win.uncheck('#n-drop'); // no alerts: same-product duplicates would share one check and only one would load
   await win.click('#n-more summary'); await win.fill('#n-qty', '2');
   await win.click('#newForm button[value=ok]');
   const times = async () => (await (await fetch(S.url + '/times')).json())['/pace'] || [];
@@ -241,4 +248,30 @@ test('right-click in a page: Copy link (a t.co link copies the real address), op
   await until(async () => saved().tasks.some(t => t.url === 'https://shop.invalid/drop/43'), 5000, 'task from link');
   await win.keyboard.press('Escape');
   assert.equal(await win.locator('.ctxmenu').isHidden(), true);
+});
+
+test('server error and gone pages preserve the last reading; 429 honours Retry-After beyond the cool-down', async () => {
+  await add('Keep', S.url + '/product/cap', '15');
+  await until(async () => task('Keep').last?.price != null, 20000, 'first reading');
+  const price = task('Keep').last.price;
+  // The same page starts answering 500 (editing the URL would legitimately clear the old
+  // product's reading, so this toggles the shop instead): reading preserved, per-task
+  // retry booked, no host cool-down.
+  await fetch(S.url + '/set?capCode=500');
+  await row('Keep').locator('[data-r=re]').click();
+  await until(async () => /Site error \(500\): retry 1\//i.test(await status('Keep')), 20000, 'server-error retry');
+  assert.equal(task('Keep').last?.price, price, 'last reading preserved through a 500');
+  assert.ok(!(await win.evaluate(() => window.msmDebug().hosts))['127.0.0.1']?.left, 'a 500 does not cool the whole host down');
+  // Then a 410: long recheck, reading still preserved.
+  await fetch(S.url + '/set?capCode=410');
+  await row('Keep').locator('[data-r=re]').click();
+  await until(async () => /Page not found \(410\)[^:]*: retry 1\/\d+ in 15m/i.test(await status('Keep')), 20000, 'gone long recheck');
+  assert.equal(task('Keep').last?.price, price, 'last reading preserved through a 410');
+  await fetch(S.url + '/set?capCode=0');
+  // 429 with Retry-After 600s: retry and host cool-down must wait the site's 10 minutes, not the 5m floor.
+  await add('Throttled', S.url + '/product/busy-ra');
+  // At least the site's 10m (earlier blocks in this file may make the shared cool-down longer still).
+  await until(async () => /Rate limited by the site: retry 1\/\d+ in (1\d|2\d)m/i.test(await status('Throttled')), 20000, 'Retry-After honoured in retry label');
+  const h = (await win.evaluate(() => window.msmDebug().hosts))['127.0.0.1'];
+  assert.ok(h && h.left > 500, 'host cool-down honours Retry-After: ' + JSON.stringify(h));
 });
