@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Multi-site Monitor</title>
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
-<link rel="stylesheet" href="ui.css?v=3.6.1">
+<link rel="stylesheet" href="ui.css?v=3.6.2">
 </head>
 <body>
 <nav id="nav" aria-label="Main">
@@ -48,10 +48,11 @@
      <select id="fSort" aria-label="Sort"><option value="prio">Sort: priority</option><option value="recent">Sort: recent activity</option><option value="name">Sort: name</option><option value="price">Sort: price</option></select>
      <label class="toggle"><input type="checkbox" id="fGroup"> Group by retailer</label>
     </div>
+    <span class="sub" id="warmStat" aria-live="polite"></span>
     <button type="button" id="selTrouble" class="ghost" title="Select every shown task with an error, a pending or stopped retry, a hold, a Retry-After wait or a load spinning for over 20 seconds">Select problem tasks</button>
     <button type="button" id="refreshShown" title="Reload every task shown (search and filters apply) together">Refresh all</button>
    </div>
-   <div class="bulkbar" id="bulkBar" hidden><b id="bulkN"></b><button data-bulk="refresh" class="primary" title="Reload every selected task together. Clears their retry counts and stops hung loads.">Refresh</button><button data-bulk="pause">Pause</button><button data-bulk="resume">Resume</button><button data-bulk="delete" class="x">Delete…</button><span class="grow"></span><button data-bulk="none" class="ghost">Clear selection</button></div>
+   <div class="bulkbar" id="bulkBar" hidden><b id="bulkN"></b><button data-bulk="refresh" class="primary" title="Reload every selected task together. Clears their retry counts and stops hung loads.">Refresh</button><button data-bulk="warm" title="Get the selected tasks ready for a site before the link comes: each visits it in its own profile, so its own cookies and the site's files are already there">Warm up…</button><button data-bulk="pause">Pause</button><button data-bulk="resume">Resume</button><button data-bulk="delete" class="x">Delete…</button><span class="grow"></span><button data-bulk="none" class="ghost">Clear selection</button></div>
    <div class="tblwrap"><table class="tbl full mon"><thead><tr><th><input type="checkbox" id="selAll" aria-label="Select all shown"></th><th>Task</th><th>Retailer</th><th>Stock</th><th>Price</th><th>Last check</th><th>Status</th><th><span class="sr">Actions</span></th></tr></thead><tbody id="dashMon"></tbody></table></div>
   </div>
   <details class="box" id="tplBox"><summary>Templates <span class="sub" id="tplCount"></span></summary>
@@ -257,6 +258,15 @@
 </div>
 
 <div id="panes"></div>
+<dialog id="warmDlg">
+ <form method="dialog" id="warmForm">
+  <h2>Warm up tasks</h2>
+  <p class="sub">Each selected task visits this address in the background in its own profile, with its own browser identity, so the site sets that task's own cookies and its files are cached. The page each task shows is not touched. When you send the link, warmed tasks load much faster. Nothing is copied between tasks. Good for about 6 hours; warm up again closer to a drop if needed.</p>
+  <label class="field">Site address <input id="warmUrl" type="url" placeholder="https://www.example.com/" spellcheck="false" required></label>
+  <p class="sub" id="warmMsg"></p>
+  <div class="addrow dlgfoot end"><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">Warm up</button></div>
+ </form>
+</dialog>
 <dialog id="sendDlg">
  <form method="dialog" id="sendForm">
   <h2>Send link to tasks</h2>
@@ -385,9 +395,9 @@
  </form>
 </div>
 <div id="toast" role="status"><span id="toastText"></span><button id="toastBtn">Undo</button></div>
-<script src="lib.js?v=3.6.1"></script>
-<script src="retailers.js?v=3.6.1"></script>
-<script src="ui.js?v=3.6.1"></script>
+<script src="lib.js?v=3.6.2"></script>
+<script src="retailers.js?v=3.6.2"></script>
+<script src="ui.js?v=3.6.2"></script>
 <aside id="solveDock" hidden aria-label="Solve panel">
  <div class="sdh"><b id="sdName">Solve</b><span id="sdCount" class="sub"></span><span class="grow"></span>
   <button id="sdPrev" title="Previous task" aria-label="Previous task">‹</button><button id="sdNext" title="Next task" aria-label="Next task">›</button>

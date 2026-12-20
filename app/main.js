@@ -79,7 +79,9 @@ function guard(s) {
     s.webRequest.onSendHeaders(d => { started.set(d.id, d.timestamp); sessions.set(s, Date.now()); });
     // Main-frame Retry-After (429/503/403): the renderer must never retry before the site's own delay.
     // Only that one header is read/forwarded; cb({}) always, or the load would hang.
-    s.webRequest.onHeadersReceived((d, cb) => {
+    // Filtered to main-frame responses (3.6.2): this hook is BLOCKING, so unfiltered every image/script/font of every
+    // task waited on the shell's JS thread. Only the main frame's Retry-After is read.
+    s.webRequest.onHeadersReceived({ urls: ['<all_urls>'], types: ['mainFrame'] }, (d, cb) => {
       try {
         if (d.resourceType === 'mainFrame') {
           const h = d.responseHeaders || {}, k = Object.keys(h).find(x => x.toLowerCase() === 'retry-after');

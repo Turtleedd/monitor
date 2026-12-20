@@ -150,10 +150,11 @@
     if (/in.?stock|limited.?availability|available|online.?only|in.?store.?only|pre.?order|pre.?sale|back.?order/i.test(x)) return 'in';
     return '';
   }
+  const MONEY_FMT = {};
   function money(n, cur) {
     if (n == null) return '';
     const c = String(cur || '').toUpperCase();
-    try { if (/^[A-Z]{3}$/.test(c)) return new Intl.NumberFormat('en-US', { style: 'currency', currency: c }).format(n); } catch (e) {}
+    try { if (/^[A-Z]{3}$/.test(c)) return (MONEY_FMT[c] || (MONEY_FMT[c] = new Intl.NumberFormat('en-US', { style: 'currency', currency: c }))).format(n); } catch (e) {} // one formatter per currency: building one per call was the top cost of drawing 100 rows
     return '$' + n.toFixed(2);
   }
   function productAlerts(prev, cur, mon) {
@@ -218,7 +219,7 @@
       const id = String(t.id || '');
       if (!/^[\w-]+$/.test(id) || seen.has(id)) {
         t.id = uniqueId(seen, make);
-        delete t.envRef; t.ckMax = 0; t.last = null;
+        delete t.envRef; delete t.warm; t.ckMax = 0; t.last = null;
         changed++;
       }
       seen.add(t.id);

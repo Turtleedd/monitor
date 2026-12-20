@@ -44,8 +44,9 @@ const M = window.MSM; // lib.js: product reading, alert rules, retry backoff, PI
 // Screen (renderer) version. EVERY update bumps this, app/renderer/version.json and CHANGELOG.md together,
 // so the app can always say whether this copy is the latest or an old one. The app shell has its own
 // version (app/package.json, reported by the shell); version.json carries the latest of both.
-const RENDERER_VERSION = '3.6.1';
+const RENDERER_VERSION = '3.6.2';
 const VERSION_HISTORY = [
+  ['3.6.2', 'Warm up: select tasks and get them ready for a site before the link comes. Each visits it in its own profile (its own cookies, the site\'s files cached), so sent links load several times faster; nothing is shared between tasks. Faster at 20 to 100 tasks: no screen freezes from synchronous browser calls during bursts and refreshes, and the task list only redraws what changed.'],
   ['3.6.1', 'Send link, Open in all and Reload all now load every task together instead of queueing per site (a site\'s Retry-After and block cool-downs still apply). Tasks has a Refresh button for a selection, Refresh all, and Select problem tasks to pick the tasks having trouble reaching their site.'],
   ['3.6.0', 'Every task opens at once again, as before 3.2.1: no page pacing per site and no shared checks by default (each task loads its own page). Saved settings still on the old defaults (2 at once, 3s gap, shared checks on) switch over once; you can turn either back on in Settings. The built-in browser is the default engine again; CamouBrowser runs only if you pick it in Settings. App download needed.'],
   ['3.5.1', 'Updates reach you on restart: the screen\'s files are now requested by version, so a restart right after an update no longer keeps the previous screen from the browser cache for up to 10 minutes. Sites with pacing off also resume together after a cool-down instead of spread over 2 to 32 seconds. Screen update only.'],
@@ -107,7 +108,7 @@ const saveStats = { sync: 0 }; // synchronous flushes so far (msmSaveState, for 
 const saveNow = sync => {
   clearTimeout(saveT); clearTimeout(saveSyncT); saveSyncT = 0; const seq = ++saveSeq;
   const useSync = !!(sync || wantSync); wantSync = false; // a pending critical save is never downgraded to an async one
-  const j = JSON.stringify({ tasks: S.tasks.map(({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio, start, stop, retailer, variant, autoName, okAt, hint, mute, ckMax, envRef }) => ({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio, start, stop, retailer, variant, autoName, okAt, hint, mute, ckMax, envRef })), opts: S.opts });
+  const j = JSON.stringify({ tasks: S.tasks.map(({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio, start, stop, retailer, variant, autoName, okAt, hint, mute, ckMax, envRef, warm }) => ({ id, name, url, every, zoom, c, group, wallet, mode, as, paused, mon, last, prio, start, stop, retailer, variant, autoName, okAt, hint, mute, ckMax, envRef, warm })), opts: S.opts });
   let local = false; try { localStorage.setItem(KEY, j); local = true; } catch (e) {} // backup first, in its own try: a shell failure must not skip it
   const doneSave = ok => { // dirty clears only once the write actually lands, and only for the newest save
     if (seq !== saveSeq) return;
@@ -132,7 +133,8 @@ window.msmSave = save; window.msmSaveState = () => ({ dirty: saveDirty, fails: s
 addEventListener('beforeunload', () => saveNow(true)); addEventListener('pagehide', () => saveNow(true)); // always flush on unload: coalesced state may not have landed
 document.addEventListener('visibilitychange', () => { if (document.hidden && saveDirty) saveNow(false); });
 if (repairedIds) save(true);
-const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return ''; } };
+const HOST_C = new Map(); // host() is called hundreds of times per redraw with the same few addresses: parse each once
+const host = u => { u = String(u || ''); let h = HOST_C.get(u); if (h !== undefined) return h; try { h = new URL(u).hostname.replace(/^www\./, ''); } catch (e) { h = ''; } if (HOST_C.size > 5000) HOST_C.clear(); HOST_C.set(u, h); return h; };
 // Per-task cached metadata (host / retailer / product key), keyed by the exact url+hint it was
 // computed from, so navigation or a settings/task change can never serve a stale value.
 function metaOf(t) {
@@ -255,6 +257,24 @@ function alarm(t, kind) {
 
 // ---------- task panels (one webview per task, each in its own profile) ----------
 const panes = $('panes');
+// softReload (3.6.2): reload a task's page WITHOUT a synchronous shell call. <webview>.reload() is synchronous IPC:
+// 100 tasks refreshing on the same tick blocked the screen ~4ms each. A healthy page reloads itself from inside
+// (location.reload(): same as reload, no new history entry, the page is revalidated with the site); a page in an
+// error state loads its address again (an error page would only reload itself). Both are async calls. If no new
+// navigation started within 4s (a hung page), the classic reload runs. CamouBrowser views reload async already.
+function softReload(t) {
+  const r = rt[t.id], w = r?.wv; if (!w) return false;
+  const hard = () => { try { w.reload(); } catch (e) {} };
+  if (w.classList && w.classList.contains('camouview')) { hard(); return true; }
+  const url = r.st.live || t.url, before = r.nav?.id;
+  const watch = () => setTimeout(() => { if (rt[t.id]?.wv === w && r.nav?.id === before && !t.paused) hard(); }, 4000);
+  try {
+    const p = r.st.err && /^https?:/.test(url) ? w.loadURL(url) : w.executeJavaScript('location.reload()');
+    if (p && p.catch) p.catch(() => {}); watch();
+  } catch (e) { hard(); }
+  return true;
+}
+function navBtns(t) { const r = rt[t.id], w = r?.wv; if (!w) return; try { r.el.querySelector('[data-a=back]').disabled = !w.canGoBack(); r.el.querySelector('[data-a=fwd]').disabled = !w.canGoForward(); } catch (e) {} }
 function build(t, mine) { // mine: a task you just added, so its first load doesn't wait out a block cool-down
   const el = document.createElement('section');
   el.className = 'pane'; el.id = 'pane-' + t.id;
@@ -280,6 +300,7 @@ function build(t, mine) { // mine: a task you just added, so its first load does
   url.onfocus = () => url.select();
   ev.onchange = () => { t.every = +ev.value; save(); arm(t); draw(); };
   zm.onchange = () => { t.zoom = +zm.value; save(); applyZoom(t); };
+  el.querySelector('.pbar').addEventListener('pointerenter', () => navBtns(t));
   el.querySelector('.pbar').addEventListener('click', e => {
     const a = e.target.closest('[data-a]')?.dataset.a; if (!a) return;
     const w = rt[t.id].wv;
@@ -520,7 +541,8 @@ function load(t, force, materialize) {
       if (!/^https?:/.test(u)) return;
       t.url = u; saveSoon(); // navigation hot path: coalesced
       const inp = r.el.querySelector('.url'); if (document.activeElement !== inp) inp.value = u;
-      try { r.el.querySelector('[data-a=back]').disabled = !w.canGoBack(); r.el.querySelector('[data-a=fwd]').disabled = !w.canGoForward(); } catch (e) {}
+      // Back/forward button state is read when you point at this task's bar (navBtns), not on every navigation: each
+      // canGoBack/canGoForward is a synchronous call to the shell, and 100 tasks navigating at once froze the screen.
       setSt(t, { live: u });
     };
     // Per-navigation response record {id,url,code,ra,at,t0}: cleared at navigation start, replaced
@@ -566,7 +588,7 @@ function load(t, force, materialize) {
       // this page finishes images/scripts; pacing gap and cool-down are unchanged, classify/afterLoad
       // still run on did-stop-loading, and done() is idempotent (timeout/crash/fail also release).
       done(t);
-      applyZoom(t); applyIdent(t); if (t.mode === 'assist') helpers(t);
+      zoomLater(t); applyIdent(t); if (t.mode === 'assist') helpers(t);
     });
     w.addEventListener('context-menu', e => webMenu(w, e.params));
     w.addEventListener('ipc-message', e => {
@@ -712,7 +734,7 @@ function arm(t) {
     if (OFFLINE) return; // nothing to gain while the computer is offline
     const lead = leaderOf(t); if (lead) { SHARED++; tr(t, 'shared check', lead.name); return; } // another task checks this product
     if (canShare(t) && shareGroup(t).some(x => x !== t && rankOf(x, t) < 0 && leaderBacking(x))) { SHARED++; tr(t, 'shared check (leader backing off)'); return; } // the product's checker is retrying/waiting out a Retry-After: don't load the same failing page around it
-    gate(t, () => { w.reload(); });
+    gate(t, () => softReload(t));
   };
   if (spaced || !h) timers[t.id] = setTimeout(() => { tick(); timers[t.id] = setInterval(tick, ms); }, ms + phase); // clearInterval clears either
   else { const next = () => { timers[t.id] = setTimeout(() => { tick(); next(); }, grid()); }; next(); } // re-aimed at the shared tick every round: no drift between same-site tasks
@@ -838,7 +860,7 @@ function pump() {
 }
 let DUPS = 0; // automatic loads skipped because one was already running (msmDebug, diagnostics)
 function done(t) { if (inflight.delete(t.id)) pump(); }
-window.msmDebug = () => ({ queued: Q.map(x => x.t.name), loading: [...inflight.keys()].map(id => S.tasks.find(t => t.id === id)?.name || id), open: S.tasks.filter(t => rt[t.id]?.wv).map(t => ({ name: t.name, stage: rt[t.id].st.stage || '', need: rt[t.id].st.need || '', hold: !!rt[t.id].hold, lead: leaderOf(t)?.name || '' })), shared: S.tasks.filter(t => rt[t.id]?.deferred).map(t => ({ name: t.name, lead: leaderOf(t)?.name || '' })), counters: { ...ST0, dups: DUPS, shared: SHARED, offline: OFFLINE }, hosts: hostReport() }); // for tests and troubleshooting
+window.msmDebug = () => ({ warming: warmBusy(), warm: { ok: WARM.ok, fail: WARM.fail, done: WARM.done, total: WARM.total }, queued: Q.map(x => x.t.name), loading: [...inflight.keys()].map(id => S.tasks.find(t => t.id === id)?.name || id), open: S.tasks.filter(t => rt[t.id]?.wv).map(t => ({ name: t.name, stage: rt[t.id].st.stage || '', need: rt[t.id].st.need || '', hold: !!rt[t.id].hold, lead: leaderOf(t)?.name || '' })), shared: S.tasks.filter(t => rt[t.id]?.deferred).map(t => ({ name: t.name, lead: leaderOf(t)?.name || '' })), counters: { ...ST0, dups: DUPS, shared: SHARED, offline: OFFLINE }, hosts: hostReport() }); // for tests and troubleshooting
 // Hosts that blocked this computer this session: how many blocks in a row, and how long the current cool-down has left.
 const hostReport = () => Object.fromEntries(Object.entries(HOST_BLOCK).map(([h, x]) => [h, { blocks: x.n, at: x.at, until: x.until, left: Math.max(0, Math.round((x.until - Date.now()) / 1000)) }]));
 // Page-load timeout: a load still spinning after the limit is stopped and counted as a failure (then retried with backoff).
@@ -884,7 +906,7 @@ function refresh(t, paced) {
   clearTimeout(r.retryT); r.retryAt = 0; r.fails = 0; r.gaveUp = false;
   if (!paced) { r.minUntil = 0; r.retryWhy = ''; r.goneN = 0; persistRetry(); }
   if (r.deferred) return materializeTask(t, 'you pressed Refresh', true, !paced); // through gate/pacing, not a bare load
-  const go = () => { if (!r.wv) return load(t, true); try { r.wv.reload(); } catch (e) { return load(t, true); } };
+  const go = () => { if (!r.wv) return load(t, true); return softReload(t) || load(t, true); };
   paced ? gate(t, go, true) : go();
 }
 // Refresh several tasks at once (Tasks → select → Refresh, Refresh all shown, Reload all). One task = its own Refresh
@@ -907,6 +929,66 @@ function refreshMany(ts, why) {
   log(null, msg, !!(held.length || paused.length));
   return { sent: sent.length - held.length, held: held.length, paused: paused.length, msg };
 }
+// ---------- warm-up (3.6.2): get each task ready for a site BEFORE the link arrives ----------
+// Each task visits the site (its home page by default) in ITS OWN profile, through a hidden browser on the task's own
+// partition (persist:task-<id>), with the task's own browser identity. So the site sets that task's own cookies,
+// and the site's scripts/styles land in that task's own cache. When the real link comes, the task skips the
+// first-visit set-up and most downloads. Nothing is copied between tasks: every profile earns its own cookies, so
+// tasks stay separate (a cookie cloned into many profiles would make them one shopper to the site). The task's visible
+// page is not touched. Warm-ups wait out a host cool-down like any bulk load. Not for CamouBrowser (separate profiles).
+const WARM = { q: [], live: new Set(), done: 0, total: 0, ok: 0, fail: 0, why: '' };
+const WARM_CONC = 16, WARM_TIMEOUT = 45000, WARM_FRESH = 6 * 3600 * 1000;
+let warmHost = null;
+const warmedAt = (t, h) => +(t.warm?.[h] || 0);
+const isWarm = (t, h) => !!h && Date.now() - warmedAt(t, h) < WARM_FRESH;
+function warmTasks(ts, url, why) {
+  const h = host(url); if (!h || !/^https?:/.test(url)) return { queued: 0 };
+  if (ENGINE === 'camou') { log(null, 'Warm-up works with the built-in browser only (CamouBrowser keeps separate profiles)', true); return { queued: 0 }; }
+  let n = 0;
+  for (const t of ts) {
+    if (!rt[t.id] || WARM.q.some(x => x.t === t) || [...WARM.live].some(x => x.t === t)) continue;
+    WARM.q.push({ t, url, h }); n++;
+  }
+  if (!WARM.q.length && !WARM.live.size) return { queued: 0 };
+  if (!WARM.live.size && WARM.q.length === n) { WARM.done = 0; WARM.ok = 0; WARM.fail = 0; WARM.total = 0; }
+  WARM.total += n; WARM.why = why || '';
+  if (n) log(null, `Warming up ${n} task${n === 1 ? '' : 's'} for ${h}: each visits it in its own profile`);
+  warmPump(); draw(); return { queued: n };
+}
+function warmPump() {
+  if (!warmHost) { warmHost = document.createElement('div'); warmHost.id = 'warmHost'; warmHost.setAttribute('aria-hidden', 'true'); warmHost.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none;z-index:-1'; document.body.appendChild(warmHost); }
+  let wake = 0;
+  for (let i = 0; i < WARM.q.length && WARM.live.size < WARM_CONC;) {
+    const job = WARM.q[i], left = coolLeft(job.h);
+    if (!rt[job.t.id]) { WARM.q.splice(i, 1); WARM.done++; continue; }
+    if (left) { wake = wake ? Math.min(wake, left) : left; i++; continue; } // the site asked us to wait: warm-ups wait too
+    WARM.q.splice(i, 1); warmOne(job);
+  }
+  if (wake) setTimeout(warmPump, wake + 50);
+}
+function warmOne(job) {
+  const { t, url, h } = job, w = document.createElement('webview');
+  w.setAttribute('partition', 'persist:task-' + t.id); w.setAttribute('webpreferences', 'backgroundThrottling=no');
+  w.style.cssText = 'width:1280px;height:800px';
+  WARM.live.add(job); job.w = w;
+  let fin = false;
+  const end = ok => {
+    if (fin) return; fin = true; clearTimeout(job.timer); WARM.live.delete(job); WARM.done++;
+    try { w.remove(); } catch (e) {}
+    if (ok && rt[t.id]) { t.warm = { ...(t.warm || {}), [h]: Date.now() }; for (const k of Object.keys(t.warm)) if (Date.now() - t.warm[k] > WARM_FRESH * 4) delete t.warm[k]; WARM.ok++; } else WARM.fail++;
+    if (!WARM.live.size && !WARM.q.length) { log(null, `Warm-up for ${h} finished: ${WARM.ok} ready` + (WARM.fail ? `, ${WARM.fail} could not reach it (they load normally when the link comes)` : ''), !!WARM.fail); saveSoon(); }
+    warmPump(); draw();
+  };
+  w.addEventListener('dom-ready', () => { if (S.opts.unique !== false) { if (!rt[t.id].identJs) rt[t.id].identJs = `(${identScript.toString()})(${JSON.stringify(identityFor(t))})`; try { w.executeJavaScript(rt[t.id].identJs).catch(() => {}); } catch (e) {} } }); // same device as the task itself
+  w.addEventListener('did-navigate', e => { const c = e.httpResponseCode || 0; if (c === 429 || c === 503) { hostBlocked(url, t, 0); end(false); } else if (c === 403) end(false); });
+  w.addEventListener('did-stop-loading', () => end(true));
+  w.addEventListener('did-fail-load', e => { if (e.isMainFrame && e.errorCode !== -3) end(false); }); // -3 = aborted by a redirect
+  w.addEventListener('crashed', () => end(false));
+  job.timer = setTimeout(() => end(false), WARM_TIMEOUT);
+  w.src = url; warmHost.appendChild(w);
+}
+const warmBusy = () => WARM.live.size + WARM.q.length;
+window.msmWarm = (ids, url) => warmTasks(S.tasks.filter(t => ids.includes(t.id)), url); // for tests
 window.msmRefreshMany = ids => refreshMany(S.tasks.filter(t => ids.includes(t.id)), ids.length > 1 ? 'Refreshing' : undefined); // for tests
 // A task that is having trouble reaching its site: an error, a retry pending or given up, a hold (robot check, block,
 // sign-in), a Retry-After wait, or a page load that has been spinning for over 20 seconds.
@@ -927,7 +1009,7 @@ window.addEventListener('online', () => {
   for (const t of back) { const r = rt[t.id];
     if (hostUntil(r.st.live || t.url)) continue;
     if (r.minUntil > Date.now()) { armRetry(t, r.minUntil + spread(t) * 1000); continue; }
-    clearTimeout(r.retryT); r.retryAt = 0; gate(t, () => { try { r.wv.reload(); } catch (e) { return load(t, true); } }); }
+    clearTimeout(r.retryT); r.retryAt = 0; gate(t, () => softReload(t) || load(t, true)); }
   draw();
 });
 // ---------- retries with exponential backoff ----------
@@ -944,7 +1026,7 @@ function fireRetry(t) {
   if (r.deferred) return materializeTask(t, 'retry due');
   const left = hostLeft(r.st.live || t.url); // the host's cool-down outlasted this retry: wait it out too, then take a turn
   if (left) return armRetry(t, Date.now() + (left + spread(t)) * 1000);
-  gate(t, () => { if (!r.wv) return load(t, true); try { r.wv.reload(); } catch (e) { return load(t, true); } });
+  gate(t, () => { if (!r.wv) return load(t, true); return softReload(t) || load(t, true); });
 }
 function armRetry(t, at) {
   const r = rt[t.id]; if (!r) return;
@@ -1295,6 +1377,12 @@ const scaleFor = (t, el) => {
   const w = el.getBoundingClientRect().width || 1280;
   return Math.max(0.25, Math.min(1, Math.round(w / 1280 * 100) / 100));
 };
+// zoomLater: a new page's zoom is set over the next frames, a few tasks at a time, instead of one synchronous shell call
+// per task inside a burst of loads. A hidden pane is not zoomed at all: showing it (Grid, open, preview, Solve) applies it.
+const ZQ = new Set(); let zqT = 0;
+const paneShown = t => { const el = rt[t.id]?.el; return !!el && (document.body.classList.contains('gridview') || ['open', 'peek', 'dock', 'mirror'].some(c => el.classList.contains(c))); };
+function zoomLater(t) { if (!paneShown(t)) return; ZQ.add(t); if (!zqT) zqT = requestAnimationFrame(zoomStep); }
+function zoomStep() { zqT = 0; let n = 0; for (const t of ZQ) { ZQ.delete(t); applyZoom(t); if (++n >= 8) break; } if (ZQ.size) zqT = requestAnimationFrame(zoomStep); }
 function applyZoom(t) { const r = rt[t.id]; if (!r?.wv) return; const z = scaleFor(t, r.el); if (r.z === z) return; try { r.wv.setZoomFactor(z); r.z = z; } catch (e) {} }
 const zoomAll = () => S.tasks.forEach(t => { if (rt[t.id]) { rt[t.id].z = null; applyZoom(t); } });
 
@@ -1398,7 +1486,7 @@ function add(name, url, ev, group, mode) {
   // 'xfeed' stays reserved: it was the removed Drop-alerts profile (persist:task-xfeed) and is never reused.
   const t = { id: M.uniqueId([...S.tasks.map(x => x.id), 'xfeed', ...WIPES]), name: name || 'Task ' + (S.tasks.length + 1), url: u, every: +(ev ?? S.opts.every) || 0, zoom: +S.opts.zoom || 1, c: (k => k < 0 ? S.tasks.length % COLORS.length : k)(COLORS.findIndex((_, k) => !used.includes(k))), group: (group || '').trim() || 'Main' };
   if (mode === 'assist') { t.mode = 'assist'; t.as = { cookies: true, fillPay: true, fillLogin: true, watch: '', text: '', region: S.opts.region || '', start: '' }; }
-  S.tasks.push(t); save(true); build(t, true); log(t, 'task added');
+  S.tasks.push(t); if (BURST) saveSoon(); else save(true); build(t, true); log(t, 'task added'); // in a burst (Send link to N new tasks): ONE coalesced async write for all of them; a synchronous one waits on a shell busy starting N browsers, and one write per task competes with it
   return t;
 }
 let undo;
@@ -1515,12 +1603,26 @@ document.addEventListener('click', e => {
   const b = e.target.closest('[data-bulk]'); if (!b) return;
   const ts = S.tasks.filter(t => SEL.has(t.id)), k = b.dataset.bulk;
   if (k === 'refresh') refreshMany(ts);
+  if (k === 'warm') return openWarm(ts);
   if (k === 'pause') { ts.filter(t => !t.paused).forEach(pauseTask); log(null, `Paused ${ts.length} task${ts.length === 1 ? '' : 's'}`); }
   if (k === 'resume') { ts.forEach(t => { if (rt[t.id]?.hold) unhold(t); else if (t.paused) resumeTask(t, ts.length > 1); }); log(null, `Resumed ${ts.length} task${ts.length === 1 ? '' : 's'}`); }
   if (k === 'delete' && ts.length && confirm(`Delete ${ts.length} task${ts.length === 1 ? '' : 's'}? Their browser profiles are cleared after a few seconds unless you press Undo.`)) removeMany(ts);
   if (k === 'none' || k === 'delete') SEL.clear();
   draw();
 });
+// Warm up… (selection bar): asks for the site, prefilled with the last link you sent or the selected tasks' site.
+let warmSel = [];
+function openWarm(ts) {
+  warmSel = ts.filter(t => rt[t.id]); if (!warmSel.length) return;
+  const hs = [...new Set(warmSel.map(t => host(rt[t.id]?.st.live || t.url)).filter(Boolean))];
+  const guess = S.opts.lastLink ? origin(S.opts.lastLink) : hs.length === 1 ? origin(rt[warmSel[0].id]?.st.live || warmSel[0].url) : '';
+  $('warmUrl').value = guess; warmMsgUpd(); $('warmDlg').showModal();
+}
+const origin = u => { try { const x = new URL(u); return x.origin + '/'; } catch (e) { return ''; } };
+function warmMsgUpd() { const u = norm($('warmUrl').value || ''), h = host(u), n = warmSel.length, w = h ? warmSel.filter(t => isWarm(t, h)).length : 0;
+  $('warmMsg').textContent = !h ? `${n} task${n === 1 ? '' : 's'} selected.` : `${n} task${n === 1 ? '' : 's'} selected${w ? `, ${w} already warm for ${h} (they are warmed again)` : ''}. Up to ${WARM_CONC} warm up at once.`; }
+$('warmUrl').oninput = warmMsgUpd;
+$('warmForm').onsubmit = e => { if (e.submitter?.value === 'cancel') return; const u = norm($('warmUrl').value || ''); if (!host(u)) { e.preventDefault(); return; } warmTasks(warmSel, u); warmSel = []; };
 $('selTrouble').onclick = () => { const L = shownTasks(S.tasks).filter(troubled); SEL.clear(); L.forEach(t => SEL.add(t.id)); if (!L.length) log(null, 'No task is having trouble reaching its site right now'); draw(); };
 $('refreshShown').onclick = () => { const L = shownTasks(S.tasks).filter(t => t.url); if (L.length) refreshMany(L, 'Refreshing all shown:'); draw(); };
 
@@ -1534,12 +1636,13 @@ function paintInner() {
   $('sStock').textContent = T.filter(t => t.last?.avail === 'in').length;
   const pr = t => t.prio === 'high' ? ' <span class="tag hi">High</span>' : t.prio === 'low' ? ' <span class="tag">Low</span>' : '';
   const ctl = t => (rt[t.id]?.cartReady ? `<button class="primary" data-r="cart" title="Click the highlighted Add to cart button in this task, once">Add to cart</button>` : '') + (rt[t.id]?.hold ? `<button class="primary" data-r="unhold" title="Carry on after you've handled it">Resume</button>` : `<button data-r="${t.paused ? 'resume' : 'pause'}">${t.paused ? 'Resume' : 'Pause'}</button>`);
-  $('dashMon').innerHTML = mainRows(T, st, pr, ctl);
+  setHtml($('dashMon'), mainRows(T, st, pr, ctl));
   drawSolve(); requestAnimationFrame(placeSolve);
   $('bulkBar').hidden = !SEL.size; $('bulkN').textContent = `${SEL.size} selected`;
+  $('warmStat').textContent = warmBusy() ? `Warming up ${WARM.done}/${WARM.total}…` : '';
   const rets = [...new Set(T.map(retailerOf).filter(Boolean))].sort(), fr = $('fRetailer'), keepR = fr.value;
-  fr.innerHTML = '<option value="">All retailers</option>' + rets.map(x => `<option>${esc(x)}</option>`).join(''); fr.value = rets.includes(keepR) ? keepR : '';
-  $('retailerList').innerHTML = rets.map(x => `<option value="${esc(x)}">`).join('');
+  if (setHtml(fr, '<option value="">All retailers</option>' + rets.map(x => `<option>${esc(x)}</option>`).join(''))) fr.value = rets.includes(keepR) ? keepR : '';
+  setHtml($('retailerList'), rets.map(x => `<option value="${esc(x)}">`).join(''));
   drawNotes(); drawDash(T, need, errs);
   const unread = NOTES.filter(n => !n.read).length;
   $('capBadge').textContent = need.length || ''; if ($('needBadge')) $('needBadge').textContent = need.length || ''; if ($('unreadBadge')) $('unreadBadge').textContent = unread || '';
@@ -1584,12 +1687,11 @@ function paintInner() {
   const MT = T.filter(t => t.mode !== 'assist').sort(byPrio), A = T.filter(t => t.mode === 'assist').sort(byPrio);
   const G = [...new Set(T.map(t => t.group))];
   const groupsHtml = (TT, title, lead) => `<div class="secthead"><h2 class="sect">${title}</h2>${title.startsWith('Assisted') && TT.length ? `<button class="primary" data-g="start" data-group="*">Start all assisted</button><button data-g="stop" data-group="*">Stop all assisted</button>` : ''}</div><p class="lead">${lead}</p>` + (TT.length ? [...new Set(TT.map(t => t.group))].map(g => { const ts = TT.filter(t => t.group === g); return `<div class="box group"><div class="ghead"><h2>${esc(g)}</h2><span class="sub">${ts.length} task${ts.length === 1 ? '' : 's'}</span>${ts[0].mode === 'assist' ? `<button class="primary" data-g="start" data-group="${esc(g)}">Start all</button><button data-g="stop" data-group="${esc(g)}">Stop all</button>` : ''}<button data-g="grid" data-group="${esc(g)}">View in grid</button><button data-g="cookies" data-group="${esc(g)}">Import cookies</button></div><table class="tbl full"><thead><tr><th>Task</th><th>Site</th><th>Checkout profile</th><th>Status</th><th>Stock · price</th><th>Last loaded</th><th>Refresh</th><th><span class="sr">Actions</span></th></tr></thead><tbody>${ts.map(t => row(t, true)).join('')}</tbody></table></div>`; }).join('') : `<div class="box"><p class="empty">None yet.</p></div>`);
-  if (page === 'tasks') $('groups').innerHTML = groupsHtml(MT, 'Manual tasks', 'You drive these. Same controls as always.')
-    + groupsHtml(A, 'Assisted tasks', 'These start on time, watch pages, wait in queues, clear cookie and region pop-ups, and fill forms for you. They stop and alert you for robot checks, and you place every order yourself.');
-  $('groupList').innerHTML = G.map(g => `<option value="${esc(g)}">`).join('');
+  if (page === 'tasks') setHtml($('groups'), groupsHtml(MT, 'Manual tasks', 'You drive these. Same controls as always.')
+    + groupsHtml(A, 'Assisted tasks', 'These start on time, watch pages, wait in queues, clear cookie and region pop-ups, and fill forms for you. They stop and alert you for robot checks, and you place every order yourself.'));
+  setHtml($('groupList'), G.map(g => `<option value="${esc(g)}">`).join(''));
   const gg = $('gridGroup'), keep = gg.value;
-  gg.innerHTML = '<option value="">All groups</option>' + G.map(g => `<option value="${esc(g)}">${esc(g)}</option>`).join('');
-  gg.value = G.includes(keep) ? keep : '';
+  if (setHtml(gg, '<option value="">All groups</option>' + G.map(g => `<option value="${esc(g)}">${esc(g)}</option>`).join(''))) gg.value = G.includes(keep) ? keep : '';
   const needsOnly = !!$('gridNeedsOnly')?.checked;
   for (const t of T) {
     const s = st(t);
@@ -1614,7 +1716,7 @@ function paintInner() {
   if (page === 'captcha') $('capList').innerHTML = need.length ? need.map(t => `<div class="capitem"><b>${esc(t.name)}</b><span class="why">${esc(rt[t.id]?.hold ? label(t)[1] : st(t).need || st(t).captcha)} on ${esc(host(st(t).live || t.url))}</span><span class="acts"><button data-id="${esc(t.id)}">${st(t).need || rt[t.id]?.hold ? 'Open' : 'Solve'}</button>${rt[t.id]?.hold ? `<button data-unhold="${esc(t.id)}">Resume</button>` : ''}<button class="ghost" data-g="grid" data-group="${esc(t.group)}" title="Show this group in Grid">Grid</button></span></div>`).join('') : '<p class="empty">Nothing needs you right now. CAPTCHAs, robot checks, and Assisted task alerts (in stock, through the queue, page changed, checkout ready) show up here.</p>';
   if (page === 'profiles') $('profRows').innerHTML = T.length ? T.map(t => `<tr data-id="${esc(t.id)}"><td><b>${esc(t.name)}</b><div class="sub">Own cookies, logins and storage</div></td><td>${esc(host(st(t).live || t.url) || '—')}</td><td class="sub">${st(t).signin ? 'Showing a sign-in page' : rt[t.id]?.cookies == null ? '…' : rt[t.id].cookies ? rt[t.id].cookies + (rt[t.id].cookies === 1 ? ' cookie saved' : ' cookies saved') : 'No cookies yet'}</td><td class="sub">${!API.saveSession ? 'Needs app 2.3' : rt[t.id]?.snap ? 'Saved ' + new Date(rt[t.id].snap.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'None'}</td><td><span class="pill ${label(t)[0]}">${esc(label(t)[1])}</span></td><td class="sub">${ago(st(t).at)}</td><td><span class="acts"><button data-r="open">Open</button><button class="ghost" data-r="re">Reload</button>${API.saveSession ? `<button data-r="ssave" title="Keep an encrypted copy of this task's cookies">Save state</button><button data-r="srestore" ${rt[t.id]?.snap ? '' : 'disabled'} title="Put the saved cookies back into this task">Restore</button>` : ''}<button class="x" data-r="wipe">Clear profile</button></span></td></tr>`).join('') : none;
   if (!tplRen) drawTpl();
-  for (const t of T) { const sel = rt[t.id]?.el.querySelector('.wsel'); if (sel && document.activeElement !== sel) sel.innerHTML = walletOpts(t.wallet); }
+  for (const t of T) { const sel = rt[t.id]?.el.querySelector('.wsel'); if (sel && document.activeElement !== sel) setHtml(sel, walletOpts(t.wallet)); }
   if (page === 'profiles') { drawWallets(); drawLogins(); }
   placePeek();
 }
@@ -1638,7 +1740,11 @@ function drawNotes() {
   setHtml($('notes'), L.length ? L.slice(0, 200).map(noteLi).join('') : `<li class="empty">${NOTES.length ? 'Nothing matches.' : 'Notifications show up here: restocks, price changes, robot checks, sign-ins, failures, network problems and crashes.'}</li>`);
 }
 // Lists that can hold keyboard focus are only rewritten when their content changed, so focus isn't lost on every redraw.
-function setHtml(el, html) { if (el && el.dataset.k !== html) { el.innerHTML = html; el.dataset.k = html; } }
+// setHtml: replace an element's HTML only when it changed. Rebuilding unchanged HTML on every redraw (100 task rows,
+// filters, per-task selects) cost a full re-layout each frame and reset open dropdowns. Cache kept in memory, not in
+// a DOM attribute. Returns true when it wrote.
+const HTML_K = new WeakMap();
+function setHtml(el, html) { if (!el || HTML_K.get(el) === html) return false; el.innerHTML = html; HTML_K.set(el, html); return true; }
 function drawDash(T, need, errs) {
   const st = t => rt[t.id]?.st || {};
   const active = T.filter(t => t.url && !t.paused && !rt[t.id]?.hold && st(t).state !== 'waiting');
@@ -2530,7 +2636,7 @@ function flash(x, y, text) { ctxEl.innerHTML = `<div class="ctxdone">${esc(text)
 function webMenu(wv, p) {
   const link = p.linkURL && /^https?:/.test(p.linkURL) ? clean({ href: p.linkURL, label: String(p.linkText || '').trim() }) : '';
   const b = wv.getBoundingClientRect(), x = Math.max(4, Math.min(b.left + p.x, innerWidth - 240)), y = Math.max(4, Math.min(b.top + p.y, innerHeight - 260)); // always on screen
-  const page = (() => { try { return wv.getURL(); } catch (e) { return ''; } })();
+  const page = p.pageURL || (() => { try { return wv.getURL(); } catch (e) { return ''; } })(); // the event already carries the page address: getURL is a synchronous shell call
   ctxActs = [
     link && ['Copy link', () => copyText(link).then(() => flash(x, y, 'Link copied'))],
     link && ['Open link as a Manual task', () => { const t = add(host(link) || 'Link', link, 0, '', 'manual'); if (t) { log(t, 'opened from a right-click'); openTask(t.id); } }],
@@ -2573,6 +2679,7 @@ function sendPlan() {
 function sendWarn() {
   const p = sendPlan();
   $('sendMsg').textContent = !p.total ? 'Tick tasks or choose new tasks.' : `Sends to ${p.total} task${p.total === 1 ? '' : 's'}. Each keeps its own profile.` +
+    (p.ids.length ? (n => n ? ` ${n} of ${p.ids.length} ticked task${p.ids.length === 1 ? ' is' : 's are'} warmed up for ${p.site}.` : ` None of the ticked tasks is warmed up for ${p.site}: Warm up… in Tasks gets them ready ahead of time.`)(p.ids.filter(id => { const t = S.tasks.find(x => x.id === id); return t && isWarm(t, host(sendCtx.url)); }).length) : '') +
     (p.lim && p.others + p.total > p.lim ? ` Site restriction: ${p.site} allows about ${p.lim} sessions per shopper and ${p.others} already run there, so it may block, queue or cancel some of these.` : '');
 }
 $('sendList').addEventListener('change', e => {
@@ -2582,7 +2689,7 @@ $('sendList').addEventListener('change', e => {
 $('sendNew').oninput = sendWarn;
 $('sendForm').onsubmit = e => {
   if (e.submitter?.value === 'cancel' || !sendCtx) return;
-  const p = sendPlan(), names = [];
+  const p = sendPlan(), names = []; S.opts.lastLink = sendCtx.url;
   const queueFind = $('sendAssist')?.checked !== false, burst = $('sendBurst')?.checked !== false;
   (burst ? together : f => f())(() => {
   const skipped = [];
@@ -3012,7 +3119,7 @@ document.addEventListener('click', e => {
   if (a === 'open') openTask(t.id);
   if (a === 're') refresh(t);
   if (a === 'del') remove(t);
-  if (a === 'wipe' && confirm(`Clear ${t.name}'s profile? It will be signed out of every site and its cookies deleted.`)) { rt[t.id].wiped = true; API.clearProfile(t.id).then(() => { log(t, 'profile cleared'); const rr = rt[t.id]; if (rr && t.paused && !rr.wv) log(t, 'paused: it stays closed; Resume loads it with the empty profile'); else if (rr?.deferred) materializeTask(t, 'profile cleared', true); else if (rr) load(t, true); draw(); }); } // a paused task is not opened by this, deferred or not
+  if (a === 'wipe' && confirm(`Clear ${t.name}'s profile? It will be signed out of every site and its cookies deleted.`)) { rt[t.id].wiped = true; t.warm = undefined; API.clearProfile(t.id).then(() => { log(t, 'profile cleared'); const rr = rt[t.id]; if (rr && t.paused && !rr.wv) log(t, 'paused: it stays closed; Resume loads it with the empty profile'); else if (rr?.deferred) materializeTask(t, 'profile cleared', true); else if (rr) load(t, true); draw(); }); } // a paused task is not opened by this, deferred or not
 });
 document.addEventListener('keydown', e => {
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('tr[data-id], li[data-note]')) { e.preventDefault(); e.target.click(); }
