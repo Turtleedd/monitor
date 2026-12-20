@@ -44,8 +44,9 @@ const M = window.MSM; // lib.js: product reading, alert rules, retry backoff, PI
 // Screen (renderer) version. EVERY update bumps this, app/renderer/version.json and CHANGELOG.md together,
 // so the app can always say whether this copy is the latest or an old one. The app shell has its own
 // version (app/package.json, reported by the shell); version.json carries the latest of both.
-const RENDERER_VERSION = '3.6.3';
+const RENDERER_VERSION = '3.6.4';
 const VERSION_HISTORY = [
+  ['3.6.4', 'New task with several copies creates and opens them all at once (it used to load them one by one at the site\'s page gap: 28 Pokémon Center copies took 17s, now about 1.5s). The debug report shows each task\'s next refresh.'],
   ['3.6.3', 'Drop alerts are back (Activity → Drop alerts): an X window, accounts to watch, refresh timing, drop words and sites; a new post with a link is listed with Copy and Open in tasks, goes to Notifications, and can open automatically in a group of tasks or in up to 200 new tasks at once. Paste links (Tasks) makes tasks for any number of pasted links at once.'],
   ['3.6.2', 'Warm up: select tasks and get them ready for a site before the link comes. Each visits it in its own profile (its own cookies, the site\'s files cached), so sent links load several times faster; nothing is shared between tasks. Faster at 20 to 100 tasks: no screen freezes from synchronous browser calls during bursts and refreshes, and the task list only redraws what changed.'],
   ['3.6.1', 'Send link, Open in all and Reload all now load every task together instead of queueing per site (a site\'s Retry-After and block cool-downs still apply). Tasks has a Refresh button for a selection, Refresh all, and Select problem tasks to pick the tasks having trouble reaching their site.'],
@@ -861,7 +862,7 @@ function pump() {
 }
 let DUPS = 0; // automatic loads skipped because one was already running (msmDebug, diagnostics)
 function done(t) { if (inflight.delete(t.id)) pump(); }
-window.msmDebug = () => ({ warming: warmBusy(), warm: { ok: WARM.ok, fail: WARM.fail, done: WARM.done, total: WARM.total }, queued: Q.map(x => x.t.name), loading: [...inflight.keys()].map(id => S.tasks.find(t => t.id === id)?.name || id), open: S.tasks.filter(t => rt[t.id]?.wv).map(t => ({ name: t.name, stage: rt[t.id].st.stage || '', need: rt[t.id].st.need || '', hold: !!rt[t.id].hold, lead: leaderOf(t)?.name || '' })), shared: S.tasks.filter(t => rt[t.id]?.deferred).map(t => ({ name: t.name, lead: leaderOf(t)?.name || '' })), counters: { ...ST0, dups: DUPS, shared: SHARED, offline: OFFLINE }, hosts: hostReport() }); // for tests and troubleshooting
+window.msmDebug = () => ({ timers: S.tasks.map(t => { const r = rt[t.id] || {}; return { name: t.name, every: +t.every || 0, min: minEveryOf(t), next: r.nextAt ? Math.round((r.nextAt - Date.now()) / 1000) : null, armed: !!timers[t.id], stage: r.st?.stage || '', retry: r.retryAt ? Math.round((r.retryAt - Date.now()) / 1000) : 0, min2: r.minUntil ? Math.round((r.minUntil - Date.now()) / 1000) : 0, hold: !!r.hold }; }), warming: warmBusy(), warm: { ok: WARM.ok, fail: WARM.fail, done: WARM.done, total: WARM.total }, queued: Q.map(x => x.t.name), loading: [...inflight.keys()].map(id => S.tasks.find(t => t.id === id)?.name || id), open: S.tasks.filter(t => rt[t.id]?.wv).map(t => ({ name: t.name, stage: rt[t.id].st.stage || '', need: rt[t.id].st.need || '', hold: !!rt[t.id].hold, lead: leaderOf(t)?.name || '' })), shared: S.tasks.filter(t => rt[t.id]?.deferred).map(t => ({ name: t.name, lead: leaderOf(t)?.name || '' })), counters: { ...ST0, dups: DUPS, shared: SHARED, offline: OFFLINE }, hosts: hostReport() }); // for tests and troubleshooting
 // Hosts that blocked this computer this session: how many blocks in a row, and how long the current cool-down has left.
 const hostReport = () => Object.fromEntries(Object.entries(HOST_BLOCK).map(([h, x]) => [h, { blocks: x.n, at: x.at, until: x.until, left: Math.max(0, Math.round((x.until - Date.now()) / 1000)) }]));
 // Page-load timeout: a load still spinning after the limit is stopped and counted as a failure (then retried with backoff).
@@ -3410,6 +3411,8 @@ $('newForm').onsubmit = e => {
       return t; });
     if (nt) made.push(nt);
   }
+  // Several copies: created and opened together (one burst, like Send link to N new tasks), not paced one by one.
+  (n > 1 && !old ? together : f => f())(() => {
   for (let i = 1; i <= n && !old; i++) {
     const t = add(n > 1 ? `${base || retailerOf({ url }) || 'Task'} ${i}` : base || '', url, c.every, c.group, c.mode); if (!t) break;
     if (!base && n === 1) { t.name = (c.retailer || host(url)) + ' task'; t.autoName = true; rt[t.id].el.querySelector('.nm').textContent = t.name; }
@@ -3418,6 +3421,7 @@ $('newForm').onsubmit = e => {
     if ($('n-stop').value) t.stop = $('n-stop').value;
     made.push(t);
   }
+  });
   save(true); draw();
   if (!made.length) { $('newMsg').textContent = 'The task could not be created. See Activity for details.'; return; }
   $('newDlg').close();

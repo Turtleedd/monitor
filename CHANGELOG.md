@@ -2,6 +2,11 @@
 
 ## Desktop app
 
+### 3.6.4 copies open all at once (screen update)
+- **New task → How many copies** now creates and opens every copy together (one burst, like Send link to N new tasks). Before, each copy's first load waited its turn at the site's page gap: 28 Pokémon Center copies with a 0.5s gap took 17s to all reach the site; now all 28 arrive within 0.12s, about 1.5s after Create. A site's Retry-After and block cool-downs still apply.
+- Measured with 28 tasks on a local stand-in for pokemoncenter.com and the saved settings: Send link and Refresh all already reached the site together (0.2s and 0.01s). App start and auto-refresh follow Settings → Retailers → Pokémon Center → Gap between pages: with a gap they go one at a time; with **No gap** all 28 load at start within 0.2s and auto-refresh together every minute (Pokémon Center's minimum) within 0.05s.
+- `msmDebug().timers` lists each task's interval, next refresh and what it is waiting on.
+
 ### 3.6.3 Drop alerts are back + Paste links (screen update)
 - **Drop alerts (Activity → Drop alerts).** The X window returns (its own profile, `persist:task-xfeed`: sign in to X there once). Add accounts (handles or x.com links, several at once), pick the **refresh** for each account (5s to 5m; with many accounts the window loads one page at least every 3s and the page shows how often each account is really checked), optional drop words and sites. Posts already there when an account is first checked, and pinned posts, never alert. Posts are read as soon as they draw in (no fixed wait).
 - **New post with a link:** listed under Recent posts with the real link (X's t.co links resolved from the post), **Copy** (or click the link), **Open as task**, **Open in tasks…** (the Send dialog), and **Copy all links**. A matching post also goes to Notifications (kind "Drop alerts (X)", with Copy link), with sound/desktop notification if those are on.
