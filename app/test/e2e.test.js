@@ -77,7 +77,7 @@ test('reads price and sizes from the visible page, and sold-out pages', async ()
 });
 
 test('edit a task: alerts for price drop, target price and a size', async () => {
-  await row('Runner').locator('[data-r=edit]').click();
+  await row('Runner').locator('[data-r=more]').click(); await win.locator('.ctxmenu button', { hasText: 'Edit…' }).click();
   await win.check('#m-drop');
   if (!(await win.locator('#e-more').evaluate(d => d.open))) await win.click('#e-more > summary'); // target price and sizes sit under "More alert conditions"
   await win.fill('#m-below', '100');
@@ -151,7 +151,7 @@ test('PIN lock hides the app and checkout profiles until unlocked', async () => 
 test('auto-refresh still reloads product pages that have alerts on', async () => {
   // Runner 3 is on a product page with alerts on; set checks to every 15s and count page loads.
   await win.click('#nav [data-page=tasks]');
-  await row('Runner 3').locator('[data-r=edit]').click();
+  await row('Runner 3').locator('[data-r=more]').click(); await win.locator('.ctxmenu button', { hasText: 'Edit…' }).click();
   await win.selectOption('#e-every', '15');
   await win.click('#editForm button[value=ok]');
   const before = (await (await fetch(S.url + '/hits')).json())['/product/runner'];
@@ -174,7 +174,7 @@ test('robot check: task is held, step is detected as cleared, Resume carries on,
 
 test('priority puts high tasks first and sessions page lists every profile', async () => {
   await win.click('#nav [data-page=tasks]');
-  await row('Cap').locator('[data-r=edit]').click();
+  await row('Cap').locator('[data-r=more]').click(); await win.locator('.ctxmenu button', { hasText: 'Edit…' }).click();
   await win.selectOption('#e-prio', 'high');
   await win.click('#editForm button[value=ok]');
   await until(async () => /Cap/.test(await text(win.locator('#dashMon tr').first())), 5000, 'Cap first');
@@ -195,12 +195,12 @@ test('session manager: save state, clear the profile, restore it', async () => {
   assert.ok(fs.readdirSync(path.join(dataDir, 'sessions')).length === 1, 'encrypted snapshot on disk');
   assert.ok(!fs.readFileSync(path.join(dataDir, 'sessions', fs.readdirSync(path.join(dataDir, 'sessions'))[0])).includes('abc123'), 'not plain text');
   await win.click('#nav [data-page=tasks]');
-  await row('Sess').locator('[data-r=edit]').click();
+  await row('Sess').locator('[data-r=more]').click(); await win.locator('.ctxmenu button', { hasText: 'Edit…' }).click();
   await win.fill('#e-url', S.url + '/whoami');
   await win.click('#editForm button[value=ok]');
   await until(async () => /Hello again/.test(await text(dashTask('Sess'))), 15000, 'signed in');
   await win.click('#nav [data-page=profiles]');
-  await win.locator('#profRows tr', { hasText: 'Sess' }).locator('[data-r=wipe]').click();
+  await win.locator('#profRows tr', { hasText: 'Sess' }).locator('[data-r=more]').click(); await win.locator('.ctxmenu button', { hasText: 'Clear profile…' }).click();
   await win.click('#nav [data-page=tasks]');
   await until(async () => /Not signed in/.test(await text(dashTask('Sess'))), 15000, 'signed out after clear');
   await win.click('#nav [data-page=profiles]');
@@ -212,7 +212,7 @@ test('session manager: save state, clear the profile, restore it', async () => {
 
 test('scheduling: start at and stop at work for manual tasks', async () => {
   await addTask('Later', S.url + '/product/cap');
-  await row('Later').locator('[data-r=edit]').click();
+  await row('Later').locator('[data-r=more]').click(); await win.locator('.ctxmenu button', { hasText: 'Edit…' }).click();
   await win.fill('#e-start', localTime(8000));
   await win.fill('#e-stop', localTime(16000));
   await win.click('#editForm button[value=ok]');
@@ -227,7 +227,7 @@ test('performance: load slots queue automatic loads, and slow pages time out', a
   await win.selectOption('#optTimeout', '15');
   for (const n of ['Slow A', 'Slow B', 'Slow C']) {
     await addTask(n, S.url + '/slow');
-    const r = row(n); await r.locator('[data-r=edit]').click();
+    const r = row(n); await r.locator('[data-r=more]').click(); await win.locator('.ctxmenu button', { hasText: 'Edit…' }).click();
     await win.fill('#e-start', localTime(4000)); await win.click('#editForm button[value=ok]');
   }
   await until(async () => /Waiting for a free loading slot/.test(await text(win.locator('#dashMon'))), 15000, 'a queued load');

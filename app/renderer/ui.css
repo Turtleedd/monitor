@@ -190,7 +190,7 @@ details.box>summary{font-size:15px;font-weight:600;color:var(--text)}
 .tbl tr.grp>td{height:auto;padding:20px 12px 8px;font-weight:600;color:var(--text);background:none}
 .tbl tr.grp:hover>td{background:none}
 .tbl td.empty{white-space:normal;text-align:left}
-.tbl.mon{min-width:980px}
+.tbl.mon{min-width:0}
 .tbl.mon th:first-child,.tbl.mon td:first-child{width:40px;padding-right:0}
 .tbl.mon td:nth-child(2){max-width:0;width:38%}
 .tbl.mon td:nth-child(3){max-width:160px}
@@ -202,7 +202,8 @@ details.box>summary{font-size:15px;font-weight:600;color:var(--text)}
 .tbl .wsel{max-width:160px}
 #tplList .tbl td:last-child{width:1%}
 #profRows td:last-child{max-width:none;overflow:visible}
-#profRows .acts{flex-wrap:wrap;justify-content:flex-end}
+#profRows .acts{flex-wrap:nowrap;justify-content:flex-end}
+#profRows td:last-child{width:1%}
 
 /* status pills: small, text-led, muted tint */
 .pill{display:inline-block;max-width:100%;height:22px;padding:0 8px;border-radius:999px;font-size:12px;font-weight:500;line-height:22px;vertical-align:middle;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted);background:var(--hover)}
@@ -218,15 +219,19 @@ details.box>summary{font-size:15px;font-weight:600;color:var(--text)}
 /* row actions: secondary visible, ghost actions brighten on hover or keyboard focus (never hidden) */
 .acts{display:inline-flex;align-items:center;gap:4px}
 .acts button{min-height:var(--h-sm);padding:0 10px;font-size:12px}
-.acts .ghost{opacity:.55}
+.acts .ghost{opacity:.7}
 tr:hover .acts .ghost,tr:focus-within .acts .ghost,.wcard:hover .ghost,.acts .ghost:focus-visible{opacity:1}
+.acts .more{min-width:30px;padding:0 6px;font-size:16px;line-height:1;letter-spacing:1px}
+.ctxmenu button.danger{color:var(--bad)}
 @media (hover:none){.acts .ghost,.loglist .ncopy{opacity:1}}
 
 /* ---------- tasks page ---------- */
 .toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:16px 0 12px}
 .toolbar input[type=search]{flex:1 1 260px;max-width:400px}
 .toolbar #fStatus{min-height:var(--h)}
-.toolbar .quiet{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin-left:auto}
+.toolbar .quiet{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
+.toolbar .tbacts{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;margin-left:auto}
+.toolbar .tbacts button{min-height:var(--h)}
 .toolbar .quiet select{border-color:transparent;background:transparent;color:var(--muted)}
 .toolbar .quiet select:hover,.toolbar .quiet select:focus-visible{border-color:var(--line-strong);color:var(--text)}
 .toolbar .toggle{padding:0 8px;align-items:center;min-height:var(--h-sm);color:var(--muted)}
@@ -420,3 +425,72 @@ dd{margin:0;overflow-wrap:anywhere}
 }
 @media (max-width:700px){:root{--pad:16px}.wgrid label.wide{grid-column:auto}.field{grid-template-columns:minmax(0,1fr)}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
+
+/* Drop alerts (3.6.3) */
+#xwHost{height:560px;border:1px solid var(--line);border-radius:10px;background:var(--bg)}
+.feedlist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px;max-height:560px;overflow:auto}
+.feedlist li{padding:10px;border:1px solid var(--line);border-radius:10px;display:flex;flex-direction:column;gap:6px}
+.feedlist li.hit{border-color:var(--line-strong)}
+.fhead{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.ftext{white-space:pre-wrap;color:var(--text)}
+.flink{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.flink input{flex:1;min-width:180px;font-size:12px;cursor:copy}
+.flink button.done{color:var(--ok)}
+#pasteText{width:100%;box-sizing:border-box;font:12px var(--mono);resize:vertical}
+
+/* Native dropdown lists: dark like the app (Windows otherwise draws a white list with the app's light text) */
+select option,select optgroup{background:var(--surface-2);color:var(--text)}
+select option:disabled{color:var(--faint)}
+select option:checked{background:var(--active);color:var(--text)}
+
+/* Task tables fit the window (3.6.3): the task name shrinks first, then secondary columns step out (still in Details) */
+.tbl.mon td:last-child,.tbl.grp9 td:last-child{width:1%;max-width:none}
+.tbl .pill{max-width:170px}
+.tbl.grp9 td:first-child{max-width:0;width:34%}
+.tbl.grp9 .wsel{max-width:140px}
+@media (max-width:1440px){.tbl.grp9 th:nth-child(7),.tbl.grp9 td:nth-child(7){display:none}}
+@media (max-width:1320px){.tbl.mon th:nth-child(6),.tbl.mon td:nth-child(6),.tbl.grp9 th:nth-child(6),.tbl.grp9 td:nth-child(6){display:none}}
+@media (max-width:1180px){.tbl.mon th:nth-child(3),.tbl.mon td:nth-child(3),.tbl.grp9 th:nth-child(2),.tbl.grp9 td:nth-child(2){display:none}.tbl .pill{max-width:130px}}
+@media (max-width:1080px){.tbl.grp9 th:nth-child(3),.tbl.grp9 td:nth-child(3){display:none}}
+.tbl.rs th{white-space:normal;line-height:1.3;vertical-align:bottom;padding-bottom:8px;height:auto}
+.tbl.rs td{max-width:180px;padding:6px 8px}
+.tbl.rs th{padding-left:8px;padding-right:8px}
+.tbl.rs select{max-width:118px}
+.tbl.rs th:nth-child(2),.tbl.rs td:nth-child(2){display:none}
+@media (max-width:1180px){.tbl.prof th:nth-child(6),.tbl.prof td:nth-child(6),.tbl.prof th:nth-child(3),.tbl.prof td:nth-child(3){display:none}.tbl.rs th:nth-child(6),.tbl.rs td:nth-child(6){display:none}}
+
+/* Header never wraps over the page: the breadcrumb steps out first (the sub-tab already says where you are) */
+#top{flex-wrap:nowrap}
+#subnav{min-width:0;overflow-x:auto;scrollbar-width:none}
+#top>button{flex:none}
+@media (max-width:1280px){#pageTitle .crumb{display:none}}
+/* Removable chips (accounts): a quiet × inside the chip, not a bordered button */
+.chip button{all:unset;cursor:pointer;color:var(--faint);font-size:14px;line-height:1;padding:0 2px;border-radius:4px}
+.chip button:hover{color:var(--text)}
+.chip button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+
+/* Grid tiles: one clean header line (name shrinks, actions are icons), status line never overlaps (3.6.3) */
+.pstat>span:first-child{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.pstat .pst{flex:1 1 auto;min-width:0}
+body.gridview .pbar{flex-wrap:nowrap}
+body.gridview .pbar .nm{flex:1 1 auto;min-width:0;max-width:none}
+body.gridview .pbar .t{display:none}
+body.gridview .pbar .lbl:not(.xp){width:var(--h-sm);padding:0;justify-content:center}
+body.gridview .pbar>button{flex:none}
+body.gridview .pstat>span:first-child{display:none}
+.tbl.prof td:first-child{max-width:0;width:36%}
+/* Long dialogs: the footer (Cancel / Save / Send) stays in view while the content scrolls */
+dialog .dlgfoot{position:sticky;bottom:-24px;z-index:1;margin-bottom:-24px;padding-bottom:20px;background:var(--surface)}
+/* Task list: fixed column widths, so a ticking countdown or a new status never shifts the row's buttons */
+.tbl.mon{table-layout:fixed}
+.tbl.mon th:nth-child(1){width:44px}
+.tbl.mon th:nth-child(3){width:120px}
+.tbl.mon th:nth-child(4){width:112px}
+.tbl.mon th:nth-child(5){width:84px}
+.tbl.mon th:nth-child(6){width:96px}
+.tbl.mon th:nth-child(7){width:180px}
+.tbl.mon th:nth-child(8){width:232px}
+.tbl.mon td{max-width:none}
+.tbl.mon td:nth-child(2){width:auto}
+.tbl.mon .pill{max-width:100%}
+@media (max-width:1180px){.tbl.mon th:nth-child(7){width:150px}.tbl.mon th:nth-child(4){width:100px}}

@@ -44,8 +44,9 @@ const M = window.MSM; // lib.js: product reading, alert rules, retry backoff, PI
 // Screen (renderer) version. EVERY update bumps this, app/renderer/version.json and CHANGELOG.md together,
 // so the app can always say whether this copy is the latest or an old one. The app shell has its own
 // version (app/package.json, reported by the shell); version.json carries the latest of both.
-const RENDERER_VERSION = '3.6.2';
+const RENDERER_VERSION = '3.6.3';
 const VERSION_HISTORY = [
+  ['3.6.3', 'Drop alerts are back (Activity → Drop alerts): an X window, accounts to watch, refresh timing, drop words and sites; a new post with a link is listed with Copy and Open in tasks, goes to Notifications, and can open automatically in a group of tasks or in up to 200 new tasks at once. Paste links (Tasks) makes tasks for any number of pasted links at once.'],
   ['3.6.2', 'Warm up: select tasks and get them ready for a site before the link comes. Each visits it in its own profile (its own cookies, the site\'s files cached), so sent links load several times faster; nothing is shared between tasks. Faster at 20 to 100 tasks: no screen freezes from synchronous browser calls during bursts and refreshes, and the task list only redraws what changed.'],
   ['3.6.1', 'Send link, Open in all and Reload all now load every task together instead of queueing per site (a site\'s Retry-After and block cool-downs still apply). Tasks has a Refresh button for a selection, Refresh all, and Select problem tasks to pick the tasks having trouble reaching their site.'],
   ['3.6.0', 'Every task opens at once again, as before 3.2.1: no page pacing per site and no shared checks by default (each task loads its own page). Saved settings still on the old defaults (2 at once, 3s gap, shared checks on) switch over once; you can turn either back on in Settings. The built-in browser is the default engine again; CamouBrowser runs only if you pick it in Settings. App download needed.'],
@@ -148,7 +149,7 @@ function metaOf(t) {
 }
 const hostOfTask = t => metaOf(t).host;
 if (!S.opts.shop) S.opts.shop = { country: typeof S.opts.region === 'string' ? S.opts.region : '', zip: '', cur: '' }; // 3.0: one place for country, postcode, currency
-const NK = { stock: 'Restock and availability', price: 'Price changes', need: 'Needs you (robot checks, sign-in, holds)', fail: 'Task failures', network: 'Network problems', crash: 'Browser crashes', integration: 'Retailer integration problems' };
+const NK = { drop: 'Drop alerts (X)', stock: 'Restock and availability', price: 'Price changes', need: 'Needs you (robot checks, sign-in, holds)', fail: 'Task failures', network: 'Network problems', crash: 'Browser crashes', integration: 'Retailer integration problems' };
 const nkOn = k => S.opts.nk[k] !== false && !(k === 'integration' && S.opts.nk[k] == null); // integration notices are quiet unless switched on
 // Keeps sign-in tokens, emails and card-like numbers out of logs, notifications and reports.
 function redact(x) {
@@ -1586,8 +1587,8 @@ function mainRows(T, st, pr, ctl) {
       <td><span class="pill ${sk}">${esc(sl)}</span></td>
       <td>${esc(priceTxt(t))}</td>
       <td class="sub">${ago(s.at)}</td>
-      <td title="${esc(l)}"><span class="pill ${k}">${esc(l)}</span></td>
-      <td><span class="acts">${ctl(t)}<button class="ghost" data-r="re">Refresh</button><button class="ghost" data-r="edit">Edit</button></span></td></tr>`;
+      <td><span class="pill ${k}" title="${esc(l)}">${esc(l)}</span></td>
+      <td><span class="acts">${ctl(t)}<button data-r="re" title="Reload this task now">Refresh</button><button class="more" data-r="more" title="More actions" aria-label="More actions for ${esc(t.name)}" aria-haspopup="menu">⋯</button></span></td></tr>`;
   }).join('');
 }
 ['fSearch', 'fRetailer', 'fStatus'].forEach(id => { $(id).oninput = draw; });
@@ -1674,9 +1675,9 @@ function paintInner() {
       <td><b>${esc(t.name)}</b>${pr(t)}${t.mode === 'assist' ? ` <span class="tag">${esc(full ? assistSummary(t) : 'Assisted')}</span>` : ''}${s.title ? `<div class="sub">${esc(s.title)}</div>` : ''}</td>
       <td>${esc(host(s.live || t.url) || '—')}</td>
       ${full ? `<td><select class="wsel" data-r="wallet" aria-label="Checkout profile for ${esc(t.name)}">${walletOpts(t.wallet)}</select></td>` : ''}
-      <td><span class="pill ${k}">${esc(l)}</span></td>
+      <td><span class="pill ${k}" title="${esc(l)}">${esc(l)}</span></td>
       ${full ? `<td class="sub">${t.last ? `<span class="pill ${stockTxt(t)[0]}">${esc(stockTxt(t)[1])}</span> ${esc(priceTxt(t))}` : '—'}</td><td class="sub">${ago(s.at)}</td><td class="sub">${every(t.every)}</td>` : ''}
-      <td><span class="acts">${s.captcha ? '<button data-r="open">Solve</button>' : `${full ? `<button data-r="peek">${S.peekId === t.id ? 'Hide preview' : 'Preview'}</button>` : ''}<button data-r="open">Expand</button>`}${full ? `<button data-r="edit">Edit</button>${ctl(t)}` : ''}${full ? (t.mode === 'assist' ? '<button data-r="assist">Settings</button>' : '<button data-r="assist" title="Turn on keywords, queue waiting, watching and auto-fill">Make assisted</button>') : ''}<button class="ghost" data-r="re">Refresh</button><button class="x ghost" data-r="del" title="Close and delete this task">Close</button></span></td>
+      <td><span class="acts">${s.captcha ? '<button class="primary" data-r="open">Solve</button>' : ''}${full ? ctl(t) : ''}<button data-r="re" title="Reload this task now">Refresh</button><button class="more" data-r="more" title="More actions" aria-label="More actions for ${esc(t.name)}" aria-haspopup="menu">⋯</button></span></td>
     </tr>${S.peekId === t.id ? `<tr class="peekrow"><td colspan="8"><div class="peekbar"><span class="sub">Live preview of ${esc(t.name)}, still running. Page scale</span>
       <select data-peek="scale" aria-label="Preview page scale">${[['fit', 'Fit page'], ['1', '100%'], ['0.75', '75%'], ['0.5', '50%'], ['0.33', '33%']].map(([v, l]) => `<option value="${v}" ${String(S.opts.peekScale) === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
       <select data-peek="size" aria-label="Preview size">${[['320', 'Small'], ['460', 'Medium'], ['640', 'Large']].map(([v, l]) => `<option value="${v}" ${String(S.opts.peekH || 460) === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
@@ -1686,7 +1687,7 @@ function paintInner() {
   const none = `<tr><td colspan="7" class="empty">No tasks yet. Add one with + New task.</td></tr>`;
   const MT = T.filter(t => t.mode !== 'assist').sort(byPrio), A = T.filter(t => t.mode === 'assist').sort(byPrio);
   const G = [...new Set(T.map(t => t.group))];
-  const groupsHtml = (TT, title, lead) => `<div class="secthead"><h2 class="sect">${title}</h2>${title.startsWith('Assisted') && TT.length ? `<button class="primary" data-g="start" data-group="*">Start all assisted</button><button data-g="stop" data-group="*">Stop all assisted</button>` : ''}</div><p class="lead">${lead}</p>` + (TT.length ? [...new Set(TT.map(t => t.group))].map(g => { const ts = TT.filter(t => t.group === g); return `<div class="box group"><div class="ghead"><h2>${esc(g)}</h2><span class="sub">${ts.length} task${ts.length === 1 ? '' : 's'}</span>${ts[0].mode === 'assist' ? `<button class="primary" data-g="start" data-group="${esc(g)}">Start all</button><button data-g="stop" data-group="${esc(g)}">Stop all</button>` : ''}<button data-g="grid" data-group="${esc(g)}">View in grid</button><button data-g="cookies" data-group="${esc(g)}">Import cookies</button></div><table class="tbl full"><thead><tr><th>Task</th><th>Site</th><th>Checkout profile</th><th>Status</th><th>Stock · price</th><th>Last loaded</th><th>Refresh</th><th><span class="sr">Actions</span></th></tr></thead><tbody>${ts.map(t => row(t, true)).join('')}</tbody></table></div>`; }).join('') : `<div class="box"><p class="empty">None yet.</p></div>`);
+  const groupsHtml = (TT, title, lead) => `<div class="secthead"><h2 class="sect">${title}</h2>${title.startsWith('Assisted') && TT.length ? `<button class="primary" data-g="start" data-group="*">Start all assisted</button><button data-g="stop" data-group="*">Stop all assisted</button>` : ''}</div><p class="lead">${lead}</p>` + (TT.length ? [...new Set(TT.map(t => t.group))].map(g => { const ts = TT.filter(t => t.group === g); return `<div class="box group"><div class="ghead"><h2>${esc(g)}</h2><span class="sub">${ts.length} task${ts.length === 1 ? '' : 's'}</span>${ts[0].mode === 'assist' ? `<button class="primary" data-g="start" data-group="${esc(g)}">Start all</button><button data-g="stop" data-group="${esc(g)}">Stop all</button>` : ''}<button data-g="grid" data-group="${esc(g)}">View in grid</button><button data-g="cookies" data-group="${esc(g)}">Import cookies</button></div><table class="tbl full grp9"><thead><tr><th>Task</th><th>Site</th><th>Checkout profile</th><th>Status</th><th>Stock · price</th><th>Last loaded</th><th>Refresh</th><th><span class="sr">Actions</span></th></tr></thead><tbody>${ts.map(t => row(t, true)).join('')}</tbody></table></div>`; }).join('') : `<div class="box"><p class="empty">None yet.</p></div>`);
   if (page === 'tasks') setHtml($('groups'), groupsHtml(MT, 'Manual tasks', 'You drive these. Same controls as always.')
     + groupsHtml(A, 'Assisted tasks', 'These start on time, watch pages, wait in queues, clear cookie and region pop-ups, and fill forms for you. They stop and alert you for robot checks, and you place every order yourself.'));
   setHtml($('groupList'), G.map(g => `<option value="${esc(g)}">`).join(''));
@@ -1714,7 +1715,7 @@ function paintInner() {
   }
   if (page === 'captcha') $('ivList').innerHTML = IVH.length ? IVH.slice(0, 50).map(x => `<li><time>${new Date(x.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</time><span class="pill warn">${esc(IVK[x.kind] || x.kind)}</span><span><b>${esc(x.task)}</b> ${esc(x.why)}${x.done ? ` · resumed after ${M.dur((x.done - x.at) / 1000)}` : x.cleared ? ' · done, waiting for Resume' : ' · waiting for you'}</span></li>`).join('') : '<li class="empty">No interventions yet.</li>';
   if (page === 'captcha') $('capList').innerHTML = need.length ? need.map(t => `<div class="capitem"><b>${esc(t.name)}</b><span class="why">${esc(rt[t.id]?.hold ? label(t)[1] : st(t).need || st(t).captcha)} on ${esc(host(st(t).live || t.url))}</span><span class="acts"><button data-id="${esc(t.id)}">${st(t).need || rt[t.id]?.hold ? 'Open' : 'Solve'}</button>${rt[t.id]?.hold ? `<button data-unhold="${esc(t.id)}">Resume</button>` : ''}<button class="ghost" data-g="grid" data-group="${esc(t.group)}" title="Show this group in Grid">Grid</button></span></div>`).join('') : '<p class="empty">Nothing needs you right now. CAPTCHAs, robot checks, and Assisted task alerts (in stock, through the queue, page changed, checkout ready) show up here.</p>';
-  if (page === 'profiles') $('profRows').innerHTML = T.length ? T.map(t => `<tr data-id="${esc(t.id)}"><td><b>${esc(t.name)}</b><div class="sub">Own cookies, logins and storage</div></td><td>${esc(host(st(t).live || t.url) || '—')}</td><td class="sub">${st(t).signin ? 'Showing a sign-in page' : rt[t.id]?.cookies == null ? '…' : rt[t.id].cookies ? rt[t.id].cookies + (rt[t.id].cookies === 1 ? ' cookie saved' : ' cookies saved') : 'No cookies yet'}</td><td class="sub">${!API.saveSession ? 'Needs app 2.3' : rt[t.id]?.snap ? 'Saved ' + new Date(rt[t.id].snap.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'None'}</td><td><span class="pill ${label(t)[0]}">${esc(label(t)[1])}</span></td><td class="sub">${ago(st(t).at)}</td><td><span class="acts"><button data-r="open">Open</button><button class="ghost" data-r="re">Reload</button>${API.saveSession ? `<button data-r="ssave" title="Keep an encrypted copy of this task's cookies">Save state</button><button data-r="srestore" ${rt[t.id]?.snap ? '' : 'disabled'} title="Put the saved cookies back into this task">Restore</button>` : ''}<button class="x" data-r="wipe">Clear profile</button></span></td></tr>`).join('') : none;
+  if (page === 'profiles') $('profRows').innerHTML = T.length ? T.map(t => `<tr data-id="${esc(t.id)}"><td><b>${esc(t.name)}</b><div class="sub">Own cookies, logins and storage</div></td><td>${esc(host(st(t).live || t.url) || '—')}</td><td class="sub">${st(t).signin ? 'Showing a sign-in page' : rt[t.id]?.cookies == null ? '…' : rt[t.id].cookies ? rt[t.id].cookies + (rt[t.id].cookies === 1 ? ' cookie saved' : ' cookies saved') : 'No cookies yet'}</td><td class="sub">${!API.saveSession ? 'Needs app 2.3' : rt[t.id]?.snap ? 'Saved ' + new Date(rt[t.id].snap.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'None'}</td><td><span class="pill ${label(t)[0]}" title="${esc(label(t)[1])}">${esc(label(t)[1])}</span></td><td class="sub">${ago(st(t).at)}</td><td><span class="acts"><button data-r="open">Open</button>${API.saveSession ? `<button data-r="ssave" title="Keep an encrypted copy of this task's cookies">Save state</button>${rt[t.id]?.snap ? '<button data-r="srestore" title="Put the saved cookies back into this task">Restore</button>' : ''}` : ''}<button class="more" data-r="more" title="More actions" aria-label="More actions for ${esc(t.name)}" aria-haspopup="menu">⋯</button></span></td></tr>`).join('') : none;
   if (!tplRen) drawTpl();
   for (const t of T) { const sel = rt[t.id]?.el.querySelector('.wsel'); if (sel && document.activeElement !== sel) setHtml(sel, walletOpts(t.wallet)); }
   if (page === 'profiles') { drawWallets(); drawLogins(); }
@@ -1730,7 +1731,7 @@ async function profInfo() {
 }
 
 // ---------- dashboard ----------
-const NOTE_ICON = { stock: 'ok', price: 'ok', need: 'warn', fail: 'bad', network: 'bad', crash: 'bad', integration: 'warn' };
+const NOTE_ICON = { drop: 'warn', stock: 'ok', price: 'ok', need: 'warn', fail: 'bad', network: 'bad', crash: 'bad', integration: 'warn' };
 const noteLi = n => `<li data-note="${esc(n.id)}" data-at="${n.at}" class="${n.read ? 'read' : 'unread'}" tabindex="0" role="button" title="Open this task's details"><time>${time(n.last || n.at)}</time><span class="pill ${NOTE_ICON[n.kind] || ''}">${esc((NK[n.kind] || n.kind || '').split(' ')[0])}</span><span>${n.task ? `<b>${esc(n.task)}</b> ` : ''}${esc(n.text)}${n.n > 1 ? ` <span class="sub">×${n.n}</span>` : ''}</span>${noteUrl(n) ? `<button type="button" class="ncopy" data-ncopy="${esc(noteUrl(n))}" title="${esc(noteUrl(n))}">Copy link</button>` : ''}</li>`;
 // The product link a notification is about: saved with it, or (older ones) the task's current page
 function noteUrl(n) { if (n.url) return n.url; const t = n.id && S.tasks.find(x => x.id === n.id); const u = t && (rt[t.id]?.st.live || t.url); return /^https?:/.test(u || '') ? u : ''; }
@@ -1791,10 +1792,10 @@ $('notesRead').onclick = () => { NOTES.forEach(n => { n.read = true; }); saveNot
 function drawRetailers() {
   if (document.activeElement?.closest('#rsRows')) return;
   $('rsRows').innerHTML = MSR.RETAILERS.map(x => { const o = S.opts.rset[x.id] || {}, h = RH[x.id], me = Math.max(x.minEvery, +(o.minEvery ?? x.minEvery) || 0);
-    return `<tr data-rs="${esc(x.id)}"><td><b>${esc(x.name)}</b><div class="sub">${esc(x.hosts.join(', ') || 'detected from the page')}</div></td><td class="sub">Dedicated · tested on simulated pages</td>
+    return `<tr data-rs="${esc(x.id)}"><td><b>${esc(x.name)}</b><div class="sub">${esc(x.hosts.join(', ') || 'detected from the page')}</div></td><td class="sub" title="Dedicated integration, tested on simulated pages">Dedicated</td>
     <td><select data-rsk="minEvery" aria-label="Minimum interval for ${esc(x.name)}">${[[x.minEvery, every(x.minEvery) + ' (default)'], [15, '15s'], [30, '30s'], [60, '1m'], [120, '2m'], [300, '5m']].filter((v, i, a) => a.findIndex(y => y[0] === v[0]) === i && v[0] >= x.minEvery).map(([v, l]) => `<option value="${v}" ${me === v ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
     ${paceCells(x.name, o, x.pace)}
-    <td class="sub">${x.sessions ? `Site limits sessions per shopper (about ${x.sessions}). The app warns above that, never blocks your own tasks; a duplicate that only shares a check stays closed on an alert once that many are open.` : '—'}</td>
+    <td class="sub">${x.sessions ? `<span title="Site limits sessions per shopper (about ${x.sessions}). The app warns above that, never blocks your own tasks; a duplicate that only shares a check stays closed on an alert once that many are open.">About ${x.sessions} per shopper ⓘ</span>` : '—'}</td>
     <td>${h ? `<span class="pill ${h.last === 'ok' ? 'ok' : h.last === 'fallback' ? 'warn' : 'bad'}">${h.last === 'ok' ? 'Working' : h.last === 'fallback' ? 'Layout changed' : 'No product found'}</span>` : '<span class="sub">not used yet</span>'}</td>
     <td><label class="toggle"><input type="checkbox" data-rsk="on" ${o.off ? '' : 'checked'}> On</label></td></tr>`; }).join('') + otherSiteRows();
 }
@@ -2656,6 +2657,27 @@ ctxEl.addEventListener('click', e => { const b = e.target.closest('[data-ctx]');
 document.addEventListener('mousedown', e => { if (!ctxEl.contains(e.target)) ctxEl.hidden = true; }, true);
 document.addEventListener('keydown', e => { if (e.key === 'Escape') ctxEl.hidden = true; });
 window.addEventListener('blur', () => { if (!ctxActs.length) return; ctxEl.hidden = true; });
+// Row "⋯" menu: the less-used task actions, so a row never runs past the window.
+function rowMenu(t, btn) {
+  const r = btn.getBoundingClientRect(), x = Math.max(4, Math.min(r.right - 220, innerWidth - 228)), y = r.bottom + 4 + 280 > innerHeight ? Math.max(4, r.top - 284) : r.bottom + 4;
+  ctxActs = [
+    ['Open full screen', () => openTask(t.id)],
+    ['Details and history', () => openHist(t)],
+    [S.peekId === t.id ? 'Hide preview' : 'Preview in the list', () => peek(t.id)],
+    ['Edit…', () => editTask(t)],
+    [t.mode === 'assist' ? 'Assisted settings…' : 'Make assisted…', () => editAssist(t)],
+    ['Warm up…', () => openWarm([t])],
+    ['Delete task', () => remove(t)]
+  ];
+  ctxEl.innerHTML = `<div class="ctxlink" title="${esc(t.name)}">${esc(t.name)}</div>` + ctxActs.map(([l], i) => `<button type="button" role="menuitem" data-ctx="${i}"${l === 'Delete task' ? ' class="danger"' : ''}>${esc(l)}</button>`).join('');
+  ctxEl.style.cssText = `left:${x}px;top:${y}px`; ctxEl.hidden = false; clearTimeout(flash.t); ctxEl.querySelector('button')?.focus();
+}
+function profMenu(t, btn) {
+  const r = btn.getBoundingClientRect(), x = Math.max(4, Math.min(r.right - 220, innerWidth - 228)), y = r.bottom + 4 + 140 > innerHeight ? Math.max(4, r.top - 144) : r.bottom + 4;
+  ctxActs = [['Reload', () => refresh(t)], ['Warm up…', () => openWarm([t])], ['Clear profile…', () => wipeProfile(t)]];
+  ctxEl.innerHTML = `<div class="ctxlink" title="${esc(t.name)}">${esc(t.name)}</div>` + ctxActs.map(([l], i) => `<button type="button" role="menuitem" data-ctx="${i}"${l.startsWith('Clear') ? ' class="danger"' : ''}>${esc(l)}</button>`).join('');
+  ctxEl.style.cssText = `left:${x}px;top:${y}px`; ctxEl.hidden = false; clearTimeout(flash.t); ctxEl.querySelector('button')?.focus();
+}
 window.msmCtx = (id, params) => { const w = document.querySelector(`#pane-${id} webview, #pane-${id} .camouview`); if (w) webMenu(w, params); }; // for tests
 
 const clean = l => /^https?:\/\/t\.co\//.test(l.href) && /[a-z0-9-]+\.[a-z]/i.test(l.label) ? (/^https?:/.test(l.label) ? l.label : 'https://' + l.label).replace(/…$/, '') : l.href;
@@ -2689,23 +2711,204 @@ $('sendList').addEventListener('change', e => {
 $('sendNew').oninput = sendWarn;
 $('sendForm').onsubmit = e => {
   if (e.submitter?.value === 'cancel' || !sendCtx) return;
-  const p = sendPlan(), names = []; S.opts.lastLink = sendCtx.url;
-  const queueFind = $('sendAssist')?.checked !== false, burst = $('sendBurst')?.checked !== false;
+  const p = sendPlan();
+  sendLink(sendCtx.url, { ids: p.ids, fresh: p.fresh, queueFind: $('sendAssist')?.checked !== false, burst: $('sendBurst')?.checked !== false });
+  sendCtx = null;
+};
+// sendLink: open ONE link in existing tasks (ids) and/or N new tasks (fresh). Used by the Send dialog, the Drop alerts
+// buttons and auto-open. burst = all together (skips per-site pacing; cool-downs and Retry-After still apply).
+// queueFind = the task becomes Assisted on the link (waits in the queue, then finds the product). group = new tasks' group.
+function sendLink(url, o) {
+  const { ids = [], fresh = 0, queueFind = false, burst = true, group = 'Links', name } = o || {};
+  if (!/^https?:/.test(url || '')) return { names: [], skipped: [] };
+  const site = host(url), names = [], skipped = []; S.opts.lastLink = url;
   (burst ? together : f => f())(() => {
-  const skipped = [];
-  for (const id of p.ids) { const t = S.tasks.find(x => x.id === id); if (!t) continue;
-    if (!queueFind && t.paused) { skipped.push(t.name); continue; } // a paused task is not loaded by a bulk action (deferred or not), so the link is not "sent" to it: Resume it first. (With the queue/find option the link wakes the task up, see armLinkTask.)
-    const old = t.url;
-    if (queueFind) armLinkTask(t, sendCtx.url); else { t.url = sendCtx.url; if (rt[t.id]) rt[t.id].st.live = ''; }
-    if (rt[t.id]) addressMoved(t, old);
-    if (rt[t.id]?.deferred) materializeTask(t, 'link received', true); else gate(t, () => load(t, true), true); names.push(t.name); } // together (burst) unless unticked; waits out cool-downs and Retry-After either way
+    for (const id of ids) { const t = S.tasks.find(x => x.id === id); if (!t) continue;
+      if (!queueFind && t.paused) { skipped.push(t.name); continue; } // a paused task is not loaded by a bulk action (deferred or not), so the link is not "sent" to it: Resume it first. (With the queue/find option the link wakes the task up, see armLinkTask.)
+      const old = t.url;
+      if (queueFind) armLinkTask(t, url); else { t.url = url; if (rt[t.id]) rt[t.id].st.live = ''; }
+      if (rt[t.id]) addressMoved(t, old);
+      if (rt[t.id]?.deferred) materializeTask(t, 'link received', true); else gate(t, () => load(t, true), true); names.push(t.name); }
+    for (let i = 0; i < Math.min(500, fresh); i++) { const t = add((name || site || 'Link') + ' link', url, 0, group, queueFind ? 'assist' : undefined); if (t) { if (queueFind) armLinkTask(t, url); names.push(t.name); } }
+  });
   if (skipped.length) log(null, `Link not sent to ${skipped.length} paused task${skipped.length === 1 ? '' : 's'} (${skipped.slice(0, 5).join(', ')}${skipped.length > 5 ? '…' : ''}): resume ${skipped.length === 1 ? 'it' : 'them'} first`, true);
-  for (let i = 0; i < p.fresh; i++) { const t = add((p.site || 'Link') + ' link', sendCtx.url, 0, 'Links', queueFind ? 'assist' : undefined); if (t) { if (queueFind) armLinkTask(t, sendCtx.url); names.push(t.name); } }
-  }); // burst: every task reaches the site together (no per-site pacing queue); cool-downs and Retry-After still apply
   save();
   if (names.length) log(null, `Sent a link to ${names.length} task${names.length === 1 ? '' : 's'}`);
-  draw(); sendCtx = null;
-};
+  draw(); return { names, skipped };
+}
+
+// ---------- Paste links (3.6.3): many links -> many tasks at once ----------
+// Takes any pasted text, finds every link in it (bare "site.com/path" too), and makes "tasks per link" tasks for each,
+// all created and opened together (one burst through sendLink), each with its own profile.
+function linksIn(text) {
+  const out = [], seen = new Set();
+  for (const raw of String(text || '').split(/[\s<>"'()[\]{},]+/)) {
+    let u = raw.trim().replace(/[.,;:!?…]+$/, ''); if (!u) continue;
+    if (!/^https?:\/\//i.test(u)) { if (!/^(www\.)?[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}(\/\S*)?$/i.test(u) || /@/.test(u)) continue; u = 'https://' + u; }
+    try { const x = new URL(u); if (!/^https?:$/.test(x.protocol)) continue; u = x.href; } catch (e) { continue; }
+    if (!seen.has(u)) { seen.add(u); out.push(u); }
+  }
+  return out;
+}
+function pasteMsgUpd() { const L = linksIn($('pasteText').value), per = Math.max(1, Math.min(200, +$('pastePer').value || 1));
+  $('pasteMsg').textContent = !L.length ? 'No links found yet.' : `${L.length} link${L.length === 1 ? '' : 's'} × ${per} = ${L.length * per} task${L.length * per === 1 ? '' : 's'}, opened all at once.` + (L.length * per > 200 ? ' That is a lot of browsers: check Settings → Performance → Browsers open at once.' : ''); }
+$('pasteBtn').onclick = async () => { $('pasteText').value = ''; try { const c = await navigator.clipboard.readText(); if (linksIn(c).length) $('pasteText').value = c; } catch (e) {} pasteMsgUpd(); $('pasteDlg').showModal(); $('pasteText').focus(); };
+['pasteText', 'pastePer'].forEach(id => { $(id).oninput = pasteMsgUpd; });
+$('pasteForm').onsubmit = e => { if (e.submitter?.value === 'cancel') return; const L = linksIn($('pasteText').value); if (!L.length) { e.preventDefault(); pasteMsgUpd(); return; }
+  pasteLinks(L, Math.max(1, Math.min(200, +$('pastePer').value || 1)), ($('pasteGroup').value || 'Links').trim().slice(0, 40) || 'Links', !!$('pasteQueue').checked); };
+function pasteLinks(L, per, group, queueFind) {
+  let n = 0; together(() => { for (const u of L) n += sendLink(u, { fresh: per, group, queueFind, name: host(u) || 'Link' }).names.length; });
+  log(null, `Pasted ${L.length} link${L.length === 1 ? '' : 's'}: made ${n} task${n === 1 ? '' : 's'} in ${group}`); return n;
+}
+window.msmPaste = (text, per, group, queueFind) => pasteLinks(linksIn(text), per || 1, group || 'Links', !!queueFind); // for tests
+
+// ---------- Drop alerts: watch X accounts (3.6.3, back from 3.3 and faster) ----------
+// One X window with its own profile (persist:task-xfeed: sign in there once) checks the accounts in turn and reads the
+// newest posts. A new post with a link (matching your words/sites, if set) is listed with Copy / Open in tasks, goes to
+// Notifications, and can open in a group of tasks or in N new tasks at once (sendLink, a burst). Posts already there when
+// an account is first checked, and pinned posts, are never alerts. The app only reads the pages you could read yourself.
+S.opts.xw = Object.assign({ on: false, accounts: [], every: 30, words: '', sites: '', auto: 'off', group: '', count: 10, queueFind: false }, S.opts.xw || {});
+const XW = S.opts.xw;
+let xwReady = null, xwWv = null, xwItems = JSON.parse(localStorage.getItem('xwItems') || '[]'), xwSeen = new Set(JSON.parse(localStorage.getItem('xwSeen') || '[]')), xwIdx = 0, xwT = 0, xwBusy = false, xwLast = {};
+const xwPrimed = new Set(JSON.parse(localStorage.getItem('xwPrimed') || '[]'));
+const xwUrl = a => /^https?:\/\//.test(a) ? a : 'https://x.com/' + a.replace(/^@/, '');
+const xwName = a => /^https?:\/\//.test(a) ? a.replace(/^https?:\/\/[^/]+\//, '') || a : '@' + a;
+const XW_MIN_GAP = 3000; // at least 3s between page loads in the X window (a page has to load and draw its posts)
+function xwView() {
+  if (xwWv) return xwWv;
+  xwWv = newWebview('persist:task-xfeed', 'feedwv');
+  xwWv.src = xwUrl(XW.accounts[0] || 'home');
+  xwReady = new Promise(res => { const ok = () => { xwWv.removeEventListener('dom-ready', ok); res(true); }; xwWv.addEventListener('dom-ready', ok); setTimeout(() => res(false), 20000); }); // a webview can't navigate before its first dom-ready
+  xwWv.addEventListener('context-menu', e => webMenu(xwWv, e.params));
+  document.body.appendChild(xwWv); placeX(); return xwWv;
+}
+function placeX() {
+  if (!xwWv) return;
+  const h = $('xwHost'), on = page === 'alerts' && h && !S.openId;
+  if (!on) { xwWv.style.cssText = 'position:fixed;left:-30000px;top:0;width:1100px;height:900px'; return; }
+  const r = h.getBoundingClientRect(), c = $('content').getBoundingClientRect(), top = c.top + $('top').offsetHeight;
+  xwWv.style.cssText = `position:fixed;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;z-index:3;border-radius:10px;clip-path:inset(${Math.max(0, top - r.top)}px 0 ${Math.max(0, r.bottom - c.bottom)}px 0)`;
+}
+function readPosts() { // runs in the X page
+  const out = [];
+  for (const art of document.querySelectorAll('article')) {
+    const st = [...art.querySelectorAll('a[href*="/status/"]')].map(a => a.href.match(/\/status\/(\d+)/)).find(Boolean);
+    if (!st) continue;
+    const textEl = art.querySelector('[data-testid="tweetText"]') || art;
+    const links = [...art.querySelectorAll('a[href]')].map(a => ({ href: a.href, label: (a.innerText || '').trim() }))
+      .filter(l => /^https?:/.test(l.href) && !/^https?:\/\/(www\.)?(x|twitter)\.com\//.test(l.href) && !/^https?:\/\/(pbs|video|abs)\.twimg\.com/.test(l.href) && (() => { try { return new URL(l.href).host !== location.host; } catch (e) { return false; } })()); // links back to X itself (profiles, hashtags, the post) are not drop links
+    out.push({ id: st[1], text: (textEl.innerText || '').trim().slice(0, 500), time: art.querySelector('time')?.getAttribute('datetime') || '', links, pinned: /pinned/i.test((art.innerText || '').slice(0, 60)) });
+  }
+  return out;
+}
+const xwGap = () => Math.max(XW_MIN_GAP, Math.max(5, +XW.every || 30) * 1000 / Math.max(1, XW.accounts.length));
+function xwSchedule(ms) { clearTimeout(xwT); if (XW.on && XW.accounts.length) xwT = setTimeout(pollX, ms ?? xwGap()); }
+async function pollX(now) {
+  clearTimeout(xwT);
+  if ((!XW.on && !now) || !XW.accounts.length || xwBusy) return xwSchedule();
+  xwBusy = true;
+  const acct = XW.accounts[xwIdx % XW.accounts.length]; xwIdx++;
+  const w = xwView(), t0 = Date.now();
+  try {
+    const fresh = xwReady && !xwReady.done; if (xwReady) { await xwReady; xwReady.done = true; }
+    if (!(fresh && xwUrl(acct) === xwUrl(XW.accounts[0] || 'home'))) // the first load already opened the first account
+      await new Promise(res => { const done = () => { w.removeEventListener('dom-ready', done); clearTimeout(to); res(); }; const to = setTimeout(done, 15000); w.addEventListener('dom-ready', done); w.loadURL(xwUrl(acct)).catch(() => {}); });
+    // Posts draw in after the page loads: read as soon as they appear (up to 8s), not after a fixed wait.
+    let posts = []; const end = Date.now() + 8000;
+    while (Date.now() < end) { posts = (await w.executeJavaScript(`(${readPosts.toString()})()`).catch(() => [])) || []; if (posts.length) break; await new Promise(r => setTimeout(r, 300)); }
+    xwLast[acct] = { at: Date.now(), n: posts.length, ms: Date.now() - t0 };
+    $('xwStatus').textContent = posts.length ? `Checked ${xwName(acct)} at ${time(Date.now())}: ${posts.length} posts (${((Date.now() - t0) / 1000).toFixed(1)}s)` : `Checked ${xwName(acct)} at ${time(Date.now())}: no posts readable. If X asks you to sign in, do it in the X window.`;
+    const first = !xwPrimed.has(acct); xwPrimed.add(acct);
+    for (const p of posts.reverse()) {
+      if (xwSeen.has(p.id)) continue;
+      xwSeen.add(p.id);
+      if (first || p.pinned) continue; // already there when watching started: not an alert
+      onPost(acct, p);
+    }
+    localStorage.setItem('xwSeen', JSON.stringify([...xwSeen].slice(-2000))); localStorage.setItem('xwPrimed', JSON.stringify([...xwPrimed]));
+  } catch (e) { $('xwStatus').textContent = 'Could not read X just now; trying again.'; }
+  xwBusy = false; drawX(); xwSchedule(Math.max(500, xwGap() - (Date.now() - t0)));
+}
+function xwMatch(p) {
+  const words = String(XW.words || '').split(',').map(w => w.trim().toLowerCase()).filter(Boolean), sites = String(XW.sites || '').split(',').map(w => w.trim().toLowerCase().replace(/^www\./, '')).filter(Boolean);
+  const txt = (p.text + ' ' + p.links.map(l => l.label).join(' ')).toLowerCase();
+  const word = !words.length || words.some(w => txt.includes(w));
+  const link = p.links.find(l => !sites.length || sites.some(s => (l.label + ' ' + l.href).toLowerCase().includes(s)));
+  return { hit: !!(word && link), link: link ? clean(link) : '' };
+}
+function onPost(acct, p) {
+  const m = xwMatch(p);
+  const item = { id: p.id, at: Date.now(), posted: p.time, acct, text: p.text, links: p.links.map(l => clean(l)), link: m.link, hit: m.hit };
+  xwItems.unshift(item); xwItems.length = Math.min(xwItems.length, 100); saveX();
+  if (!item.hit) return drawX();
+  NOTES.unshift({ at: Date.now(), id: '', task: xwName(acct), text: 'Drop alert: ' + p.text.slice(0, 160), kind: 'drop', read: false, url: item.link }); NOTES.length = Math.min(NOTES.length, 300); saveNotes();
+  log(null, `Drop alert from ${xwName(acct)}: ${p.text.slice(0, 80)}`, true);
+  if (S.opts.sound && nkOn('drop')) { try { actx = actx || new AudioContext(); const o = actx.createOscillator(), g = actx.createGain(); o.frequency.value = 660; g.gain.value = .1; o.connect(g).connect(actx.destination); o.start(); o.stop(actx.currentTime + .4); } catch (e) {} }
+  if (S.opts.notify && nkOn('drop')) { try { new Notification('Drop alert from ' + xwName(acct), { body: p.text.slice(0, 140) }); } catch (e) {} }
+  if (XW.auto !== 'off') item.task = xwOpen(item.link);
+  saveX(); drawX(); draw();
+}
+// Auto-open: the link goes to every task in the chosen group, or to N new tasks, all at once (sendLink burst).
+function xwOpen(url) {
+  if (!url) return '';
+  if (XW.auto === 'group') {
+    const ids = S.tasks.filter(t => t.group === XW.group && (XW.queueFind || !t.paused)).map(t => t.id);
+    if (!ids.length) { log(null, `Drop alert link not opened: group "${XW.group || '—'}" has no running tasks`, true); return ''; }
+    const r = sendLink(url, { ids, queueFind: XW.queueFind }); return r.names.length ? `${r.names.length} task${r.names.length === 1 ? '' : 's'} in ${XW.group}` : '';
+  }
+  if (XW.auto === 'new') { const r = sendLink(url, { fresh: Math.max(1, Math.min(200, +XW.count || 1)), queueFind: XW.queueFind, group: 'Alerts', name: (host(url) || 'Drop') + ' alert' }); return r.names.length ? `${r.names.length} new task${r.names.length === 1 ? '' : 's'}` : ''; }
+  return '';
+}
+const saveX = () => { try { localStorage.setItem('xwItems', JSON.stringify(xwItems.slice(0, 100))); } catch (e) {} };
+function drawX() {
+  if (!$('xwList')) return;
+  $('xwOn').checked = !!XW.on;
+  setHtml($('xwAccts'), XW.accounts.length ? XW.accounts.map((a, i) => `<span class="chip" title="${xwLast[a] ? `Last checked ${time(xwLast[a].at)}, ${xwLast[a].n} posts` : 'Not checked yet'}">${esc(xwName(a))}<button type="button" data-xwdel="${i}" title="Remove" aria-label="Remove ${esc(a)}">×</button></span>`).join('') : '<span class="sub">No accounts yet.</span>');
+  if (document.activeElement !== $('xwEvery')) $('xwEvery').value = String(XW.every);
+  if (document.activeElement !== $('xwWords')) $('xwWords').value = XW.words;
+  if (document.activeElement !== $('xwSites')) $('xwSites').value = XW.sites;
+  $('xwAuto').value = XW.auto; $('xwQueue').checked = !!XW.queueFind;
+  if (document.activeElement !== $('xwCount')) $('xwCount').value = String(XW.count);
+  const G = [...new Set(S.tasks.map(t => t.group).filter(Boolean))];
+  setHtml($('xwGroup'), (G.length ? '' : '<option value="">No groups yet</option>') + G.map(g => `<option value="${esc(g)}">${esc(g)} (${S.tasks.filter(t => t.group === g).length})</option>`).join(''));
+  if (XW.group && G.includes(XW.group)) $('xwGroup').value = XW.group; else if (G.length && !G.includes(XW.group)) { XW.group = G[0]; $('xwGroup').value = G[0]; }
+  $('xwGroupL').hidden = XW.auto !== 'group'; $('xwCountL').hidden = XW.auto !== 'new';
+  const A = XW.accounts.length, eff = A ? Math.max(+XW.every || 30, A * XW_MIN_GAP / 1000) : 0;
+  $('xwPace').textContent = !A ? '' : `${A} account${A === 1 ? '' : 's'}: one page load every ${(xwGap() / 1000).toFixed(1)}s, so each account is checked about every ${eff < 60 ? Math.round(eff) + 's' : M.dur(eff)}.` + (eff > (+XW.every || 30) + 0.5 ? ' (Many accounts: add fewer or pick a slower refresh to keep to your setting.)' : '') + ((+XW.every || 30) < 15 ? ' Very fast refreshes can get your X account rate-limited.' : '');
+  setHtml($('xwList'), xwItems.length ? xwItems.map((i, n) => `<li class="${i.hit ? 'hit' : ''}" data-xi="${n}">
+    <div class="fhead"><b>${esc(xwName(i.acct))}</b><time title="When the app saw it">${time(i.at)}</time>${i.posted ? `<span class="sub">posted ${time(Date.parse(i.posted))}</span>` : ''}${i.hit ? '<span class="pill warn">Drop alert</span>' : ''}${i.task ? `<span class="pill ok">Opened in ${esc(i.task)}</span>` : ''}</div>
+    <div class="ftext">${esc(i.text)}</div>
+    ${(i.links || []).map((l, k) => `<div class="flink"><input readonly value="${esc(l)}" aria-label="Link (click to copy)" title="Click to copy" data-xcopy="${k}"><button type="button" data-xcopy="${k}">Copy</button><button type="button" data-xmanual="${k}" title="Make one task on this link and open it">Open as task</button><button type="button" class="primary" data-xsend="${k}" title="Choose tasks (or new ones) and open the link in all of them at once">Open in tasks…</button></div>`).join('')}
+  </li>`).join('') : '<li class="empty">New posts from the accounts show up here once watching is on.</li>');
+}
+function saveXw() {
+  XW.on = $('xwOn').checked; XW.every = +$('xwEvery').value || 30; XW.words = $('xwWords').value; XW.sites = $('xwSites').value;
+  XW.auto = $('xwAuto').value; XW.group = $('xwGroup').value || XW.group; XW.count = Math.max(1, Math.min(200, +$('xwCount').value || 10)); XW.queueFind = $('xwQueue').checked;
+  save(); drawX();
+  if (XW.on) { xwView(); if (!xwBusy) xwSchedule(300); } else clearTimeout(xwT);
+}
+['xwOn', 'xwEvery', 'xwAuto', 'xwGroup', 'xwQueue', 'xwCount', 'xwWords', 'xwSites'].forEach(id => { $(id).onchange = saveXw; });
+const xwAcct = v => { v = v.trim(); const m = v.match(/(?:x|twitter)\.com\/@?([A-Za-z0-9_]{1,15})/i); return m ? m[1] : /^https?:\/\//.test(v) ? v : v.replace(/^@/, '').replace(/[^A-Za-z0-9_]/g, '').slice(0, 15); };
+$('xwAddForm').onsubmit = e => { e.preventDefault();
+  const add = $('xwAdd').value.split(/[,\s]+/).map(xwAcct).filter(Boolean).filter((a, i, L) => L.indexOf(a) === i && !XW.accounts.some(x => x.toLowerCase() === a.toLowerCase()));
+  if (!add.length) return; XW.accounts.push(...add); $('xwAdd').value = ''; save(); drawX(); if (XW.on) { xwView(); if (!xwBusy) xwSchedule(300); } };
+$('xwCheck').onclick = () => { if (!XW.accounts.length) return; xwView(); pollX(true); };
+$('xwCopyAll').onclick = async () => { const L = [...new Set(xwItems.flatMap(i => i.links || []))]; if (!L.length) return; await copyText(L.join('\n')); $('xwCopyAll').textContent = `Copied ${L.length}`; setTimeout(() => { $('xwCopyAll').textContent = 'Copy all links'; }, 1500); };
+document.addEventListener('click', async e => {
+  const d = e.target.closest('[data-xwdel]'); if (d) { const a = XW.accounts.splice(+d.dataset.xwdel, 1)[0]; xwPrimed.delete(a); save(); drawX(); return; }
+  const b = e.target.closest('[data-xcopy],[data-xsend],[data-xmanual]'); if (!b) return;
+  const li = b.closest('[data-xi]'), item = xwItems[+li.dataset.xi]; if (!item) return;
+  const url = item.links[+(b.dataset.xcopy ?? b.dataset.xsend ?? b.dataset.xmanual)]; if (!url) return;
+  if (b.dataset.xcopy != null) {
+    await copyText(url); const btn = b.tagName === 'INPUT' ? b.nextElementSibling : b; if (b.tagName === 'INPUT') b.select();
+    btn.textContent = 'Copied'; btn.classList.add('done'); setTimeout(() => { btn.textContent = 'Copy'; btn.classList.remove('done'); }, 1500);
+  } else if (b.dataset.xmanual != null) { const t = add((host(url) || 'Drop') + ' alert', url, 0, 'Alerts', 'manual'); if (t) { item.task = t.name; saveX(); openTask(t.id); } }
+  else openSend(url);
+});
+window.msmUi = { editTask: id => editTask(S.tasks.find(t => t.id === id)), editAssist: id => editAssist(S.tasks.find(t => t.id === id)), hist: id => openHist(S.tasks.find(t => t.id === id)), cookies: g => openCookies(g), send: u => openSend(u), warm: ids => openWarm(S.tasks.filter(t => ids.includes(t.id))), newTask: () => openNew(), go: p => go(p) }; // for UI tests: open any dialog or page
+window.msmXw = { check: () => pollX(true), items: () => xwItems, opts: () => XW, open: url => xwOpen(url) }; // for tests
+$('content').addEventListener('scroll', placeX);
+if (XW.on && XW.accounts.length) setTimeout(() => { xwView(); pollX(); }, 3000);
 
 // ---------- grid view ----------
 function place() {
@@ -2724,7 +2927,7 @@ function place() {
 // viewport/zoom through dozens of intermediate values. Layout still follows immediately.
 let zoomT = 0;
 const zoomSoon = () => { clearTimeout(zoomT); zoomT = setTimeout(zoomAll, 150); };
-addEventListener('resize', () => { place(); placePeek(); placeSolve(); zoomSoon(); });
+addEventListener('resize', () => { place(); placePeek(); placeSolve(); placeX(); zoomSoon(); });
 $('content').addEventListener('scroll', () => { place(); placePeek(); });
 $('gridSize').onchange = place;
 $('gridCols').value = String(S.opts.gridCols || 0); $('gridScale').value = String(S.opts.gridScale);
@@ -2877,7 +3080,7 @@ function drawHist() {
       <dt>Price</dt><dd>${esc(priceTxt(t))}</dd>
       <dt>Link</dt><dd class="sub" style="word-break:break-all">${esc(s.live || t.url)}</dd></dl>${sizes}</section>
     <section><h3>Monitoring</h3>
-      <dl><dt>Status</dt><dd><span class="pill ${k}">${esc(l)}</span></dd>
+      <dl><dt>Status</dt><dd><span class="pill ${k}" title="${esc(l)}">${esc(l)}</span></dd>
       <dt>Checks</dt><dd>${+t.every ? 'every ' + every(t.every) : 'off'} · ${esc((t.prio || 'normal').replace(/^./, c => c.toUpperCase()))} priority</dd>
       <dt>Alerts</dt><dd>${esc(monTxt(t) || 'none')}</dd>
       <dt>Last successful check</dt><dd>${when(t.okAt)}</dd>
@@ -3069,7 +3272,7 @@ drawPin();
 // ---------- events ----------
 let page = 'dashboard';
 // Five sections; Tasks and Activity have tabs.
-const SECTIONS = { tasks: [['tasks', 'List'], ['grid', 'Grid']], activity: [['activity', 'Notifications'], ['captcha', 'Needs you'], ['logs', 'History']] };
+const SECTIONS = { tasks: [['tasks', 'List'], ['grid', 'Grid']], activity: [['activity', 'Notifications'], ['alerts', 'Drop alerts'], ['captcha', 'Needs you'], ['logs', 'History']] };
 const parentOf = p => Object.keys(SECTIONS).find(k => SECTIONS[k].some(x => x[0] === p)) || p;
 function go(p) {
   if (p === 'notes') p = 'activity';
@@ -3086,6 +3289,7 @@ function go(p) {
   if (p === 'grid') gridOpen(); // Grid shows live pages: deferred tasks open theirs as paced AUTOMATIC loads, only once no cool-down / Retry-After / backing-off leader says wait (otherwise they keep their placeholder; reconcileShared retries every second)
   paint(); // synchronous on page switch: sections painted only for their page are correct as soon as it shows
   if (p === 'profiles') setTimeout(profInfo, 50);
+  if (p === 'alerts') { xwView(); drawX(); } placeX();
 }
 document.addEventListener('click', e => { const b = e.target.closest('#nav [data-page], #subnav [data-page]'); if (b) go(b.dataset.page); });
 document.addEventListener('click', e => {
@@ -3106,6 +3310,7 @@ document.addEventListener('click', e => {
   const t = S.tasks.find(x => x.id === tr.dataset.id); if (!t) return;
   const a = e.target.closest('[data-r]')?.dataset.r || (tr.closest('#profRows') ? 'open' : tr.closest('#dashMon') ? 'hist' : 'peek');
   if (a === 'wallet') return;
+  if (a === 'more') return tr.closest('#profRows') ? profMenu(t, e.target.closest('[data-r]')) : rowMenu(t, e.target.closest('[data-r]'));
   if (a === 'cart') return addToCart(t);
   if (a === 'peek') return peek(t.id);
   if (a === 'assist') return editAssist(t);
@@ -3119,8 +3324,11 @@ document.addEventListener('click', e => {
   if (a === 'open') openTask(t.id);
   if (a === 're') refresh(t);
   if (a === 'del') remove(t);
-  if (a === 'wipe' && confirm(`Clear ${t.name}'s profile? It will be signed out of every site and its cookies deleted.`)) { rt[t.id].wiped = true; t.warm = undefined; API.clearProfile(t.id).then(() => { log(t, 'profile cleared'); const rr = rt[t.id]; if (rr && t.paused && !rr.wv) log(t, 'paused: it stays closed; Resume loads it with the empty profile'); else if (rr?.deferred) materializeTask(t, 'profile cleared', true); else if (rr) load(t, true); draw(); }); } // a paused task is not opened by this, deferred or not
+  if (a === 'wipe') return wipeProfile(t);
 });
+function wipeProfile(t) {
+  if (confirm(`Clear ${t.name}'s profile? It will be signed out of every site and its cookies deleted.`)) { rt[t.id].wiped = true; t.warm = undefined; API.clearProfile(t.id).then(() => { log(t, 'profile cleared'); const rr = rt[t.id]; if (rr && t.paused && !rr.wv) log(t, 'paused: it stays closed; Resume loads it with the empty profile'); else if (rr?.deferred) materializeTask(t, 'profile cleared', true); else if (rr) load(t, true); draw(); }); } // a paused task is not opened by this, deferred or not
+}
 document.addEventListener('keydown', e => {
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('tr[data-id], li[data-note]')) { e.preventDefault(); e.target.click(); }
   if (e.key === 'Escape' && S.openId) openTask(null);

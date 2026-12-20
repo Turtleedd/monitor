@@ -181,7 +181,7 @@ test('a profile that loses its cookies without being cleared is reported; cleari
   await win.evaluate(() => window.msmHealth());
   await until(async () => task('Acct').ckMax === 3, 5000, 'counted again');
   await win.click('#nav [data-page=profiles]');
-  await win.locator('#profRows tr', { hasText: 'Acct' }).locator('[data-r=wipe]').click();
+  await win.locator('#profRows tr', { hasText: 'Acct' }).locator('[data-r=more]').click(); await win.locator('.ctxmenu button', { hasText: 'Clear profile…' }).click();
   await new Promise(r => setTimeout(r, 1500));
   await win.evaluate(() => window.msmHealth());
   assert.equal((await notes()).filter(n => n.task === 'Acct' && /Profile reset/.test(n.text)).length, 1, 'no second report');

@@ -118,7 +118,7 @@ test('notifications: unread badge, mark read, mute a task, kinds filter', async 
   await until(async () => (await win.locator('#unreadBadge').innerText()) === '', 3000, 'badge cleared');
   // a muted task still records notifications, but doesn't deliver them
   await win.click('#nav [data-page=tasks]');
-  await row('Net').locator('[data-r=edit]').click(); await win.check('#e-mute'); await win.click('#editForm button[value=ok]');
+  await row('Net').locator('[data-r=more]').click(); await win.locator('.ctxmenu button', { hasText: 'Edit…' }).click(); await win.check('#e-mute'); await win.click('#editForm button[value=ok]');
   const before = await win.evaluate(() => window.msmDebug().counters.delivered);
   await win.evaluate(() => { const c = document.getElementById('optSound'); c.checked = true; c.dispatchEvent(new Event('change')); });
   S.close(); await row('Net').locator('[data-r=re]').click();
@@ -135,7 +135,8 @@ test('dashboard: totals, paused, attention, availability changes and health', as
   assert.equal(+(await win.locator('#sTotal').innerText()), saved().tasks.length);
   assert.match(await win.locator('#health').innerText(), /error|Direct connection/);
   assert.match(await win.locator('#health').innerText(), /\d+ checks? this session/);
-  assert.equal(await win.locator('#subnav [data-page=stats], #page-stats, #page-alerts, #clock').count(), 0, 'Analytics, Drop alerts and the clock are gone');
+  assert.equal(await win.locator('#subnav [data-page=stats], #page-stats, #clock').count(), 0, 'Analytics and the clock are gone');
+  assert.equal(await win.locator('#page-alerts').count(), 1, 'Drop alerts is back (3.6.3), under Activity');
 });
 
 test('diagnostics: debug trace, and an exported report without secrets', async () => {
@@ -169,8 +170,8 @@ test('queue-to-cart: a received link waits in the queue, finds the product, Add 
 
 test('version status: app + screen versions and history are shown, offline never claims latest', async () => {
   const v = await win.evaluate(() => window.msmVersion());
-  assert.equal(v.renderer, '3.6.2');
-  assert.match(await win.locator('#ver').innerText(), /Screen 3\.6\.2/);
+  assert.equal(v.renderer, '3.6.3');
+  assert.match(await win.locator('#ver').innerText(), /Screen 3\.6\.3/);
   await win.click('#nav [data-page=settings]');
   if (!(await win.locator('#verBox').evaluate(d => d.open))) await win.click('#verBox > summary'); // version history is collapsed by default
   assert.match(await win.locator('#verHistory').innerText(), /3\.2\.3/);

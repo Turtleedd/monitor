@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Multi-site Monitor</title>
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
-<link rel="stylesheet" href="ui.css?v=3.6.2">
+<link rel="stylesheet" href="ui.css?v=3.6.3">
 </head>
 <body>
 <nav id="nav" aria-label="Main">
@@ -48,9 +48,12 @@
      <select id="fSort" aria-label="Sort"><option value="prio">Sort: priority</option><option value="recent">Sort: recent activity</option><option value="name">Sort: name</option><option value="price">Sort: price</option></select>
      <label class="toggle"><input type="checkbox" id="fGroup"> Group by retailer</label>
     </div>
+    <div class="tbacts">
     <span class="sub" id="warmStat" aria-live="polite"></span>
     <button type="button" id="selTrouble" class="ghost" title="Select every shown task with an error, a pending or stopped retry, a hold, a Retry-After wait or a load spinning for over 20 seconds">Select problem tasks</button>
+    <button type="button" id="pasteBtn" title="Paste any number of links and make tasks for all of them at once">Paste links…</button>
     <button type="button" id="refreshShown" title="Reload every task shown (search and filters apply) together">Refresh all</button>
+    </div>
    </div>
    <div class="bulkbar" id="bulkBar" hidden><b id="bulkN"></b><button data-bulk="refresh" class="primary" title="Reload every selected task together. Clears their retry counts and stops hung loads.">Refresh</button><button data-bulk="warm" title="Get the selected tasks ready for a site before the link comes: each visits it in its own profile, so its own cookies and the site's files are already there">Warm up…</button><button data-bulk="pause">Pause</button><button data-bulk="resume">Resume</button><button data-bulk="delete" class="x">Delete…</button><span class="grow"></span><button data-bulk="none" class="ghost">Clear selection</button></div>
    <div class="tblwrap"><table class="tbl full mon"><thead><tr><th><input type="checkbox" id="selAll" aria-label="Select all shown"></th><th>Task</th><th>Retailer</th><th>Stock</th><th>Price</th><th>Last check</th><th>Status</th><th><span class="sr">Actions</span></th></tr></thead><tbody id="dashMon"></tbody></table></div>
@@ -80,7 +83,7 @@
  <section id="page-profiles" class="page">
   <div class="box"><div class="boxh"><h2>Browser sessions</h2></div>
    <p class="lead">Every task has its own browser profile, so sign-ins, cookies and cache never mix; <b>Save state</b> keeps an encrypted copy you can <b>Restore</b> later.</p>
-   <div class="tblwrap"><table class="tbl full"><thead><tr><th>Profile</th><th>Used by</th><th>Saved data</th><th>Saved state</th><th>Status</th><th>Last loaded</th><th><span class="sr">Actions</span></th></tr></thead><tbody id="profRows"></tbody></table></div>
+   <div class="tblwrap"><table class="tbl full prof"><thead><tr><th>Profile</th><th>Used by</th><th>Saved data</th><th>Saved state</th><th>Status</th><th>Last loaded</th><th><span class="sr">Actions</span></th></tr></thead><tbody id="profRows"></tbody></table></div>
    <p class="sub" id="sessMsg"></p>
   </div>
   <div class="box"><div class="boxh"><h2>Saved logins</h2><button id="lNew">+ New login</button></div>
@@ -142,10 +145,35 @@
 
  <section id="page-activity" class="page">
   <div class="box"><div class="boxh"><h2>Notifications</h2>
-   <select id="noteKind" aria-label="Kind"><option value="">All kinds</option><option value="stock">Restock and availability</option><option value="price">Price</option><option value="need">Needs you</option><option value="fail">Failures</option><option value="network">Network</option><option value="crash">Browser crashes</option><option value="integration">Retailer integrations</option></select>
+   <select id="noteKind" aria-label="Kind"><option value="">All kinds</option><option value="drop">Drop alerts (X)</option><option value="stock">Restock and availability</option><option value="price">Price</option><option value="need">Needs you</option><option value="fail">Failures</option><option value="network">Network</option><option value="crash">Browser crashes</option><option value="integration">Retailer integrations</option></select>
    <label class="toggle"><input type="checkbox" id="noteUnread"> Unread only</label>
    <button id="notesRead">Mark all read</button><button id="notesClear" class="ghost">Clear</button></div>
    <ol id="notes" class="loglist tall"></ol></div>
+ </section>
+ <section id="page-alerts" class="page">
+  <div class="box"><div class="boxh"><h2>Watch X accounts for drop links</h2><span class="sub" id="xwStatus" aria-live="polite"></span></div>
+   <p class="lead">The app checks these accounts in its own X window (sign in to X there once; it has its own profile). A new post with a link shows up below with Copy and Open in tasks, goes to Notifications, and can open in your tasks automatically.</p>
+   <label class="toggle"><input type="checkbox" id="xwOn"> Watch these accounts</label>
+   <div class="acctbox"><span class="sub">Accounts</span><div id="xwAccts" class="chips"></div>
+    <form id="xwAddForm" class="addrow"><input id="xwAdd" placeholder="@handle or x.com link (several with commas or spaces)" spellcheck="false" aria-label="Add X accounts"><button>Add accounts</button></form></div>
+   <div class="wgrid">
+    <label>Refresh each account<select id="xwEvery"><option value="5">Every 5s</option><option value="10">Every 10s</option><option value="15">Every 15s</option><option value="30">Every 30s</option><option value="60">Every 1m</option><option value="120">Every 2m</option><option value="300">Every 5m</option></select></label>
+    <label>Drop words (optional, any one)<input id="xwWords" placeholder="restock, live, drop, queue" spellcheck="false"></label>
+    <label>Only links to these sites (optional)<input id="xwSites" placeholder="pokemoncenter.com, target.com" spellcheck="false"></label>
+   </div>
+   <p class="sub" id="xwPace"></p>
+  </div>
+  <div class="box"><div class="boxh"><h2>When a new post has a link</h2></div>
+   <div class="wgrid">
+    <label>Open it automatically in<select id="xwAuto"><option value="off">Nowhere (alert only)</option><option value="group">Every task in a group</option><option value="new">New tasks</option></select></label>
+    <label id="xwGroupL">Group<select id="xwGroup"></select></label>
+    <label id="xwCountL">How many new tasks<input id="xwCount" type="number" min="1" max="200" value="10"></label>
+   </div>
+   <label class="toggle"><input type="checkbox" id="xwQueue"> Queue + find product (each task waits in the queue, then finds the product by keywords)</label>
+   <p class="sub">Links open in every chosen task at once, like Send link. Warm the tasks up ahead of time (Tasks → Warm up…) and they load much faster. A site's Retry-After and block cool-downs still apply.</p>
+  </div>
+  <div class="cols"><div class="box"><div class="boxh"><h2>Recent posts</h2><button id="xwCopyAll" class="ghost" title="Copy every link from the recent posts, one per line, ready for Paste links">Copy all links</button></div><ol id="xwList" class="feedlist"></ol></div>
+  <div class="box"><div class="boxh"><h2>X window</h2><button id="xwCheck" class="ghost">Check now</button></div><div id="xwHost"></div></div></div>
  </section>
  <section id="page-captcha" class="page">
   <div class="box"><div class="boxh"><h2>Waiting for you</h2>
@@ -241,7 +269,7 @@
   </div>
   <details class="box" id="rsBox"><summary>Retailer integrations and overrides</summary>
    <p class="lead">Supported retailers have their own integration; other sites use the generic reader. Overrides here replace the app-wide pacing for that retailer only, and the site's own limits still apply.</p>
-   <div class="tblwrap"><table class="tbl full"><thead><tr><th>Retailer</th><th>Integration</th><th>Minimum interval</th><th>Navigations at once (until DOM-ready)</th><th>Gap between pages</th><th>Site restriction</th><th>Health</th><th>Use</th></tr></thead><tbody id="rsRows"></tbody></table></div>
+   <div class="tblwrap"><table class="tbl full rs"><thead><tr><th>Retailer</th><th>Integration</th><th>Minimum interval</th><th>Navigations at once (until DOM-ready)</th><th>Gap between pages</th><th>Site restriction</th><th>Health</th><th>Use</th></tr></thead><tbody id="rsRows"></tbody></table></div>
   </details>
   <details class="box" id="diagBox"><summary>Diagnostics</summary>
    <p class="lead">One report file with versions, settings, task states and error history. Passwords, cards, cookies, emails and sign-in tokens are removed first.</p>
@@ -258,6 +286,20 @@
 </div>
 
 <div id="panes"></div>
+<dialog id="pasteDlg">
+ <form method="dialog" id="pasteForm">
+  <h2>Paste links</h2>
+  <p class="sub">Paste links: one per line, or any text that has them (posts, messages). Every link gets its own tasks, all created and opened at once, each with its own profile.</p>
+  <textarea id="pasteText" rows="7" spellcheck="false" placeholder="https://www.example.com/product/1&#10;https://www.example.com/product/2"></textarea>
+  <div class="wgrid">
+   <label>Tasks per link<input id="pastePer" type="number" min="1" max="200" value="1"></label>
+   <label>Group<input id="pasteGroup" list="groupList" value="Links" spellcheck="false"></label>
+  </div>
+  <label class="toggle"><input type="checkbox" id="pasteQueue"> Queue + find product</label>
+  <p class="sub" id="pasteMsg"></p>
+  <div class="addrow dlgfoot end"><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">Create tasks</button></div>
+ </form>
+</dialog>
 <dialog id="warmDlg">
  <form method="dialog" id="warmForm">
   <h2>Warm up tasks</h2>
@@ -395,9 +437,9 @@
  </form>
 </div>
 <div id="toast" role="status"><span id="toastText"></span><button id="toastBtn">Undo</button></div>
-<script src="lib.js?v=3.6.2"></script>
-<script src="retailers.js?v=3.6.2"></script>
-<script src="ui.js?v=3.6.2"></script>
+<script src="lib.js?v=3.6.3"></script>
+<script src="retailers.js?v=3.6.3"></script>
+<script src="ui.js?v=3.6.3"></script>
 <aside id="solveDock" hidden aria-label="Solve panel">
  <div class="sdh"><b id="sdName">Solve</b><span id="sdCount" class="sub"></span><span class="grow"></span>
   <button id="sdPrev" title="Previous task" aria-label="Previous task">‹</button><button id="sdNext" title="Next task" aria-label="Next task">›</button>
